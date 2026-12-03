@@ -135,7 +135,8 @@ def compare_players(toolbox, left, right, team_color=None, formation=None, role=
         players.append({
             "name": player["name"], "pid": player["pid"], "sp_id": sp_id,
             "season": card["season"], "season_img": card["season_img"], "role": position,
-            "salary": card["salary"], "height": profile.get("height"), "foot": profile.get("foot"), "grade": grade,
+            "salary": card["salary"], "height": profile.get("height"), "weight": profile.get("weight"),
+            "foot": profile.get("foot"), "grade": grade,
             "usage_rate": record["usage_rate"] if record else (0.0 if squads and target else None),
             "rating": record["avg_rating"] if record else None,
             "new_traits": [t for t in profile["traits"] if t in NEW_TRAITS] if profile else None,

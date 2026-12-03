@@ -670,8 +670,11 @@ async function send(text) {
     bubble.after(feedRow(squad ? answerId : null, squad ? built : null, views.values()));
   }
   if (comparison && !ctrl.signal.aborted) {
-    const button = el("button", { type: "button", text: "선수 비교 보기" });
-    button.onclick = () => showComparison(comparison, true);
+    const button = el("button", { type: "button", class: "comparison-toggle" });
+    button.comparison = comparison;
+    button.setAttribute("aria-controls", "comparison-panel");
+    button.onclick = () => showComparison(shownComparison === comparison ? null : comparison, true);
+    syncComparisonButtons(button);
     bubble.after(el("div", { class: "rate feed" }, button));
   }
   if (choices && !ctrl.signal.aborted) bubble.after(choiceRow(choices));
@@ -795,9 +798,21 @@ function comparisonStats(role) {
   return COMPARISON_STATS[role === "CDM" ? "DM" : role] || COMPARISON_STATS.CM;
 }
 
+let comparisonObserver;
+let shownComparison = null;
+function syncComparisonButtons(...buttons) {
+  for (const button of buttons) {
+    const shown = button.comparison === shownComparison;
+    button.textContent = shown ? "선수 비교 접기" : "선수 비교 열기";
+    button.setAttribute("aria-expanded", String(shown));
+  }
+}
 function showComparison(comparison, scroll = !NARROW.matches) {
+  comparisonObserver?.disconnect();
   const panel = $("comparison-panel");
   panel.hidden = !comparison;
+  shownComparison = comparison;
+  syncComparisonButtons(...document.querySelectorAll(".comparison-toggle"));
   $("squad-panel").hidden = !!comparison || !shownSquad;
   $("fdetail").hidden = !NARROW.matches && !!(comparison || shownSquad);
   syncSquadButtons(...document.querySelectorAll(".squad-toggle"));
@@ -807,31 +822,35 @@ function showComparison(comparison, scroll = !NARROW.matches) {
   close.onclick = () => showComparison(null);
   const [left, right] = comparison.players;
   const sameRole = !!left.role && left.role === right.role;
+  const identity = p => el("strong", { class: "compare-name" },
+    p.season_img ? el("img", { class: "compare-season", src: p.season_img, alt: season(p.season),
+      onerror() { this.replaceWith(this.alt); } }) : p.season ? season(p.season) : null,
+    el("span", { text: p.name }));
   const cards = comparison.players.map(p => {
     const role = p.role;
     const group = ["ST", "CF", "LW", "RW"].includes(role) ? "fw"
       : ["DM", "CDM", "CM", "CAM", "RAM", "LAM", "RM", "LM"].includes(role) ? "mf"
       : ["CB", "SW", "LB", "RB", "LWB", "RWB"].includes(role) ? "df"
       : role === "GK" ? "gk" : "";
-    const icon = p.season_img ? el("img", { class: "compare-season", src: p.season_img, alt: season(p.season),
-      onerror() { this.remove(); } }) : null;
     return el("div", { class: "compare-player" },
       photo({ ...p, new_traits: [] }),
-      el("strong", { class: "compare-name" }, icon, el("span", { text: p.name })),
+      identity(p),
       role ? el("span", { class: `compare-role ${group}`, text: role }) : null,
       p.grade == null && comparison.max_price ? el("span", { class: "stat", text: "예산 내 강화 미확인" }) : null);
   });
-  const row = (label, a, b, { direction = 0, format = String, score = value => value } = {}) => {
+  const row = (label, a, b, { direction = 0, format = String, score = value => value, showGap = false } = {}) => {
     const values = [a, b];
     const [aScore, bScore] = values.map(value => value == null ? null : score(value));
     const winner = direction && Number.isFinite(aScore) && Number.isFinite(bScore) && format(a) !== format(b)
       ? Math.sign(aScore - bScore) * direction : 0;
+    const gap = showGap && winner ? Math.abs(aScore - bScore) : 0;
     return el("div", { class: "compare-row" },
       el("div", { class: "compare-label", text: label }),
       ...values.map((value, i) => {
         const better = winner === (i === 0 ? 1 : -1);
         return el("div", { class: better ? "compare-value better" : "compare-value" },
           value == null ? "—" : format(value),
+          better && gap ? el("small", { class: "compare-gap", text: `+${gap}` }) : null,
           better ? el("span", { class: "sr-only", text: " (우세)" }) : null);
       }));
   };
@@ -839,21 +858,41 @@ function showComparison(comparison, scroll = !NARROW.matches) {
   const stats = [...new Set(comparisonStats(left.role).flatMap((key, i) => [key, rightStats[i]]))]
     .filter(key => left.stats[key] != null || right.stats[key] != null).slice(0, 10);
   const feet = p => p.foot?.match(/^L([1-5])-R([1-5])$/)?.slice(1).map(Number);
-  const grid = el("div", { class: "compare-grid" },
-    el("div", { class: "compare-players" }, ...cards),
-    row("키", left.height, right.height, { format: n => `${n} cm` }),
-    row("약발", feet(left), feet(right), { direction: 1, format: pair => pair.join("/"), score: pair => Math.min(...pair) }),
-    row("급여", left.salary, right.salary, { direction: -1 }),
-    row("가격", left.price ? left : null, right.price ? right : null, { direction: -1, format: p => p.price, score: p => p.price_bp }),
-    row("신규특성", left.new_traits, right.new_traits, { format: ts => ts.length ? ts.join(", ") : "없음" }),
-    row("랭커 사용률", left.usage_rate, right.usage_rate, { direction: sameRole ? 1 : 0, format: pct }),
-    row("평점", left.rating, right.rating, { direction: sameRole ? 1 : 0, format: n => n.toFixed(2) }),
-    el("h3", { class: "compare-section", text: "주요 능력치 · 풀케미" }),
-    ...stats.map(key => row(key, left.stats[key], right.stats[key], { direction: 1 })));
-  Array.from(grid.children).forEach((node, index) => node.style.setProperty("--arrival-delay", `${index * 28}ms`));
+  const build = p => [
+    p.height == null ? "—" : `${p.height}cm`,
+    p.weight == null ? "—" : `${p.weight}kg`,
+  ].join(" / ");
+  const traits = names => names.length ? el("span", { class: "compare-traits" }, ...names.map(name =>
+    TRAIT_ICON[name] ? el("img", { src: `${TRAIT_IMG}${TRAIT_ICON[name]}.png`, alt: name, title: name,
+      onerror() { this.replaceWith(name); } }) : name)) : "없음";
+  const profiles = el("div", { class: "compare-players" }, cards[0], el("span", { class: "compare-vs", text: "VS", ariaHidden: "true" }), cards[1]);
+  const miniClose = close.cloneNode(true);
+  miniClose.onclick = close.onclick;
+  const mini = el("div", { class: "compare-sticky" }, el("div", { class: "compare-mini" },
+    ...comparison.players.map(p => el("div", { class: "compare-mini-player" }, identity(p),
+      p.grade ? el("span", { text: `${p.grade}강` }) : null)), miniClose));
+  const group = (title, ...rows) => el("div", { class: "compare-group" }, el("h3", { class: "compare-section", text: title }), ...rows);
+  const grid = el("div", { class: "compare-grid" }, profiles, mini,
+    group("기본 스펙",
+      row("키/몸무게", build(left), build(right)),
+      row("약발", feet(left), feet(right), { direction: 1, format: pair => pair.join("/"), score: pair => Math.min(...pair) }),
+      row("신규특성", left.new_traits, right.new_traits, { format: traits })),
+    group("유저·시장 지표",
+      row("급여", left.salary, right.salary, { direction: -1 }),
+      row("가격", left.price ? left : null, right.price ? right : null, { direction: -1, format: p => p.price, score: p => p.price_bp }),
+      row("랭커 사용률", left.usage_rate, right.usage_rate, { direction: sameRole ? 1 : 0, format: pct }),
+      row("평점", left.rating, right.rating, { direction: sameRole ? 1 : 0, format: n => n.toFixed(2) })),
+    group("주요 능력치",
+      ...stats.map(key => row(key, left.stats[key], right.stats[key], { direction: 1, showGap: true }))));
+  grid.querySelectorAll(".compare-players, .compare-section, .compare-row").forEach((node, index) =>
+    node.style.setProperty("--arrival-delay", `${index * 28}ms`));
+  comparisonObserver = new IntersectionObserver(([entry]) => {
+    mini.classList.toggle("on", !entry.isIntersecting && entry.boundingClientRect.bottom <= 0);
+  });
   panel.replaceChildren(
     el("div", { class: "fd-head" }, el("h2", { id: "comparison-title", text: "선수 비교" }), close),
     grid);
+  comparisonObserver.observe(profiles);
   if (scroll) panel.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
 }
 

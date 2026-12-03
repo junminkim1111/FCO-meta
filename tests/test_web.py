@@ -1696,7 +1696,7 @@ def test_player_comparison_stream_and_cached_answer(db, tmp_path, monkeypatch, b
 
     market = MarketStorage(tmp_path / "db.sqlite")
     for sp_id, base_grade, tackle, left_foot, right_foot in ((101000011, 1, 110, 5, 4), (300000009, 5, 107, 5, 5)):
-        market.save_card_detail(CardDetail(sp_id, base_grade, {"CDM": 110}, None, 185, None, None, None, left_foot, right_foot, None,
+        market.save_card_detail(CardDetail(sp_id, base_grade, {"CDM": 110}, None, 185, 77, None, None, left_foot, right_foot, None,
                                           stats={"태클": tackle}))
     market.close()
     season_img = "https://example.com/icon.png"
@@ -1742,6 +1742,7 @@ def test_player_comparison_stream_and_cached_answer(db, tmp_path, monkeypatch, b
     assert (left["season"], right["season"]) == ("ICON", "26 S300")
     assert (left["grade"], right["grade"]) == (grade, 8)
     assert (left["usage_rate"], right["usage_rate"]) == (0.6667, 0.3333)
+    assert (left["height"], left["weight"]) == (185, 77)
     assert left["season_img"] == season_img
     assert (left["foot"], right["foot"]) == ("L5-R4", "L5-R5")
     assert left["price"] == ("8억" if grade == 9 else None)
