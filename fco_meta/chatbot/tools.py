@@ -836,6 +836,24 @@ TOOLS: list[dict[str, Any]] = [
         "input_schema": {"type": "object", "properties": {}, "required": []},
     },
     {
+        "name": "compare_players",
+        "description": "웹에서 선수 또는 시즌 카드 두 장을 나란히 비교한다. 이름이 모호하면 사용자가 지정할 수 있게 안내한다.",
+        "input_schema": _schema(
+            {
+                **{side: _schema({
+                    "player": {"type": "string", "description": "선수 이름"},
+                    "season": {"type": "string", "description": "요청에 명시된 시즌 약칭"},
+                    "grade": {"type": "integer", "minimum": 1, "maximum": 13, "description": "요청에 명시된 강화 단계"},
+                }, ["player"]) for side in ("left", "right")},
+                "max_price_bp": {"type": "string", "description": "비교 선수 각각의 카드 한 장당 예산 (예: 10억). 지정 강화가 없으면 저장된 시세로 예산 내 최고 강화를 선택"},
+                "role": {"type": "string", "description": "요청에 명시된 비교 포지션"},
+                "team_color": {"type": "string", "description": "요청에 명시된 팀컬러 범위"},
+                "formation": {"type": "string", "description": "요청에 명시된 포메이션 범위"},
+            },
+            ["left", "right"],
+        ),
+    },
+    {
         "name": "get_player_detail",
         "description": (
             "선수 이름(일부 가능)으로 랭커 사용 현황을 조회한다: 역할별 사용률과 그 역할 내 순위, 경기 평점, 시즌 카드별 사용 수·강화·시세, "
@@ -1097,7 +1115,7 @@ JUDGE_TOOLS = ("squad_candidates", "check_squad")  # 큰 모델: 도구의 초�
 
 def tools_for(judge: bool, *, squad_panel: bool = False) -> list[dict[str, Any]]:
     """Tools a model gets: judging models also get the tools to change the recommend_squad draft and check it."""
-    return [t for t in TOOLS if (judge or t["name"] not in JUDGE_TOOLS) and (squad_panel or t["name"] != "show_squad")]
+    return [t for t in TOOLS if (judge or t["name"] not in JUDGE_TOOLS) and (squad_panel or t["name"] not in ("show_squad", "compare_players"))]
 
 
 class ToolError(Exception):

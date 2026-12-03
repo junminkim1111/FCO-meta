@@ -181,7 +181,7 @@ function photo(p) {
   const traits = (p.new_traits || []).filter((t) => TRAIT_ICON[t]); // 사진 왼쪽 아래에 신규특성 육각형 (이름은 툴팁에)
   const hex = traits.length ? el("span", { class: "tr" }, ...traits.map((t) =>
     el("img", { src: `${TRAIT_IMG}${TRAIT_ICON[t]}.png`, alt: t, loading: "lazy", onerror() { this.remove(); } }))) : null;
-  return el("div", { class: "pw" }, box, g ? el("span", { class: "gr " + tier, text: String(g) }) : null, hex);
+  return el("div", { class: "pw" }, box, g ? el("span", { class: "gr " + tier, text: String(g), ariaLabel: `${g}강` }) : null, hex);
 }
 
 // spposition 코드 → 경기장 위치 [x%, y%] (위쪽이 공격 방향, 오른쪽이 R 포지션)
@@ -452,6 +452,7 @@ const TOOL_STATUS = {
   diagnose_team: (a) => `${tc(a)}랭커들과 팀을 자리별로 비교하고 있어요...`,
   show_squad: () => "스쿼드를 열고 있어요...",
   analyze_playstyle: () => "최근 경기 기록을 모아 플레이스타일을 분석하고 있어요...",
+  compare_players: () => "두 선수의 카드와 랭커 기록을 비교하고 있어요...",
   get_player_detail: (a) => `${a.player || a.name ? (a.player || a.name) + " " : ""}선수 기록을 살펴보고 있어요...`,
   query_squads: () => "랭커 스쿼드를 조건대로 집계하고 있어요...",
   query_rankers: () => "상위 10,000명 랭킹을 집계하고 있어요...",
@@ -551,6 +552,7 @@ async function send(text) {
   const finishTrace = () => { stopHead?.(); trace?.finish(ctrl.signal.aborted ? "cancelled" : traceOutcome); };
   let stopOrb = wait(), answer = "", shown = 0, frame = 0, answerId = null, squad = false, built = null, mine = null;
   const views = new Map();
+  let comparison = null;
   let expectedPanel = shownSquad;
   const draw = () => {
     shown = Math.min(answer.length, shown + Math.max(2, Math.ceil((answer.length - shown) / 12))); // 밀리면 빨리 따라잡는다
@@ -621,6 +623,10 @@ async function send(text) {
           if (ours) showSquad(ev, { status: "스쿼드를 다듬고 있어요...", prev: mine });
           mine = built = ev;
         }
+        if (ev.type === "comparison") {
+          comparison = ev;
+          showComparison(ev);
+        }
         if (ev.type === "delta" && !answer && mine && shownSquad === mine) squadStatus("설명을 쓰고 있어요...", false);
         if (ev.type === "start") sessionId = ev.session_id ?? sessionId;
         else if (ev.type === "done") { answerId = ev.id || null; squad = !!ev.squad; traceOutcome = ev.error ? "error" : "done"; } // 끝까지 받은 답에만 온다 (좋아요·아쉬워요가 이 id로 간다)
@@ -662,6 +668,11 @@ async function send(text) {
   if (answerId && !ctrl.signal.aborted && (squad || views.size)) {
     if (squad && built) views.delete(built.ref);
     bubble.after(feedRow(squad ? answerId : null, squad ? built : null, views.values()));
+  }
+  if (comparison && !ctrl.signal.aborted) {
+    const button = el("button", { type: "button", text: "선수 비교 보기" });
+    button.onclick = () => showComparison(comparison, true);
+    bubble.after(el("div", { class: "rate feed" }, button));
   }
   if (choices && !ctrl.signal.aborted) bubble.after(choiceRow(choices));
   if (!frame) finishTrace();
@@ -737,7 +748,7 @@ function feedRow(id, sq, views) {
 }
 
 function isShown(sq) {
-  return shownSquad === sq || (sq.ref && shownSquad?.ref === sq.ref);
+  return $("comparison-panel").hidden && (shownSquad === sq || (sq.ref && shownSquad?.ref === sq.ref));
 }
 
 function scrollToSquad() {
@@ -752,7 +763,6 @@ function openSquad(sq) {
   showSquad(sq);
   scrollToSquad();
 }
-// 왼쪽 스쿼드 칸: 챗봇이 짠 스쿼드를 랭커 스쿼드와 같은 경기장에 그린다. null이면 닫고 상세 칸을 다시 보인다
 let shownSquad = null;
 const SQUAD_STEPS = ["squad_candidates", "recommend_squad", "check_squad"];
 // prev: 바로 앞에 그린 스쿼드. 처음이면 골키퍼부터 한 명씩, 고쳐 짠 거면 바뀐 선수만 새로 들어온다
@@ -767,11 +777,93 @@ function showSquadHint() {
   if (!NARROW.matches || $("squad-panel").getBoundingClientRect().top < innerHeight * .6) return; // 칸이 화면 위쪽까지 올라와 있으면(이미 보이면) 띄우지 않는다
   hintY = scrollY; squadHint.hidden = false;
 }
+const COMPARISON_STATS = {
+  GK: ["GK 반응속도", "GK 다이빙", "GK 위치 선정", "GK 핸들링", "GK 킥", "반응 속도", "점프", "민첩성", "속력", "짧은 패스"],
+  CB: ["대인 수비", "태클", "가로채기", "몸싸움", "점프", "헤더", "속력", "가속력", "반응 속도", "슬라이딩 태클"],
+  wideBack: ["속력", "가속력", "태클", "가로채기", "스태미너", "크로스", "대인 수비", "슬라이딩 태클", "짧은 패스", "몸싸움"],
+  DM: ["가로채기", "태클", "몸싸움", "짧은 패스", "긴 패스", "스태미너", "대인 수비", "반응 속도", "시야", "볼 컨트롤"],
+  CM: ["짧은 패스", "긴 패스", "시야", "볼 컨트롤", "스태미너", "드리블", "침착성", "중거리 슛", "가로채기", "몸싸움"],
+  CAM: ["시야", "짧은 패스", "볼 컨트롤", "드리블", "중거리 슛", "골 결정력", "위치 선정", "민첩성", "가속력", "침착성"],
+  wide: ["속력", "가속력", "드리블", "크로스", "민첩성", "볼 컨트롤", "커브", "골 결정력", "짧은 패스", "스태미너"],
+  ST: ["골 결정력", "위치 선정", "슛 파워", "속력", "가속력", "몸싸움", "침착성", "볼 컨트롤", "헤더", "반응 속도"],
+  CF: ["골 결정력", "위치 선정", "드리블", "볼 컨트롤", "짧은 패스", "민첩성", "가속력", "슛 파워", "침착성", "시야"],
+};
+
+function comparisonStats(role) {
+  if (["LB", "RB", "LWB", "RWB"].includes(role)) return COMPARISON_STATS.wideBack;
+  if (["LW", "RW", "LM", "RM", "LAM", "RAM"].includes(role)) return COMPARISON_STATS.wide;
+  return COMPARISON_STATS[role === "CDM" ? "DM" : role] || COMPARISON_STATS.CM;
+}
+
+function showComparison(comparison, scroll = !NARROW.matches) {
+  const panel = $("comparison-panel");
+  panel.hidden = !comparison;
+  $("squad-panel").hidden = !!comparison || !shownSquad;
+  $("fdetail").hidden = !NARROW.matches && !!(comparison || shownSquad);
+  syncSquadButtons(...document.querySelectorAll(".squad-toggle"));
+  if (!comparison) return;
+  squadHint.hidden = true;
+  const close = el("button", { type: "button", text: "✕", ariaLabel: "선수 비교 닫기" });
+  close.onclick = () => showComparison(null);
+  const [left, right] = comparison.players;
+  const sameRole = !!left.role && left.role === right.role;
+  const cards = comparison.players.map(p => {
+    const role = p.role;
+    const group = ["ST", "CF", "LW", "RW"].includes(role) ? "fw"
+      : ["DM", "CDM", "CM", "CAM", "RAM", "LAM", "RM", "LM"].includes(role) ? "mf"
+      : ["CB", "SW", "LB", "RB", "LWB", "RWB"].includes(role) ? "df"
+      : role === "GK" ? "gk" : "";
+    const icon = p.season_img ? el("img", { class: "compare-season", src: p.season_img, alt: season(p.season),
+      onerror() { this.remove(); } }) : null;
+    return el("div", { class: "compare-player" },
+      photo({ ...p, new_traits: [] }),
+      el("strong", { class: "compare-name" }, icon, el("span", { text: p.name })),
+      role ? el("span", { class: `compare-role ${group}`, text: role }) : null,
+      p.grade == null && comparison.max_price ? el("span", { class: "stat", text: "예산 내 강화 미확인" }) : null);
+  });
+  const row = (label, a, b, { direction = 0, format = String, score = value => value } = {}) => {
+    const values = [a, b];
+    const [aScore, bScore] = values.map(value => value == null ? null : score(value));
+    const winner = direction && Number.isFinite(aScore) && Number.isFinite(bScore) && format(a) !== format(b)
+      ? Math.sign(aScore - bScore) * direction : 0;
+    return el("div", { class: "compare-row" },
+      el("div", { class: "compare-label", text: label }),
+      ...values.map((value, i) => {
+        const better = winner === (i === 0 ? 1 : -1);
+        return el("div", { class: better ? "compare-value better" : "compare-value" },
+          value == null ? "—" : format(value),
+          better ? el("span", { class: "sr-only", text: " (우세)" }) : null);
+      }));
+  };
+  const rightStats = comparisonStats(right.role);
+  const stats = [...new Set(comparisonStats(left.role).flatMap((key, i) => [key, rightStats[i]]))]
+    .filter(key => left.stats[key] != null || right.stats[key] != null).slice(0, 10);
+  const feet = p => p.foot?.match(/^L([1-5])-R([1-5])$/)?.slice(1).map(Number);
+  const grid = el("div", { class: "compare-grid" },
+    el("div", { class: "compare-players" }, ...cards),
+    row("키", left.height, right.height, { format: n => `${n} cm` }),
+    row("약발", feet(left), feet(right), { direction: 1, format: pair => pair.join("/"), score: pair => Math.min(...pair) }),
+    row("급여", left.salary, right.salary, { direction: -1 }),
+    row("가격", left.price ? left : null, right.price ? right : null, { direction: -1, format: p => p.price, score: p => p.price_bp }),
+    row("신규특성", left.new_traits, right.new_traits, { format: ts => ts.length ? ts.join(", ") : "없음" }),
+    row("랭커 사용률", left.usage_rate, right.usage_rate, { direction: sameRole ? 1 : 0, format: pct }),
+    row("평점", left.rating, right.rating, { direction: sameRole ? 1 : 0, format: n => n.toFixed(2) }),
+    el("h3", { class: "compare-section", text: "주요 능력치 · 풀케미" }),
+    ...stats.map(key => row(key, left.stats[key], right.stats[key], { direction: 1 })));
+  Array.from(grid.children).forEach((node, index) => node.style.setProperty("--arrival-delay", `${index * 28}ms`));
+  panel.replaceChildren(
+    el("div", { class: "fd-head" }, el("h2", { id: "comparison-title", text: "선수 비교" }), close),
+    grid);
+  if (scroll) panel.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+}
+
+// 왼쪽 스쿼드 칸: 챗봇이 짠 스쿼드를 랭커 스쿼드와 같은 경기장에 그린다. null이면 닫고 상세 칸을 다시 보인다
 function showSquad(sq, { status = null, prev = null } = {}) {
   const panel = $("squad-panel"), opening = sq && !shownSquad;
+  if (sq && !$("comparison-panel").hidden) showComparison(null);
   shownSquad = sq;
   panel.hidden = !sq;
-  $("fdetail").hidden = !!sq && !NARROW.matches;
+  $("fdetail").hidden = !NARROW.matches && (!!sq || !$("comparison-panel").hidden);
   if (!sq) squadHint.hidden = true;
   else if (opening) requestAnimationFrame(showSquadHint);
   syncSquadButtons(...document.querySelectorAll(".squad-toggle"));

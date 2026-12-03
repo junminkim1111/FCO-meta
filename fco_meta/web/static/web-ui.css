@@ -157,19 +157,19 @@
   .pitch .box { position: absolute; left: 26%; right: 26%; height: 14%; border: 1px solid var(--pitch-line); }
   .pitch .box.top { top: 4%; border-top: 0; } .pitch .box.bottom { bottom: 4%; border-bottom: 0; }
   .pp { position: absolute; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; width: 22%; }
-  .pp .pw { position: relative; } /* 사진 틀: 강화 표시는 둥근 사진 밖으로 나와도 보이도록 사진 옆에 둔다 */
+  :is(.pp, .compare-player) .pw { position: relative; } /* 사진 틀: 강화 표시는 둥근 사진 밖으로 나와도 보이도록 사진 옆에 둔다 */
   .pp .ph { width: 57px; height: 57px; border-radius: 50%; background: var(--ph-bg); overflow: hidden;
             display: flex; align-items: center; justify-content: center; color: #fff; font-weight: 600;
             border: 1px solid var(--line-strong); box-shadow: 0 0 18px rgba(99, 102, 241, .25); }
   .pp .ph img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
   /* 강화 표시: 데이터센터와 같은 색 (1강 회색 · 2~4 동 · 5~7 은 · 8~10 금 · 11~ 백금 무늬) */
-  .pp .gr { position: absolute; right: -5px; bottom: -3px; z-index: 1; font-size: 13px; font-weight: 900; border-radius: 3px;
+  :is(.pp, .compare-player) .gr { position: absolute; right: -5px; bottom: -3px; z-index: 1; font-size: 13px; font-weight: 900; border-radius: 3px;
             padding: 0 5px; line-height: 18px; box-shadow: 0 1px 4px rgba(0, 0, 0, .6);
             background: linear-gradient(140deg, #51545a, #42464d); color: #c5c8c9; }
-  .pp .gr.bronze { background: linear-gradient(140deg, #de946b, #ad5f42); color: #7e3f27; }
-  .pp .gr.silver { background: linear-gradient(140deg, #d8d9dc, #b8bdca); color: #4e545e; }
-  .pp .gr.gold { background: linear-gradient(140deg, #f9dd62, #dca908); color: #695100; }
-  .pp .gr.platinum { background: #dfe3f5 url(https://ssl.nexon.com/s2/game/fc/online/obt/datacenter/bg_plt.png) 0 0 / 100% 100%; color: #000; }
+  :is(.pp, .compare-player) .gr.bronze { background: linear-gradient(140deg, #de946b, #ad5f42); color: #7e3f27; }
+  :is(.pp, .compare-player) .gr.silver { background: linear-gradient(140deg, #d8d9dc, #b8bdca); color: #4e545e; }
+  :is(.pp, .compare-player) .gr.gold { background: linear-gradient(140deg, #f9dd62, #dca908); color: #695100; }
+  :is(.pp, .compare-player) .gr.platinum { background: #dfe3f5 url(https://ssl.nexon.com/s2/game/fc/online/obt/datacenter/bg_plt.png) 0 0 / 100% 100%; color: #000; }
   .pp .tr { position: absolute; left: -7px; bottom: -4px; z-index: 1; display: flex; flex-direction: column-reverse; gap: 1px; pointer-events: none; }
   .pp .tr img { width: 24px; height: 24px; display: block; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .5)); } /* 넥슨 육각형 그대로 */
   .pp .nm { margin-top: 4px; max-width: 100%; font-size: 14px; color: var(--pitch-name); text-align: center; white-space: nowrap; overflow: hidden;
@@ -462,3 +462,31 @@
           padding: 5px 12px; font-size: 13px; font-weight: 600; color: var(--text); background: var(--tip-bg);
           border: 1px solid var(--line-strong); box-shadow: 0 6px 18px rgba(0, 0, 0, .35); }
   #jump[hidden] { display: none; }
+
+  #comparison-panel { scroll-margin: 16px; padding: 16px 12px; border-color: rgba(165, 180, 252, .28); }
+  #comparison-panel .fd-head button { margin-left: auto; min-width: 36px; min-height: 36px; padding: 0;
+                                     background: none; border: 1px solid var(--line); color: var(--muted); }
+  .compare-players, .compare-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); text-align: center; }
+  .compare-player { display: grid; justify-items: center; align-content: center; gap: 4px; min-width: 0;
+                    padding: 8px 6px 12px; overflow-wrap: anywhere; }
+  .compare-player .ph { display: grid; place-items: center; width: clamp(56px, 12vw, 88px); aspect-ratio: 1;
+                        border-radius: 50%; background: var(--ph-bg); border: 1px solid var(--line-strong); overflow: hidden; }
+  .compare-player .ph img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
+  .compare-player + .compare-player, .compare-value + .compare-value { border-inline-start: 1px solid var(--line-strong); }
+  .compare-player .gr { font-size: 16px; line-height: 22px; min-width: 24px; }
+  .compare-name { font-size: 18px; display: flex; align-items: center; justify-content: center; gap: 5px; min-width: 0; }
+  .compare-season { flex: none; width: auto; height: 18px; }
+  .compare-role { color: var(--muted); font-size: 15px; font-weight: 700; }
+  .compare-role.fw { color: #f87171; }
+  .compare-role.mf { color: #4ade80; }
+  .compare-role.df { color: #60a5fa; }
+  .compare-role.gk { color: var(--warn); }
+  .compare-label { grid-column: 1 / -1; color: var(--muted); font-size: 14px; padding: 5px 4px 0; }
+  .compare-value { padding: 2px 8px 6px; font-size: 17px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .compare-value.better { color: var(--pick); font-weight: 800; }
+  .compare-section { margin: 8px 0 0; padding: 8px; font-size: 16px; text-align: center; border-top: 1px solid var(--line-strong); }
+  @media (prefers-reduced-motion: no-preference) {
+    .compare-grid > * { animation: compare-arrive 240ms cubic-bezier(.2, .75, .25, 1) var(--arrival-delay, 0ms) backwards; }
+    @keyframes compare-arrive { from { opacity: 0; transform: translateY(6px); } }
+  }
+  @media (max-width: 860px) { #comparison-panel { order: -1; } }

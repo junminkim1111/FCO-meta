@@ -34,9 +34,10 @@ from ..beta_keys import key_hash
 from ..chatbot.llm import LUNA_MODEL, RESET, Cancelled, Recheck, Thought, ToolCall, ToolResult, describe_error
 from ..chatbot.router import REFUSAL, Route, classify, jev_ready
 from ..chatbot.rules import RuleBot
-from ..chatbot.tools import Toolbox
+from ..chatbot.tools import ToolError, Toolbox
 from ..pipeline.formation import DEFAULT_TABLE_PATH
 from .chatlog import ChatLog
+from .playercompare import compare_players
 from .squadfeed import FeedError, attached_view, panel_snapshot, recorded_view, squad_link, squad_view
 from .team import Team, TeamNotFound, fetch_feed, fetch_team
 from ..config import KST
@@ -336,6 +337,7 @@ class _TraceLog:
     def __init__(self) -> None:
         self.started, self.lines, self.answer = time.monotonic(), [], None
         self.panels: list[dict[str, Any]] = []  # 첫 질문 캐시에 답과 함께 남기는 패널 이벤트
+        self.comparison: dict[str, Any] | None = None
         self.sent = ""  # 사용자에게 보낸 답 글 (끊긴 질문도 어디까지 썼는지 남긴다)
 
     def add(self, kind: str, **fields: Any) -> None:
@@ -439,7 +441,10 @@ def _relay(stream: Any, trace: bool, keep: _TraceLog | None = None, session: _Se
                     recommendation = None  # 자리를 다 못 채운 중간 스쿼드는 건너뛴다
             elif session and piece.ok and piece.result:
                 result = piece.result
-                if piece.name == "get_ranker_squad" and result.get("lineup"):
+                if piece.name == "compare_players":
+                    keep.comparison = result
+                    yield _event(type="comparison", **result, **extra)
+                elif piece.name == "get_ranker_squad" and result.get("lineup"):
                     view = recorded_view(f"{result['rank']}위 랭커", result["lineup"], result.get("played_formation"), result.get("team_color"))
                     if view:
                         session.views[view["ref"]] = view
@@ -909,6 +914,8 @@ def create_app(
                         for panel in saved["panels"]:
                             session.views[panel["ref"]] = {k: v for k, v in panel.items() if k != "open"}
                             yield _event(type="squad", **panel)
+                        if comparison := saved.get("comparison"):
+                            yield _event(type="comparison", **comparison)
                         save_export(entry["id"], saved["export"])
                         yield _event(type="delta", text=answer)
                         yield _event(type="done", tool_calls=[], cached=True, id=entry["id"], squad=bool(saved["export"]))
@@ -976,7 +983,7 @@ def create_app(
                 if cacheable and turn.finish_reason == "STOP" and not drawn:
                     panels = [p for p in keep.panels if p["ref"] in session.views]
                     answers.put(req.message, json.dumps({"answer": turn.text, "squad": session.squad, "lineup": session.lineup,
-                                                         "panels": panels, "export": squad}, ensure_ascii=False))
+                                                         "panels": panels, "comparison": keep.comparison, "export": squad}, ensure_ascii=False))
             # 근거 줄과 대체 모델은 서버 로그에만 남기고 사용자 답에는 넣지 않는다
             log.info("answered with %s; evidence: %s", bot.last_model, turn.evidence)
             entry.update(outcome="unverified_squad" if turn.finish_reason == "unverified_squad" else "ok", model=bot.last_model, provider=getattr(bot, "last_provider", None), tools=[n for n, _ in turn.tool_calls],
@@ -1158,6 +1165,13 @@ class _SessionTools(_LockedTools):
             return json.dumps({"ref": ref, "title": view["title"]}, ensure_ascii=False), False
         if name == "analyze_playstyle":
             return self._playstyle()
+        if name == "compare_players":
+            try:
+                with self._db_lock():
+                    result = compare_players(self.toolbox, **tool_input)
+            except (ToolError, KeyError, TypeError, ValueError, AttributeError) as exc:
+                return json.dumps({"error": str(exc)}, ensure_ascii=False), True
+            return json.dumps(result, ensure_ascii=False), False
         content, is_error = super().run(name, tool_input)
         if name == "squad_candidates" or name in SQUAD_TOOLS:
             self.session.turn_lineup = None

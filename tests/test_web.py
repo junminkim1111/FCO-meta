@@ -1681,3 +1681,90 @@ def test_only_the_final_verified_recommendation_can_be_reopened(monkeypatch):
     content, error = tools.run("show_squad", {"ref": final["ref"]})
     assert not error and json.loads(content)["ref"] == final["ref"]
     assert session.views[final["ref"]]["players"] == final["players"]
+
+
+@pytest.mark.parametrize(("budget", "grade", "stats"), [
+    (None, 5, {"태클": 127}),
+    ("10억", 9, {"태클": 139}),
+    ("1억", None, {}),
+])
+def test_player_comparison_stream_and_cached_answer(db, tmp_path, monkeypatch, budget, grade, stats):
+    import fco_meta.web.app as web_app
+    from fco_meta.chatbot.llm import ToolResult, Turn
+    from fco_meta.market.models import CardDetail
+    from fco_meta.market.storage import MarketStorage
+
+    market = MarketStorage(tmp_path / "db.sqlite")
+    for sp_id, base_grade, tackle, left_foot, right_foot in ((101000011, 1, 110, 5, 4), (300000009, 5, 107, 5, 5)):
+        market.save_card_detail(CardDetail(sp_id, base_grade, {"CDM": 110}, None, 185, None, None, None, left_foot, right_foot, None,
+                                          stats={"태클": tackle}))
+    market.close()
+    season_img = "https://example.com/icon.png"
+    db.conn.execute("UPDATE meta_season SET season_img = ? WHERE season_id = 101", (season_img,))
+    db.conn.execute("UPDATE meta_season SET class_name = '26 S300' WHERE season_id = 300")
+    db.conn.executemany(
+        "INSERT INTO card_price (spid, grade, price, fetched_at) VALUES (101000011, ?, ?, ?)",
+        [(9, 800_000_000, "2026-09-28"), (10, 900_000_000, "2026-09-28"), (10, 1_200_000_000, "2026-09-29")],
+    )
+    db.conn.commit()
+
+    args = {
+        "left": {"player": "볼란치L"},
+        "right": {"player": "볼란치R", "season": "S300", "grade": 8},
+        "team_color": "아스날", "formation": "4231", "role": "DM", "max_price_bp": budget,
+    }
+
+    class CompareBot(Recorder):
+        def ask_stream(self, message, **options):
+            content, error = self.tools.run("compare_players", args)
+            assert not error, content
+            yield ToolResult("compare_players", True, "", json.loads(content))
+            yield "비교했습니다."
+            return Turn("비교했습니다.", [("compare_players", args)], "STOP")
+
+    def bot(tools, reasoning):
+        instance = CompareBot("luna", [])
+        instance.tools = tools
+        return instance
+
+    monkeypatch.setattr(web_app, "_luna_chat", bot)
+    client = TestClient(create_app(tmp_path / "db.sqlite", backend="llm"))
+
+    def events():
+        response = client.post("/api/chat", json={"message": "볼란치L vs S300 볼란치R"})
+        return [json.loads(line) for line in response.text.splitlines()]
+
+    first, cached = events(), events()
+    panel = next(e for e in first if e["type"] == "comparison")
+    assert panel == next(e for e in cached if e["type"] == "comparison")
+    assert cached[-1]["cached"] and panel["sample_size"] == 3
+    left, right = panel["players"]
+    assert (left["season"], right["season"]) == ("ICON", "26 S300")
+    assert (left["grade"], right["grade"]) == (grade, 8)
+    assert (left["usage_rate"], right["usage_rate"]) == (0.6667, 0.3333)
+    assert left["season_img"] == season_img
+    assert (left["foot"], right["foot"]) == ("L5-R4", "L5-R5")
+    assert left["price"] == ("8억" if grade == 9 else None)
+    assert left["price_bp"] == (800_000_000 if grade == 9 else None)
+    assert left["stats"] == stats
+    assert right["stats"] == {"태클": 128}  # 107 + 5→8강 상승 9 + 선발 4 + 팀컬러 4 + 금카 4
+
+
+@pytest.mark.parametrize("prices_available", [True, False])
+def test_default_comparison_matches_prices_within_eight_to_eleven(db, prices_available):
+    from fco_meta.web.playercompare import compare_players
+
+    toolbox = Toolbox(db.conn)
+    if prices_available:
+        db.conn.executemany(
+            "INSERT INTO card_price (spid, grade, price, fetched_at) VALUES (?, ?, ?, '2026-09-28')",
+            [(101000011, 7, 900_000_000), (101000011, 8, 500_000_000), (101000011, 9, 950_000_000),
+             (300000009, 10, 300_000_000), (300000009, 11, 900_000_000), (300000009, 12, 950_000_000)],
+        )
+    result = compare_players(
+        toolbox, {"player": "볼란치L", "season": "ICON"}, {"player": "볼란치R", "season": "S300"},
+        team_color="아스날", role="DM",
+    )
+    assert result["price_matched"] is prices_available
+    assert [p["grade"] for p in result["players"]] == ([9, 11] if prices_available else [8, 8])
+    assert [p["price"] for p in result["players"]] == (["9억 5,000만", "9억"] if prices_available else [None, None])
