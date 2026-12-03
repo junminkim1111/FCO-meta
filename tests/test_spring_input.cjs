@@ -8,10 +8,19 @@ const assert = require('node:assert/strict');
     await page.route('**/api/**', route => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ formations: [], rows: [] }) }));
     await page.goto(process.env.FCO_TEST_URL || 'http://127.0.0.1:8000/');
     let nickname, fail = false;
+    const squad = (title, code) => ({ ref: title, title, players: [{ code, sp_id: 100000001, pid: 1, grade: 8, player: '선수' }] });
+    const chats = [];
+    const ranker = squad('1위 랭커', 6);
+    await page.route('**/api/chat', route => {
+      chats.push(route.request().postDataJSON());
+      const events = [{ type: 'start', session_id: 'mock' }, { type: 'squad', open: chats.length === 2, ...ranker },
+                      { type: 'delta', text: '답' }, { type: 'done', id: 'mock', squad: false }];
+      return route.fulfill({ contentType: 'application/x-ndjson', body: events.map(e => JSON.stringify(e)).join('\n') + '\n' });
+    });
     await page.route('**/api/team', async route => {
       await new Promise(resolve => setTimeout(resolve, 300));
       nickname = route.request().postDataJSON().nickname;
-      return route.fulfill({ status: fail ? 400 : 200, contentType: 'application/json', body: JSON.stringify(fail ? { detail: '구단주를 찾지 못했어요.' } : { nickname, mention: nickname.startsWith('#') ? nickname : '@' + nickname, label: '테스트 팀', session_id: 'mock' }) });
+      return route.fulfill({ status: fail ? 400 : 200, contentType: 'application/json', body: JSON.stringify(fail ? { detail: '구단주를 찾지 못했어요.' } : { nickname, mention: nickname.startsWith('#') ? nickname : '@' + nickname, label: '테스트 팀', view: { ...squad(nickname, 4), team_color: nickname.startsWith('#') ? 'Ultimate Champions 단일팀 11명 · FC 바르셀로나 11명' : '대한민국 11명 · 황금 세대 케미 2명' }, session_id: 'mock' }) });
     });
     for (const mark of ['@', '#']) {
       await page.locator('#msg').fill(mark);
@@ -40,6 +49,25 @@ const assert = require('node:assert/strict');
       await page.waitForFunction(() => document.querySelector('#team-box').hidden);
       assert.equal(nickname, mark === '@' ? '아스널😀' : '#12345');
       assert.match(await page.locator('#team-chip-name').textContent(), mark === '@' ? /아스널/ : /12345/);
+      const panel = page.locator('#squad-panel h2');
+      await page.locator('#team-chip-name').click();
+      assert.equal(await page.locator('#squad-panel .tile .val').first().textContent(), mark === '@' ? '대한민국' : 'Ultimate Champions');
+      assert.equal(await panel.textContent(), nickname);
+      assert.equal(chats.length, mark === '@' ? 0 : 1);
+      await page.locator('#msg').fill(mark === '@' ? '랭커와 비교해줘' : '랭커 선발 보여줘');
+      await page.locator('#msg').press('Enter');
+      await page.waitForFunction(() => !document.querySelector('#send').hasAttribute('data-busy'));
+      assert.equal(chats.at(-1).visible_squad, nickname);
+      assert.equal(await panel.textContent(), mark === '@' ? nickname : ranker.title);
+      if (mark === '@') {
+        await page.getByRole('button', { name: '1위 랭커 · 스쿼드 열기' }).click();
+        assert.equal(await panel.textContent(), ranker.title);
+      }
+      const mention = page.locator('.msg.me button.mention').first();
+      assert.equal(await mention.evaluate(el => getComputedStyle(el).color), 'rgb(37, 99, 235)');
+      await mention.click();
+      assert.equal(await panel.textContent(), '아스널😀');
+      assert.equal(await page.locator('a[href*="/send?id="]').count(), 0);
     }
     await page.locator('#msg').fill('@');
     await page.locator('#team-name').evaluate(input => {

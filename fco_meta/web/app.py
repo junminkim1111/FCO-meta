@@ -37,7 +37,7 @@ from ..chatbot.rules import RuleBot
 from ..chatbot.tools import Toolbox
 from ..pipeline.formation import DEFAULT_TABLE_PATH
 from .chatlog import ChatLog
-from .squadfeed import FeedError, squad_link, squad_view
+from .squadfeed import FeedError, attached_view, panel_snapshot, recorded_view, squad_link, squad_view
 from .team import Team, TeamNotFound, fetch_feed, fetch_team
 from ..config import KST
 
@@ -277,6 +277,7 @@ class _Session:
         self.bots: dict[str, list[Any]] = {}  # key → [chat, history 중 이 chat이 아는 개수]
         self.team: Team | None = None  # @닉네임으로 붙인 팀: 다음 질문 하나가 가져간다 (멘션처럼)
         self.attached: Team | None = None  # 붙인 팀 (떼기 전까지): 플레이스타일 분석이 그 구단주의 경기를 찾는다
+        self.views: dict[str, dict[str, Any]] = {}  # 대화에서 확인한 원본 선발 (ref → 패널 데이터)
         self.last: str | None = None  # 마지막 질문 (팀 블록 없이, Jev가 이어지는 질문인지 볼 때)
         self.squad: dict[str, Any] | None = None  # 마지막으로 짠 스쿼드의 recommend_squad 인자 (기록엔 답 글만 남아 다음 질문에 붙인다)
         self.before_lineup: list[dict[str, Any]] | None = None
@@ -285,7 +286,7 @@ class _Session:
         self.lineup: list[dict[str, Any]] | None = None  # 마지막으로 답한 스쿼드의 선발 (다시 짜면 바뀐 자리를 도구 결과에 붙인다)
         self.turn_lineup: list[dict[str, Any]] | None = None  # 이번 질문에서 짠 선발 (답을 마치면 lineup이 된다)
 
-    def take(self, message: str) -> tuple[str, Team | None]:
+    def take(self, message: str, visible_squad: str | None = None) -> tuple[str, Team | None]:
         """What the model gets for this question: the attached team ahead of it, used up by this question
         (its block stays in the history, so follow-ups still know the team)."""
         team, self.team = self.team, None
@@ -299,6 +300,12 @@ class _Session:
             message += "\n\n[직전 답의 스쿼드: " + json.dumps(self.lineup, ensure_ascii=False) + "]"
             if self.before_lineup:
                 message += "\n[되돌릴 스쿼드: " + json.dumps(self.before_lineup, ensure_ascii=False) + "]"
+        if team and (view := attached_view(team)):
+            self.views[view["ref"]] = view
+        if self.views:
+            choices = [{"ref": ref, "팀": ("추천 · " if v.get("recommended") else "") + v["title"], **({"화면에 열림": True} if ref == visible_squad else {})}
+                       for ref, v in self.views.items()]
+            message = "[열 수 있는 스쿼드] " + json.dumps(choices, ensure_ascii=False) + "\n\n" + message
         return (f"{team.for_model()}\n\n{message}" if team else message), team
 
     def bot(self, key: str, make: Callable[[], Any]) -> Any:
@@ -328,6 +335,7 @@ class _TraceLog:
 
     def __init__(self) -> None:
         self.started, self.lines, self.answer = time.monotonic(), [], None
+        self.panels: list[dict[str, Any]] = []  # 첫 질문 캐시에 답과 함께 남기는 패널 이벤트
         self.sent = ""  # 사용자에게 보낸 답 글 (끊긴 질문도 어디까지 썼는지 남긴다)
 
     def add(self, kind: str, **fields: Any) -> None:
@@ -388,15 +396,18 @@ async def _close_on_disconnect(gen: Any, cancel: threading.Event):
             await anyio.to_thread.run_sync(close)
 
 
-def _relay(stream: Any, trace: bool, keep: _TraceLog | None = None, **extra: Any):
+def _relay(stream: Any, trace: bool, keep: _TraceLog | None = None, session: _Session | None = None, **extra: Any):
     """ask_stream events → NDJSON lines (trace adds the model's thoughts and one line per tool call and result, names
     only; `keep` records everything — args, results, thoughts, hand-offs — for the admin page either way); returns the turn."""
     keep = keep or _TraceLog()
+    recommendation = None
     started = False
     while True:
         try:
             piece = next(stream)
         except StopIteration as stop:
+            if session and recommendation and stop.value.finish_reason != "unverified_squad":
+                session.views[recommendation["ref"]] = recommendation
             return stop.value
         line: dict[str, Any] | None = None  # trace 한 줄
         if piece is RESET:
@@ -420,9 +431,23 @@ def _relay(stream: Any, trace: bool, keep: _TraceLog | None = None, **extra: Any
                 line.update(run_ms=piece.run_ms, db_wait_ms=piece.db_wait_ms, format_ms=piece.format_ms)
             if piece.ok and piece.name in SQUAD_TOOLS and piece.result and piece.result.get("ok", True):  # 짜는 중인 스쿼드도 왼쪽 칸에 바로 그린다
                 try:
-                    yield _event(type="squad", **squad_view(piece.result), **extra)
+                    view = squad_view(piece.result)
+                    recommendation = panel_snapshot({**view, "recommended": True})
+                    keep.panels.append(recommendation)
+                    yield _event(type="squad", **recommendation, **extra)
                 except FeedError:
-                    pass  # 자리를 다 못 채운 중간 스쿼드는 건너뛴다
+                    recommendation = None  # 자리를 다 못 채운 중간 스쿼드는 건너뛴다
+            elif session and piece.ok and piece.result:
+                result = piece.result
+                if piece.name == "get_ranker_squad" and result.get("lineup"):
+                    view = recorded_view(f"{result['rank']}위 랭커", result["lineup"], result.get("played_formation"), result.get("team_color"))
+                    if view:
+                        session.views[view["ref"]] = view
+                        panel = {**view, "open": result.get("panel_open", True)}
+                        keep.panels.append(panel)
+                        yield _event(type="squad", **panel, **extra)
+                elif piece.name == "show_squad" and (view := session.views.get(result.get("ref"))):
+                    yield _event(type="squad", open=True, **view, **extra)
         else:
             if not started:
                 started = True
@@ -524,6 +549,7 @@ class Visit(BaseModel):
 
 
 class ChatRequest(BaseModel):
+    visible_squad: str | None = Field(default=None, max_length=64)
     message: str = Field(min_length=1, max_length=500)
     session_id: str | None = Field(default=None, max_length=64)
     # auto(/model 없이: Jev 판단으로 GPT-6 Luna 생각 끔·켬) · deep(DeepSeek 생각 끔) · deep_r(DeepSeek + think)
@@ -756,6 +782,13 @@ def create_app(
             return lambda: _luna_chat(tools, reasoning=key == "luna_r")
         return lambda: _deepseek_chat(tools, reasoning=key == "deep_r")
 
+    def save_export(answer_id: str, squad: tuple[str, dict[str, Any]] | None) -> None:
+        if squad:
+            with lock:
+                squads[answer_id] = squad
+                while len(squads) > MAX_SESSIONS:
+                    squads.popitem(last=False)
+
     @app.post("/api/chat")
     def chat(req: ChatRequest, request: Request) -> StreamingResponse:
         """답을 한 줄에 하나씩 JSON 이벤트로 흘려보낸다: start(session_id) → delta(text)… → done.
@@ -822,12 +855,9 @@ def create_app(
             # 관리자 페이지용 기록: 끝까지 가지 못하고 닫히면(사용자가 정지·연결 끊김) cancelled로 남는다
             started = time.monotonic()
             entry: dict[str, Any] = {"id": uuid.uuid4().hex[:12], "q": req.message, "session": session_id[:8], "outcome": "cancelled", **who_key}
-            ask, team = session.take(req.message)
-            if team:
-                entry["team"] = team.mark + team.nickname
             keep = _TraceLog()  # 관리자 페이지의 답변 기록에서 줄을 누르면 보이는 trace·답변
             try:
-                yield from answer_events(entry, keep, ask, team)
+                yield from answer_events(entry, keep)
             except _SessionBusy:  # 같은 대화의 앞 질문이 아직 잠금을 쥐고 있다 (끝없이 기다리지 않는다)
                 entry.update(outcome="busy", error="같은 대화의 앞 질문을 처리 중")
                 keep.answer = SESSION_BUSY
@@ -845,12 +875,16 @@ def create_app(
                 if pending_cost:
                     cost_workers.submit(settle_cost, record, lookup_cost)
 
-        def answer_events(entry: dict[str, Any], keep: _TraceLog, ask: str, team: Team | None):
+        def answer_events(entry: dict[str, Any], keep: _TraceLog):
             yield _event(type="start", session_id=session_id)
             # 모델을 기다리는 동안 DB 잠금을 잡지 않는다 (도구 실행 때만 locked_tools가 잡는다).
             # 같은 대화의 질문은 차례로. 사용자가 정지하면 이 생성기가 닫히고 그 질문은 기록에서 빠진다
             with _held(session.lock, SESSION_WAIT):
+                ask, team = session.take(req.message, req.visible_squad)
+                if team:
+                    entry["team"] = team.mark + team.nickname
                 first = not session.history  # 대화의 첫 질문만 캐시한다
+                cacheable = first and req.mode == "auto" and not session.attached and not session.views and not session.unlimited
                 route = _jev_route(req.message, session.last, session.attached)
                 if route and route.blocked:  # 범위 밖·프롬프트 공격 → LLM 없이 거절 문구
                     session.answered(None, req.message, REFUSAL)
@@ -863,14 +897,21 @@ def create_app(
                     yield _event(type="done", tool_calls=[], blocked=True)
                     return
                 if req.mode == "auto":  # 기본: DeepSeek V4.1 Flash Eco (OpenGateway). 그 키가 없는 서버만 GPT-6 Luna (OpenRouter)
-                    cached = answers.get(req.message) if first and not team and not session.unlimited else None
+                    cached = answers.get(req.message) if cacheable else None
                     if cached is not None:
-                        session.answered(None, req.message, cached)  # 이어지는 질문이 이 답을 맥락으로 쓰도록
-                        entry.update(outcome="cached", chars=len(cached))
+                        saved = json.loads(cached)
+                        answer = saved["answer"]
+                        session.squad, session.lineup = saved["squad"], saved["lineup"]
+                        session.answered(None, req.message, answer)
+                        entry.update(outcome="cached", chars=len(answer))
                         keep.add("route", text="같은 첫 질문의 저장된 답 (모델 호출 없음)")
-                        keep.answer = cached
-                        yield _event(type="delta", text=cached)
-                        yield _event(type="done", tool_calls=[], cached=True, id=entry["id"])
+                        keep.answer = answer
+                        for panel in saved["panels"]:
+                            session.views[panel["ref"]] = {k: v for k, v in panel.items() if k != "open"}
+                            yield _event(type="squad", **panel)
+                        save_export(entry["id"], saved["export"])
+                        yield _event(type="delta", text=answer)
+                        yield _event(type="done", tool_calls=[], cached=True, id=entry["id"], squad=bool(saved["export"]))
                         return
                     deep = _deepseek_ready()
                     if not (deep or _luna_ready()):
@@ -908,7 +949,7 @@ def create_app(
                 tokens_before = sum(sum(used.values()) for used in getattr(bot, "billed", {}).values())
                 stream = bot.ask_stream(ask, **options)
                 try:
-                    turn = yield from _relay(stream, req.trace, keep)
+                    turn = yield from _relay(stream, req.trace, keep, session)
                 except Cancelled:  # 사용자가 멈춤·연결 끊김: 기록은 cancelled 그대로, 보낼 곳이 없으니 더 쓰지 않는다
                     return
                 except Exception as exc:  # 모델 실패 → 원인은 서버 로그에만, 사용자에게는 혼잡 안내만
@@ -929,24 +970,22 @@ def create_app(
                         entry["cost_calls"] = [{**call, "cost": None} for call in cost_calls]
                         entry["_lookup_cost"] = getattr(bot, "lookup_cost", None)
                 session.answered(key, ask, turn.text, req.message, turn.tool_calls)  # 팀 블록째 남겨 이어지는 질문도 그 팀을 안다
+                squad = None if turn.finish_reason == "unverified_squad" else _squad_call(keep.lines)
+                drawn = any(n == "recommend_squad" and not a.get("slots") and not (a.get("team_color") and a.get("formation")) for n, a in turn.tool_calls)
+                # 잘리거나 도구 한도에 걸린 답, 팀컬러·포메이션을 무작위로 뽑은 스쿼드는 캐시하지 않는다 (같은 질문에 늘 같은 팀이 나오지 않게)
+                if cacheable and turn.finish_reason == "STOP" and not drawn:
+                    panels = [p for p in keep.panels if p["ref"] in session.views]
+                    answers.put(req.message, json.dumps({"answer": turn.text, "squad": session.squad, "lineup": session.lineup,
+                                                         "panels": panels, "export": squad}, ensure_ascii=False))
             # 근거 줄과 대체 모델은 서버 로그에만 남기고 사용자 답에는 넣지 않는다
             log.info("answered with %s; evidence: %s", bot.last_model, turn.evidence)
-            drawn = any(n == "recommend_squad" and not a.get("slots") and not (a.get("team_color") and a.get("formation")) for n, a in turn.tool_calls)
-            # 잘리거나 도구 한도에 걸린 답, 팀컬러·포메이션을 무작위로 뽑은 스쿼드는 캐시하지 않는다 (같은 질문에 늘 같은 팀이 나오지 않게)
-            if first and req.mode == "auto" and not entry.get("unlimited") and not entry.get("team") and turn.finish_reason == "STOP" and not drawn:
-                answers.put(req.message, turn.text)
             entry.update(outcome="unverified_squad" if turn.finish_reason == "unverified_squad" else "ok", model=bot.last_model, provider=getattr(bot, "last_provider", None), tools=[n for n, _ in turn.tool_calls],
                          finish=turn.finish_reason, chars=len(turn.text))  # fmt: skip
             if unverified := getattr(bot, "unverified", None):  # 다시 쓰기 뒤에도 도구 결과로 확인되지 않은 수치 (관리자 페이지에서 모아 본다)
                 entry["unverified"] = unverified
             keep.add("done", text=f"모델 {bot.last_model}" + (f" · 제공사 {p}" if (p := getattr(bot, "last_provider", None)) else ""))
             keep.answer = turn.text
-            squad = None if turn.finish_reason == "unverified_squad" else _squad_call(keep.lines)
-            if squad:  # 답 아래 "스쿼드메이커로 내보내기": 누르면 같은 호출을 다시 돌려(결과는 pages에 캐시) 링크를 만든다
-                with lock:
-                    squads[entry["id"]] = squad
-                    while len(squads) > MAX_SESSIONS:
-                        squads.popitem(last=False)
+            save_export(entry["id"], squad)
             yield _event(type="done", tool_calls=[n for n, _ in turn.tool_calls], model=bot.last_model, id=entry["id"], squad=bool(squad))
 
         return StreamingResponse(_close_on_disconnect(events(), cancel), media_type="application/x-ndjson")
@@ -980,7 +1019,7 @@ def create_app(
         session_id = req.session_id or uuid.uuid4().hex
         session = session_for(session_id)
         session.team = session.attached = team
-        return {"session_id": session_id, **team.to_json()}
+        return {"session_id": session_id, **team.to_json(), "view": attached_view(team)}
 
     @app.delete("/api/team")
     def detach_team(request: Request, session_id: str = Query(max_length=64)) -> dict[str, bool]:
@@ -1095,6 +1134,8 @@ class _SessionTools(_LockedTools):
     """One conversation's tools: a squad result also says which slots changed from the squad answered before
     ("벤제마 UC로" → the tool also swapped a CB to fit the salary cap — the answer should say so)."""
 
+    squad_panel = True
+
     def __init__(self, inner: _LockedTools, session: _Session):
         super().__init__(inner.toolbox, inner.lock)
         self.session = session
@@ -1109,6 +1150,12 @@ class _SessionTools(_LockedTools):
 
     def run(self, name: str, tool_input: dict[str, Any]) -> tuple[str, bool]:
         self.last_db_wait_ms = None
+        if name == "show_squad":
+            ref = tool_input.get("ref")
+            view = self.session.views.get(ref) if isinstance(ref, str) else None
+            if not view:
+                return json.dumps({"error": "이 대화에서 해당 스쿼드를 찾을 수 없어요. 목록에서 팀을 확인해 주세요."}, ensure_ascii=False), True
+            return json.dumps({"ref": ref, "title": view["title"]}, ensure_ascii=False), False
         if name == "analyze_playstyle":
             return self._playstyle()
         content, is_error = super().run(name, tool_input)

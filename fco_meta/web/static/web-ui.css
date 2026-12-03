@@ -443,10 +443,13 @@
   #team-chip { position: absolute; left: 11px; top: 10px; z-index: 3; display: inline-flex; align-items: center; font-size: 14px; line-height: 1.5;
                color: #60a5fa; font-weight: 600; background: rgba(96, 165, 250, .16); border-radius: 10px; padding: 0 8px; }
   #team-chip[hidden] { display: none; }
-  #team-chip button { position: absolute; top: -7px; right: -7px; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 50%;
+  #team-off { position: absolute; top: -7px; right: -7px; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 50%;
                       background: #3b82f6; color: #fff; font-size: 9px; line-height: 16px; cursor: pointer; opacity: 0; transition: opacity .15s; }
-  #team-chip:hover button, #team-chip button:focus-visible { opacity: 1; }
-  @media (hover: none) { #team-chip button { opacity: 1; } } /* 터치 화면엔 올리기가 없다 */
+  #team-chip:hover #team-off, #team-off:focus-visible { opacity: 1; }
+  @media (hover: none) { #team-off { opacity: 1; } } /* 터치 화면엔 올리기가 없다 */
+  #team-chip-name, .msg.me button.mention { font: inherit; border: 0; background: none; padding: 0; }
+  #team-chip-name { color: inherit; }
+  #team-chip-name:enabled, .msg.me button.mention { cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
   .msg.me .mention { color: #2563eb; font-weight: 600; }
   /* /를 치면 입력창 위에 펼쳐지는 명령어 목록 (↑↓ 고르기, Enter·클릭 실행, Tab 채우기, Esc 닫기).
      명령어만 보이고, 설명은 올린 줄(키보드로 고른 줄) 오른쪽에 작은 말풍선으로 */

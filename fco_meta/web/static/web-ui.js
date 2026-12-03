@@ -450,6 +450,7 @@ const TOOL_STATUS = {
   squad_candidates: (a) => `${tc(a)}자리별 후보와 기록을 모으고 있어요...`,
   check_squad: () => "고른 선수들의 급여·조건을 검사하고 있어요...",
   diagnose_team: (a) => `${tc(a)}랭커들과 팀을 자리별로 비교하고 있어요...`,
+  show_squad: () => "스쿼드를 열고 있어요...",
   analyze_playstyle: () => "최근 경기 기록을 모아 플레이스타일을 분석하고 있어요...",
   get_player_detail: (a) => `${a.player || a.name ? (a.player || a.name) + " " : ""}선수 기록을 살펴보고 있어요...`,
   query_squads: () => "랭커 스쿼드를 조건대로 집계하고 있어요...",
@@ -549,6 +550,8 @@ async function send(text) {
   let traceOutcome = "error";
   const finishTrace = () => { stopHead?.(); trace?.finish(ctrl.signal.aborted ? "cancelled" : traceOutcome); };
   let stopOrb = wait(), answer = "", shown = 0, frame = 0, answerId = null, squad = false, built = null, mine = null;
+  const views = new Map();
+  let expectedPanel = shownSquad;
   const draw = () => {
     shown = Math.min(answer.length, shown + Math.max(2, Math.ceil((answer.length - shown) / 12))); // 밀리면 빨리 따라잡는다
     const log = $("log"), stick = log.scrollHeight - log.scrollTop - log.clientHeight < 40; // 위로 올려 읽는 중이면 끌어내리지 않는다
@@ -582,7 +585,7 @@ async function send(text) {
   };
   try {
     const res = await fetch("/api/chat", { method: "POST", headers: headers(), signal: ctrl.signal,
-                                           body: JSON.stringify({ message: text, session_id: sessionId, mode, trace: !!trace }) });
+                                           body: JSON.stringify({ message: text, session_id: sessionId, visible_squad: shownSquad?.ref, mode, trace: !!trace }) });
     if (!res.ok) throw await failure(res);
     const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
     let rest = "";
@@ -596,19 +599,25 @@ async function send(text) {
         if (trace && ev.type === "trace") trace.event(ev); // 서버가 보낸 도구 호출·결과 확인 줄만
         // 왼쪽 스쿼드 칸: 스쿼드 도구가 돌기 시작하면 빈 경기장부터 열고, 짤 때마다 선수를 채운다
         // (사용자가 닫았거나 다른 스쿼드를 보는 중이면 그대로 둔다)
-        const ours = !mine || shownSquad === mine;
+        const ours = shownSquad === (mine || expectedPanel);
         if (ev.type === "tool" && SQUAD_STEPS.includes(ev.name) && ours) {
           if (!mine) {
             // 이미 짠 스쿼드가 열려 있으면 그걸 고쳐 짠다 (바뀐 선수만 교체). 아니면 빈 경기장부터
             if (shownSquad?.players.length) mine = shownSquad, squadStatus(TOOL_STATUS[ev.name](ev.args || {}));
             else showSquad(mine = { players: [] }, { status: TOOL_STATUS[ev.name](ev.args || {}) });
             // 왼쪽에서 어딜 보고 있었든 스쿼드 칸을 화면 가운데로 (모바일은 칸이 챗봇 아래라 답을 읽던 자리를 지킨다)
-            if (matchMedia("(min-width: 861px)").matches)
-              $("squad-panel").scrollIntoView({ block: $("squad-panel").offsetHeight > innerHeight - 32 ? "start" : "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+            scrollToSquad();
           }
           else squadStatus(TOOL_STATUS[ev.name](ev.args || {}));
         }
-        if (ev.type === "squad") {
+        if (ev.type === "squad" && ev.open != null) {
+          views.set(ev.ref, ev);
+          if (ev.open && ours) {
+            openSquad(ev);
+            expectedPanel = ev;
+            mine = null;
+          }
+        } else if (ev.type === "squad") {
           if (ours) showSquad(ev, { status: "스쿼드를 다듬고 있어요...", prev: mine });
           mine = built = ev;
         }
@@ -650,7 +659,10 @@ async function send(text) {
   if (next) setHint(next, true); // 다음 질문이 없으면 기본 안내 그대로 (대화와 상관없는 예시를 띄우지 않는다)
   if (used) bubble.after(el("div", { class: "applied", text: modelText(used) }));
   if (answerId && !ctrl.signal.aborted && Math.random() < RATE_CHANCE) bubble.after(rateRow(answerId));
-  if (answerId && squad && !ctrl.signal.aborted) bubble.after(feedRow(answerId, built));
+  if (answerId && !ctrl.signal.aborted && (squad || views.size)) {
+    if (squad && built) views.delete(built.ref);
+    bubble.after(feedRow(squad ? answerId : null, squad ? built : null, views.values()));
+  }
   if (choices && !ctrl.signal.aborted) bubble.after(choiceRow(choices));
   if (!frame) finishTrace();
 }
@@ -711,17 +723,34 @@ function choiceRow(choices) {
   return form;
 }
 // 스쿼드 답 아래 "스쿼드메이커로 내보내기": 새 탭의 안내 페이지(/send)에서 넥슨 스쿼드메이커 내 보관함에 저장하는 법을 보여 준다
-function feedRow(id, sq) {
-  const row = el("div", { class: "rate feed" },
-                 el("a", { href: "/send?id=" + encodeURIComponent(id), target: "_blank", rel: "noopener", text: "스쿼드메이커로 내보내기 ↗" }));
-  if (sq) {
+function feedRow(id, sq, views) {
+  const row = el("div", { class: "rate feed" });
+  for (const view of [sq, ...views].filter(Boolean)) {
     const b = el("button", { type: "button", class: "squad-toggle" });
-    b.squad = sq;
-    b.addEventListener("click", () => showSquad(shownSquad === sq ? null : sq));
-    row.prepend(b); // 스쿼드 펼치기·접기를 앞에, 스쿼드메이커로 내보내기를 뒤에
+    b.squad = view;
+    b.addEventListener("click", () => isShown(view) ? showSquad(null) : openSquad(view));
     syncSquadButtons(b);
+    row.append(b);
   }
+  if (id) row.append(el("a", { href: "/send?id=" + encodeURIComponent(id), target: "_blank", rel: "noopener", text: "스쿼드메이커로 내보내기 ↗" }));
   return row;
+}
+
+function isShown(sq) {
+  return shownSquad === sq || (sq.ref && shownSquad?.ref === sq.ref);
+}
+
+function scrollToSquad() {
+  if (!NARROW.matches) {
+    const panel = $("squad-panel");
+    panel.scrollIntoView({ block: panel.offsetHeight > innerHeight - 32 ? "start" : "center",
+                           behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  }
+}
+
+function openSquad(sq) {
+  showSquad(sq);
+  scrollToSquad();
 }
 // 왼쪽 스쿼드 칸: 챗봇이 짠 스쿼드를 랭커 스쿼드와 같은 경기장에 그린다. null이면 닫고 상세 칸을 다시 보인다
 let shownSquad = null;
@@ -771,7 +800,9 @@ function showSquad(sq, { status = null, prev = null } = {}) {
     });
     if (subs.length) substitute(field, subs);
   }
-  const tiles = el("div", { class: "tiles" }, tile("팀컬러", sq.team_color ? plain(sq.team_color) : sq.players.length ? "없음" : "-", ""),
+  const [firstColor] = (sq.team_color || "").split(" · ");
+  const mainColor = / 케미 \d+명$/.test(firstColor) ? "" : plain(firstColor.replace(/(?: 단일팀)? \d+명$/, ""));
+  const tiles = el("div", { class: "tiles" }, tile("팀컬러", mainColor || (sq.players.length ? "없음" : "-"), ""),
                   tile("포메이션", sq.formation || "-", ""), tile("총 금액", toMan(sq.price) || "-", ""),
                   tile("총 급여", sq.salary != null ? String(sq.salary) : "-", ""));
   // 짜는 중에 값이 바뀌면 금액·급여 숫자를 굴린다 (다시 열 때나 움직임 줄이기 설정이면 그냥 보인다)
@@ -781,7 +812,7 @@ function showSquad(sq, { status = null, prev = null } = {}) {
       tiles.children[i].querySelector(".val").replaceChildren(roll(String(now), String(was ?? "")));
     });
   }
-  panel.replaceChildren(el("div", { class: "fd-head" }, el("h2", { text: "추천 스쿼드" }), close),
+  panel.replaceChildren(el("div", { class: "fd-head" }, el("h2", { text: sq.recommended ? "추천 스쿼드" : sq.title || "추천 스쿼드" }), close),
                         tiles, field);
   squadStatus(status, !sq.players.length); // 선수가 올라왔으면 로고는 내린다
 }
@@ -811,7 +842,11 @@ function squadStatus(text, working = true) {
   $("squad-panel").classList.toggle("working", !!text && working);
 }
 function syncSquadButtons(...buttons) {
-  for (const b of buttons) b.textContent = shownSquad === b.squad ? "스쿼드 접기" : "스쿼드 열기";
+  for (const b of buttons) {
+    const shown = !!isShown(b.squad);
+    b.textContent = (b.squad.open != null ? b.squad.title + " · " : "") + (shown ? "스쿼드 접기" : "스쿼드 열기");
+    b.setAttribute("aria-expanded", String(shown));
+  }
 }
 // 답 아래 좋아요·아쉬워요: 매번이 아니라 RATE_CHANCE 확률로만 묻는다 (관리자 페이지에서 그 질문 옆에 보인다)
 const RATE_CHANCE = 0.3;
@@ -872,10 +907,13 @@ function showTeam(pending = null) {
   const text = pending || (team ? team.mention : "");
   $("team-chip").hidden = !text;
   $("team-chip-name").textContent = text;
+  $("team-chip-name").disabled = !!pending || !team?.view;
+  $("team-chip-name").ariaLabel = team?.view && !pending ? text + " 스쿼드 보기" : text;
   $("team-off").hidden = !!pending;
   $("team-chip").title = !pending && team ? team.label : "";
   $("msg").style.textIndent = text ? `${$("team-chip").offsetWidth + 6}px` : "";
 }
+$("team-chip-name").addEventListener("click", () => { if (team?.view) openSquad(team.view); });
 async function loadTeam() {
   if ($("team-ok").disabled) return;
   const value = $("team-name").value.trim().replace(/^[@#]/, "");
@@ -889,7 +927,7 @@ async function loadTeam() {
     if (!res.ok && res.status === 401 && beta) rejectedKey(data.detail);
     if (!res.ok) { $("team-hint").className = "hint err"; $("team-hint").textContent = data.detail || "팀을 불러오지 못했어요."; teamInput.error(); return; }
     sessionId = data.session_id;
-    team = { nickname: data.nickname, mention: data.mention, label: data.label + (data.old ? " (30일 넘은 경기)" : "") };
+    team = { view: data.view, mention: data.mention, label: data.label + (data.old ? " (30일 넘은 경기)" : "") };
     await teamInput.success();
     closeTeamBox();
   } catch {
@@ -899,7 +937,11 @@ async function loadTeam() {
 // 질문 말풍선 앞에 파란 @닉네임. 팀은 그 질문이 가져가므로 입력창에서는 뗀다
 function mention(bubble) {
   if (team) {
-    bubble.prepend(el("span", { class: "mention", text: `${team.mention} ` }));
+    const { mention, view } = team;
+    const chip = view ? el("button", { type: "button", class: "mention", text: mention, title: mention + " 스쿼드 보기" })
+                      : el("span", { class: "mention", text: mention });
+    if (view) chip.addEventListener("click", () => openSquad(view));
+    bubble.prepend(chip, " ");
     team = null; showTeam();
   }
   return bubble;

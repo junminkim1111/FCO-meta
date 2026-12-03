@@ -5,13 +5,14 @@ to their own squad storage — this server never touches a NEXON account.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
 from ..chatbot.tools import PREFER_FAMILIES
-from .team import POSITION_CODE, ROLE_OF
+from .team import POSITION_CODE, ROLE_OF, Team
 
 MAKER_URL = "https://fconline.nexon.com/squadmaker"
 # 포메이션 → 스쿼드메이커 11자리 (자리, x, y). scripts/feed_slots.py로 만든다
@@ -66,6 +67,28 @@ def squad_view(result: dict[str, Any]) -> dict[str, Any]:
     return {"title": f"{result.get('team_color') or '랭커'} {formation or ''}".strip(), "formation": formation, "team_color": result.get("team_color"),
             "players": place(lineup_of(result), formation), "salary": result.get("total_salary"),
             "price": result.get("total_value") or result.get("total_price")}  # fmt: skip  (가진 카드 시세까지: 구단가치)
+
+
+def panel_snapshot(view: dict[str, Any]) -> dict[str, Any]:
+    """Identify the exact lineup even when two answers have the same team name."""
+    ref = hashlib.sha256(json.dumps(view, sort_keys=True).encode()).hexdigest()[:12]
+    return {**view, "ref": ref}
+
+
+def recorded_view(title: str, lineup: list[dict[str, Any]], formation: str | None, team_color: str | None,
+                  *, salary: int | None = None, price: str | None = None) -> dict[str, Any] | None:
+    # 실제 경기·피드는 스쿼드메이커의 포메이션 슬롯으로 다시 배치할 필요가 없다.
+    if not lineup or any(p.get("sp_id") is None or p.get("code") is None for p in lineup):
+        return None
+    players = [{**p, "pid": p["sp_id"] % 1_000_000} for p in lineup]
+    return panel_snapshot({"title": title, "players": players, "formation": formation, "team_color": team_color,
+                           "salary": salary, "price": price})
+
+
+def attached_view(team: Team) -> dict[str, Any] | None:
+    return recorded_view(team.mark + team.nickname, team.lineup, team.formation, " · ".join(team.colors),
+                         salary=team.totals.get("salary") if all(p.get("salary") is not None for p in team.lineup) else None,
+                         price=team.totals.get("price") if team.totals.get("unpriced") == 0 else None)
 
 
 def squad_link(placed: list[dict[str, Any]], formation: str, title: str) -> str:

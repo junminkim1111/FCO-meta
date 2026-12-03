@@ -120,7 +120,7 @@ def ranker_squad(conn: sqlite3.Connection, rank: int, mode: str = "1vs1") -> dic
     No squad collected for that rank -> no "lineup" (never a neighbouring rank)."""
     as_of = squad_snapshot(conn, mode=mode)
     rows = conn.execute(
-        "SELECT s.formation, s.team_color_name, p.sp_id, mp.name, ms.name, se.class_name, p.sp_grade"
+        "SELECT s.formation, s.team_color_name, p.sp_id, mp.name, ms.name, se.class_name, p.sp_grade, p.sp_position, q.inferred_formation"
         " FROM ranker_squad q JOIN ranker_snapshot s USING (data_as_of, mode, rank)"
         " JOIN match_player p ON p.match_id = q.match_id AND p.ouid = q.ouid AND p.starter = 1"
         " LEFT JOIN meta_position mp ON mp.sp_position = p.sp_position"
@@ -132,8 +132,8 @@ def ranker_squad(conn: sqlite3.Connection, rank: int, mode: str = "1vs1") -> dic
     if not rows:
         return {"rank": rank, "data_as_of": as_of, "lineup": None, "note": f"{rank}위 랭커의 스쿼드는 수집하지 않았다 (다른 순위로 대신하지 않는다)"}
     return {
-        "rank": rank, "data_as_of": as_of, "formation": rows[0][0], "team_color": rows[0][1],
-        "lineup": [{"sp_id": r[2], "position": r[3], "player": r[4], "season": r[5], "grade": r[6]} for r in rows],
+        "rank": rank, "data_as_of": as_of, "formation": rows[0][0], "team_color": rows[0][1], "played_formation": rows[0][8],
+        "lineup": [{"sp_id": r[2], "position": r[3], "code": r[7], "player": r[4], "season": r[5], "grade": r[6]} for r in rows],
     }  # fmt: skip
 
 

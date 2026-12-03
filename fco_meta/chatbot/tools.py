@@ -493,7 +493,7 @@ def model_view(value: Any, key: str = "") -> Any:
 
 
 # 화면·내부용 값: 모델의 답에는 쓰이지 않아 모델에게는 보내지 않는다 (입력 토큰을 줄인다)
-SCREEN_ONLY = {"season_img", "sp_id", "pid", "fetched_at", "mode"}
+SCREEN_ONLY = {"panel_open", "season_img", "sp_id", "pid", "fetched_at", "mode"}
 MAX_DETAIL_ROLES, MAX_DETAIL_CARDS, MAX_DETAIL_USAGE = 6, 6, 10  # get_player_detail을 모델에게 줄 때 남기는 수
 MAX_MATCHUP_OPPONENTS = 20  # 포메이션 상대 전적: 경기 많은 상대만 모델에게 (상위 20개가 경기의 ~97%, 나머지는 합계 한 줄. 화면은 전부)
 
@@ -1002,7 +1002,15 @@ TOOLS: list[dict[str, Any]] = [
             "랭킹 N위 한 명의 선발 11명(자리·시즌·강화)·포메이션·팀컬러. '랭킹 59등 스쿼드', '1등 선발' 같이 순위를 콕 집어 물을 때 이것 하나만 부른다. "
             "수집하지 않은 순위는 lineup이 없고 그 순위가 없다고 답한다 — 다른 랭커로 대신하거나 다른 도구로 채우지 않는다."
         ),
-        "input_schema": _schema({"rank": {"type": "integer", "description": "랭킹 순위 (1위=1)"}}, ["rank"]),
+        "input_schema": _schema({
+            "rank": {"type": "integer", "description": "랭킹 순위 (1위=1)"},
+            "show": {"type": "boolean", "description": "선발을 보여 달라면 true(기본). 비교·분석 참고용 조회는 false(보기 버튼만 제공)."},
+        }, ["rank"]),
+    },
+    {
+        "name": "show_squad",
+        "description": "대화에서 이미 확인한 스쿼드를 원래 선발 그대로 화면에 연다. 질문에 제공된 목록의 ref를 사용한다.",
+        "input_schema": _schema({"ref": {"type": "string", "description": "보여 줄 스쿼드의 ref"}}, ["ref"]),
     },
     {
         "name": "get_meta_trends",
@@ -1087,9 +1095,9 @@ for _tool in TOOLS:
 JUDGE_TOOLS = ("squad_candidates", "check_squad")  # 큰 모델: 도구의 초안을 사용자 요청에 맞게 고친다
 
 
-def tools_for(judge: bool) -> list[dict[str, Any]]:
+def tools_for(judge: bool, *, squad_panel: bool = False) -> list[dict[str, Any]]:
     """Tools a model gets: judging models also get the tools to change the recommend_squad draft and check it."""
-    return [t for t in TOOLS if judge or t["name"] not in JUDGE_TOOLS]
+    return [t for t in TOOLS if (judge or t["name"] not in JUDGE_TOOLS) and (squad_panel or t["name"] != "show_squad")]
 
 
 class ToolError(Exception):
@@ -3649,8 +3657,8 @@ class Toolbox:
             p["usage_rate"] = round(p["rankers"] / sample[0], 4)
         return sample[0], players
 
-    def get_ranker_squad(self, rank: int) -> dict[str, Any]:
-        return ranker_squad(self.conn, int(rank))
+    def get_ranker_squad(self, rank: int, show: bool = True) -> dict[str, Any]:
+        return {**ranker_squad(self.conn, int(rank)), "panel_open": show is True}
 
     def get_meta_trends(self, team_color: str | None = None, days: int = 7) -> dict[str, Any]:
         tc_id, tc_name = self._scope(team_color)

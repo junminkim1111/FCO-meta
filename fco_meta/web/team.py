@@ -207,7 +207,7 @@ def _card(conn: sqlite3.Connection, sp_id: int, position: int, grade: int) -> di
     price = conn.execute("SELECT price FROM card_price_latest WHERE spid = ? AND grade = ?", (sp_id, grade)).fetchone()
     price_bp = price[0] if price and price[0] is not None else None
     return {
-        "sp_id": sp_id, "season_key": long_name,
+        "sp_id": sp_id, "season_key": long_name, "code": position,
         "role": ROLE_OF.get(position, "?"), "player": name[0].strip() if name else str(sp_id),
         "season": (season[0] or "").split(" (")[0] if season else "?", "grade": grade,
         "salary": salary[0] if salary else None, "price_bp": price_bp, "price": format_bp(price_bp) if price_bp else None,

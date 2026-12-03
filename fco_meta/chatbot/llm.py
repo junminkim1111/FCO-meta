@@ -361,7 +361,7 @@ class ClaudeChat(ToolChat):
                  judge: bool | None = None):  # fmt: skip
         super().__init__(toolbox, model or self.DEFAULT_MODEL, now, judge)
         self.client = client
-        self.tools = [{k: t[k] for k in ("name", "description", "input_schema")} for t in tools_for(self.judge)]
+        self.tools = [{k: t[k] for k in ("name", "description", "input_schema")} for t in tools_for(self.judge, squad_panel=getattr(toolbox, "squad_panel", False))]
 
     def _round(self, messages: list[dict[str, Any]], final: bool) -> Generator[str, None, Reply]:
         with self.client.with_options(timeout=self._left(), max_retries=1).beta.messages.stream(
@@ -405,7 +405,7 @@ class OpenAIChat(ToolChat):
         self.base_url = (base_url or os.environ.get("OPENAI_COMPAT_BASE_URL") or self.DEFAULT_BASE_URL).rstrip("/")
         self.api_key = api_key or os.environ.get("OPENAI_COMPAT_API_KEY") or os.environ.get("OPENROUTER_API_KEY")
         self.tools = [{"type": "function", "function": {"name": t["name"], "description": t["description"],
-                                                        "parameters": t["input_schema"]}} for t in tools_for(self.judge)]  # fmt: skip
+                                                        "parameters": t["input_schema"]}} for t in tools_for(self.judge, squad_panel=getattr(toolbox, "squad_panel", False))]  # fmt: skip
 
     def lookup_cost(self, generation_id: str) -> float | None:
         if self.base_url not in (self.DEFAULT_BASE_URL, "https://apis.opengateway.ai/v1"):

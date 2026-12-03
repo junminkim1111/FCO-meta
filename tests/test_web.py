@@ -1585,3 +1585,99 @@ def test_search_players_runs_while_db_lock_is_held(with_session):
     assert result == box.run.return_value
     if with_session:
         assert tools.last_db_wait_ms is None
+
+
+@pytest.mark.parametrize("direct", [True, False])
+def test_ranker_panel_survives_cached_answer_and_can_reopen_without_rebuilding(db, tmp_path, monkeypatch, direct):
+    import fco_meta.web.app as web_app
+    from fco_meta.chatbot.llm import ToolCall, ToolResult, Turn
+
+    calls = []
+
+    class PanelBot(Recorder):
+        def __init__(self, tools):
+            super().__init__("luna", [])
+            self.tools = tools
+
+        def ask_stream(self, message, **options):
+            if "다시 열어" in message:
+                choices, _ = json.JSONDecoder().raw_decode(message.split("[열 수 있는 스쿼드] ")[1])
+                assert choices[0]["화면에 열림"] and choices[0]["팀"] == "1위 랭커"
+                name, args = "show_squad", {"ref": choices[0]["ref"]}
+            else:
+                name, args = "get_ranker_squad", {"rank": 1, "show": direct}
+            calls.append(name)
+            yield ToolCall(name, args)
+            content, error = self.tools.run(name, args)
+            assert not error and self.tools.session.turn_squad is None and self.tools.session.turn_lineup is None
+            yield ToolResult(name, True, "", json.loads(content))
+            yield "답"
+            return Turn("답", [(name, args)], "STOP")
+
+    monkeypatch.setattr(web_app, "_luna_chat", lambda tools, reasoning: PanelBot(tools))
+    client = TestClient(create_app(tmp_path / "db.sqlite", backend="llm"))
+
+    def events(msg, **kwargs):
+        response = client.post("/api/chat", json={"message": msg, **kwargs})
+        return [json.loads(line) for line in response.text.splitlines()]
+
+    first = events("1위 선발")
+    panel = next(e for e in first if e["type"] == "squad")
+    assert panel["open"] == direct and len(panel["players"]) == 11
+    assert not first[-1]["squad"] and {p["code"] for p in panel["players"]} >= {4, 6}
+    cached = events("1위 선발")
+    assert cached[-1]["cached"] and panel in cached
+    reopened = events("다시 열어", session_id=cached[0]["session_id"], visible_squad=panel["ref"])
+    assert {**panel, "open": True} in reopened and not reopened[-1]["squad"]
+    assert calls == ["get_ranker_squad", "show_squad"]
+
+
+@pytest.mark.parametrize("mark", ["@", "#"])
+def test_show_attached_squad_preserves_positions_and_recommendation_history(mark):
+    import threading
+
+    from fco_meta.web.app import _LockedTools, _Session, _SessionTools
+    from fco_meta.web.squadfeed import attached_view
+    from fco_meta.web.team import Team
+
+    players = [{"sp_id": 100000004 + i, "role": "CB", "code": code, "player": name, "season": "UC",
+                "grade": 8 + i, "price": None, "salary": 30} for i, (code, name) in enumerate([(6, "왼쪽"), (4, "오른쪽")])]
+    team = Team("원본", "테스트", None, None, players, totals={"salary": 60, "price": "0", "unpriced": 2}, mark=mark)
+    s = _Session()
+    s.team = team
+    s.squad, s.before = {"team_color": "레알"}, {"team_color": "첼시"}
+    ref = attached_view(team)["ref"]
+    assert ref in s.take("옆에 띄워줘")[0]
+    tools = _SessionTools(_LockedTools(None, threading.Lock()), s)
+    response, error = tools.run("show_squad", {"ref": ref})
+    assert not error and json.loads(response)["title"] == mark + "원본"
+    panel = s.views[ref]
+    assert panel["price"] is None and [(p["code"], p["grade"]) for p in panel["players"]] == [(6, 8), (4, 9)]
+    s.answered("luna", "옆에 띄워줘", "열었어요")
+    assert (s.squad, s.before) == ({"team_color": "레알"}, {"team_color": "첼시"})
+    assert ref in s.take("아까 그 팀")[0]
+    assert _SessionTools(tools, _Session()).run("show_squad", {"ref": ref})[1]
+
+
+def test_only_the_final_verified_recommendation_can_be_reopened(monkeypatch):
+    import threading
+
+    from fco_meta.chatbot.llm import ToolResult, Turn
+    from fco_meta.web.app import _LockedTools, _Session, _SessionTools, _relay
+
+    monkeypatch.setattr("fco_meta.web.app.squad_view", lambda r: {"title": "추천 팀", "players": r["lineup"]})
+
+    def stream(finish):
+        yield ToolResult("recommend_squad", True, "", {"lineup": [{"grade": 8}]})
+        yield ToolResult("check_squad", True, "", {"ok": True, "lineup": [{"grade": 9}]})
+        return Turn("답", [], finish)
+
+    session = _Session()
+    list(_relay(stream("unverified_squad"), False, session=session))
+    assert not session.views
+    draft, final = [json.loads(e) for e in _relay(stream("STOP"), False, session=session)]
+    tools = _SessionTools(_LockedTools(None, threading.Lock()), session)
+    assert tools.run("show_squad", {"ref": draft["ref"]})[1]
+    content, error = tools.run("show_squad", {"ref": final["ref"]})
+    assert not error and json.loads(content)["ref"] == final["ref"]
+    assert session.views[final["ref"]]["players"] == final["players"]
