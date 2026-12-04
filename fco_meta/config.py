@@ -16,6 +16,7 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 KST = timezone(timedelta(hours=9))
+LUNA_MODEL = "openai/gpt-6-luna"
 
 
 def _parse(text: str) -> dict[str, str]:

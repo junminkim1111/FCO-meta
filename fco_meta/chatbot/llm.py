@@ -24,6 +24,7 @@ from typing import Any
 
 import httpx
 
+from ..config import LUNA_MODEL
 from . import research
 from .numbers import RECHECK_AT, unsupported_numbers
 from .prompt import JUDGE_PROMPT, SYSTEM_PROMPT, judges
@@ -149,7 +150,6 @@ def describe_error(exc: Exception) -> str:
     return f"모델 처리 중 오류 ({type(exc).__name__}): {exc}"
 
 
-LUNA_MODEL = "openai/gpt-6-luna"  # 기본 모델 (OpenRouter) — 웹과 CLI가 같이 쓴다
 REFUSED = "이 질문에는 답할 수 없어요. FC온라인 랭커 데이터에 관한 질문으로 다시 물어봐 주세요."
 
 

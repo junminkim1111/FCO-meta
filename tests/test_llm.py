@@ -420,14 +420,19 @@ def test_web_research_read_only_report_and_one_delegation(toolbox, monkeypatch):
     from fco_meta.chatbot import research
     from fco_meta.chatbot.llm import OpenAIChat
 
-    monkeypatch.setenv("FCO_RESEARCH_MODEL", "fixture-model")
-    monkeypatch.setenv("OPENAI_API_KEY", "fixture-key")
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    assert not research.configured()
+    monkeypatch.setenv("OPENROUTER_API_KEY", "fixture-key")
+    assert research.configured()
     requests = []
 
     def respond(request):
         body = json.loads(request.content)
         requests.append(body)
-        assert body["model"] == "fixture-model" and body["tools"] == [{"type": "web_search"}]
+        assert str(request.url) == "https://openrouter.ai/api/v1/responses"
+        assert request.headers["Authorization"] == "Bearer fixture-key"
+        assert body["model"] == "openai/gpt-6-luna"
+        assert body["tools"] == [{"type": "openrouter:web_search"}, {"type": "openrouter:web_fetch"}]
         assert body["store"] is False and body["max_tool_calls"] == 6
         return httpx.Response(200, json={"status": "completed", "output": [{"type": "message", "content": [
             {"type": "output_text", "text": "공지에서 연장을 확인했습니다.", "annotations": [
@@ -456,8 +461,7 @@ def test_research_rejects_uncited_output_and_cancels_pending_request(monkeypatch
 
     assert "error" in research.report({"output": [{"type": "message", "content": [
         {"type": "output_text", "text": "미확인", "annotations": []}]}]})
-    monkeypatch.setenv("FCO_RESEARCH_MODEL", "fixture")
-    monkeypatch.setenv("OPENAI_API_KEY", "fixture")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "fixture")
     started, closed = [], []
 
     async def pending(request):

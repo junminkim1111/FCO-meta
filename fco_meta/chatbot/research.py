@@ -1,4 +1,4 @@
-"""A separate, stateless Responses API call with public web search as its only tool."""
+"""A separate, stateless OpenRouter Responses API call with public web search and fetch."""
 from __future__ import annotations
 
 import asyncio
@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from ..config import KST
+from ..config import KST, LUNA_MODEL
 
 TOOL = {
     "type": "function",
@@ -33,7 +33,7 @@ INSTRUCTIONS = """FC 온라인 공개 자료 조사 담당입니다. 검색 후 
 
 
 def configured() -> bool:
-    return bool(os.getenv("FCO_RESEARCH_MODEL") and os.getenv("OPENAI_API_KEY"))
+    return bool(os.getenv("OPENROUTER_API_KEY"))
 
 
 def report(payload):
@@ -46,6 +46,8 @@ def report(payload):
                 continue
             parts.append(part["text"])
             for citation in part.get("annotations", []):
+                if citation.get("uncited"):
+                    continue
                 url = citation.get("url", "")
                 if citation.get("type") == "url_citation" and urlsplit(url).scheme in ("https", "http") and urlsplit(url).hostname:
                     sources[url] = citation.get("title") or url
@@ -59,12 +61,13 @@ async def investigate(plan, timeout, check_cancel):
     if not isinstance(plan, str) or not plan.strip() or len(plan) > 2000:
         return {"error": "조사 목표와 조건을 2000자 이내로 적어 주세요."}
     check_cancel()
-    body = {"model": os.environ["FCO_RESEARCH_MODEL"], "store": False,
+    body = {"model": LUNA_MODEL, "store": False,
             "instructions": INSTRUCTIONS, "input": f"기준일(KST) {datetime.now(KST):%Y-%m-%d}\n조사 계획: {plan}",
-            "tools": [{"type": "web_search"}], "tool_choice": "required", "max_tool_calls": 6, "max_output_tokens": 3200}
+            "tools": [{"type": "openrouter:web_search"}, {"type": "openrouter:web_fetch"}],
+            "tool_choice": "required", "parallel_tool_calls": False, "max_tool_calls": 6, "max_output_tokens": 3200}
     async with httpx.AsyncClient(timeout=timeout) as client:
-        task = asyncio.create_task(client.post("https://api.openai.com/v1/responses", json=body,
-                                   headers={"Authorization": "Bearer " + os.environ["OPENAI_API_KEY"]}))
+        task = asyncio.create_task(client.post("https://openrouter.ai/api/v1/responses", json=body,
+                                   headers={"Authorization": "Bearer " + os.environ["OPENROUTER_API_KEY"]}))
         try:
             async with asyncio.timeout(timeout):
                 while not task.done():
