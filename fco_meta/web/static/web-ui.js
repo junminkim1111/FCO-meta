@@ -441,6 +441,7 @@ const ALMOST = "거의 다 찾아봤어요. 잠시만 기다려 주세요...";
 // 모델이 도구를 부르면 기다리는 문구를 그 도구에 맞게 바꾼다 (a = 도구 인자)
 const tc = (a) => (a.team_color ? a.team_color + " " : "");
 const TOOL_STATUS = {
+  escalate: () => "공개 웹에서 FC 온라인 자료를 조사하고 있어요…",
   resolve_terms: () => "팀컬러·포지션 이름을 확인하고 있어요...",
   list_available_data: () => "수집된 데이터 범위를 확인하고 있어요...",
   list_formations: (a) => `${tc(a)}포메이션 사용률을 세고 있어요...`,
@@ -552,7 +553,7 @@ async function send(text) {
   const finishTrace = () => { stopHead?.(); trace?.finish(ctrl.signal.aborted ? "cancelled" : traceOutcome); };
   let stopOrb = wait(), answer = "", shown = 0, frame = 0, answerId = null, squad = false, built = null, mine = null;
   const views = new Map();
-  let comparison = null;
+  let comparison = null, researchSources = [];
   let expectedPanel = shownSquad;
   const draw = () => {
     shown = Math.min(answer.length, shown + Math.max(2, Math.ceil((answer.length - shown) / 12))); // 밀리면 빨리 따라잡는다
@@ -586,7 +587,9 @@ async function send(text) {
     if (!frame) frame = requestAnimationFrame(draw);
   };
   try {
-    const res = await fetch("/api/chat", { method: "POST", headers: headers(), signal: ctrl.signal,
+    const chatHeaders = headers();
+    try { const admin = localStorage.getItem("fclm-admin"); if (admin) chatHeaders["X-Admin-Key"] = admin; } catch {}
+    const res = await fetch("/api/chat", { method: "POST", headers: chatHeaders, signal: ctrl.signal,
                                            body: JSON.stringify({ message: text, session_id: sessionId, visible_squad: shownSquad?.ref, mode, trace: !!trace }) });
     if (!res.ok) throw await failure(res);
     const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -623,6 +626,7 @@ async function send(text) {
           if (ours) showSquad(ev, { status: "스쿼드를 다듬고 있어요...", prev: mine });
           mine = built = ev;
         }
+        if (ev.type === "research_sources") researchSources = ev.sources;
         if (ev.type === "comparison") {
           comparison = ev;
           showComparison(ev);
@@ -668,6 +672,13 @@ async function send(text) {
   if (answerId && !ctrl.signal.aborted && (squad || views.size)) {
     if (squad && built) views.delete(built.ref);
     bubble.after(feedRow(squad ? answerId : null, squad ? built : null, views.values()));
+  }
+  if (researchSources.length && !ctrl.signal.aborted) {
+    const sources = el("div", { class: "rate feed", ariaLabel: "조사 출처" });
+    for (const { title, url } of researchSources) {
+      sources.append(el("a", { text: title, href: url, target: "_blank", rel: "noopener noreferrer" }));
+    }
+    bubble.after(sources);
   }
   if (comparison && !ctrl.signal.aborted) {
     const button = el("button", { type: "button", class: "comparison-toggle" });

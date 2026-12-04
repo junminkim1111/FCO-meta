@@ -1769,3 +1769,18 @@ def test_default_comparison_matches_prices_within_eight_to_eleven(db, prices_ava
     assert result["price_matched"] is prices_available
     assert [p["grade"] for p in result["players"]] == ([9, 11] if prices_available else [8, 8])
     assert [p["price"] for p in result["players"]] == (["9억 5,000만", "9억"] if prices_available else [None, None])
+
+
+def test_escalate_is_request_scoped_and_bypasses_answer_cache(db, tmp_path, monkeypatch):
+    import fco_meta.web.app as web_app
+
+    asked = []
+    monkeypatch.setattr(web_app.research, "configured", lambda: True)
+    monkeypatch.setattr(web_app, "_luna_chat", lambda tools, reasoning: Recorder("luna", asked))
+    client = TestClient(create_app(tmp_path / "db.sqlite", backend="llm", admin_key="secret"))
+    ask(client, "이번 주말 이벤트")
+    client.headers["X-Admin-Key"] = "secret"
+    _, first = ask(client, "이번 주말 이벤트")
+    del client.headers["X-Admin-Key"]
+    ask(client, "관련 공지", first["session_id"])
+    assert [opts.get("research_enabled", False) for _, _, opts in asked] == [False, True, False]

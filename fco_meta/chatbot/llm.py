@@ -11,6 +11,7 @@ The web uses OpenAIChat; `python -m fco_meta.chatbot.evaluate --backend claude|o
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -23,6 +24,7 @@ from typing import Any
 
 import httpx
 
+from . import research
 from .numbers import RECHECK_AT, unsupported_numbers
 from .prompt import JUDGE_PROMPT, SYSTEM_PROMPT, judges
 from .tools import Toolbox, for_model, tools_for
@@ -169,6 +171,7 @@ class ToolChat:
         self.last_model: str | None = None
         self.last_provider: str | None = None  # OpenRouter가 고른 제공사 (DeepInfra 등) — 제공사별 품질 차이를 찾으려고
         self.unlimited = False
+        self.research_enabled = False
         self.deadline = ANSWER_DEADLINE
         self.history: list[tuple[str, str]] = []  # (질문, 답)
         self.tokens: Counter[str] = Counter()  # 입력·출력 토큰 합 (비용 비교용)
@@ -208,9 +211,10 @@ class ToolChat:
 
     def ask_stream(
         self, question: str, *, thoughts: bool = False, deadline: float | None = None, wrap_after: float | None = None,
-        cancel: Any = None, unlimited: bool = False,
+        cancel: Any = None, unlimited: bool = False, research_enabled: bool = False,
     ) -> Generator[str | Reset | ToolCall | Recheck, None, Turn]:
         self.unlimited = unlimited
+        self.research_enabled = research_enabled
         self._cancel = cancel
         started = self.now()
         self._deadline = deadline or self.deadline
@@ -222,6 +226,7 @@ class ToolChat:
         try:
             turn = yield from self._ask(question)  # 실패·정지면 기록에 남기지 않는다
         finally:
+            self.research_enabled = False
             self.thoughts = False
             self.unlimited = False
         self.history.append((question, turn.text))
@@ -299,13 +304,23 @@ class ToolChat:
                                          " (확인하지 못한 범위는 답에 밝힐 것).", True))
                     continue
                 self._check_cancel()
+                if name == "escalate" and (not self.research_enabled or any(n == name for n, _ in calls)):
+                    out.append((call_id, "이 질문에서 추가 조사를 실행할 수 없습니다.", True))
+                    continue
                 seen.add(key)
                 calls.append((name, args))
                 yield ToolCall(name, args)
                 started = time.perf_counter()
-                content, is_error = self.toolbox.run(name, args)
+                if name == "escalate":
+                    timeout = min(90.0, (self._wrap_at or self._ends_at) - self.now() - MIN_REQUEST_TIMEOUT)
+                    result = (asyncio.run(research.investigate(args.get("plan"), timeout, self._check_cancel))
+                              if timeout > 0 else {"error": "조사 시간이 부족합니다."})
+                    self._check_cancel()
+                    is_error = "error" in result
+                else:
+                    content, is_error = self.toolbox.run(name, args)
+                    result = json.loads(content)
                 finished = time.perf_counter()
-                result = json.loads(content)
                 pending_squad = unchecked_squad(pending_squad, name, result, is_error)
                 formatted = json.dumps(result.get("error") if is_error else for_model(name, result), ensure_ascii=False)
                 preview = formatted if len(formatted) <= TRACE_PREVIEW else formatted[:TRACE_PREVIEW] + "…"
@@ -427,11 +442,13 @@ class OpenAIChat(ToolChat):
         return None
 
     def _start(self, question: str) -> list[dict[str, Any]]:
-        return [{"role": "system", "content": self.prompt}, *super()._start(question)]
+        prompt = self.prompt + (research.MAIN_PROMPT if self.research_enabled else "")
+        return [{"role": "system", "content": prompt}, *super()._start(question)]
 
     def _round(self, messages: list[dict[str, Any]], final: bool) -> Generator[str, None, Reply]:
         left = self._left()
-        body = {"model": self.model, "messages": messages, "tools": self.tools, "tool_choice": "none" if final else "auto",
+        tools = [*self.tools, research.TOOL] if self.research_enabled else self.tools
+        body = {"model": self.model, "messages": messages, "tools": tools, "tool_choice": "none" if final else "auto",
                 "stream": True, "stream_options": {"include_usage": True}, **self.extra}  # fmt: skip
         if self._no_think:  # 마무리: 생각 없이 바로 답 (OpenRouter·OpenGateway 같은 형식)
             body["reasoning"] = {"enabled": False}

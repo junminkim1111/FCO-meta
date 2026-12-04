@@ -23,6 +23,8 @@ from pathlib import Path
 from typing import Any, Literal
 
 import anyio
+
+from ..chatbot import research
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import FileResponse, Response, StreamingResponse
@@ -441,7 +443,9 @@ def _relay(stream: Any, trace: bool, keep: _TraceLog | None = None, session: _Se
                     recommendation = None  # 자리를 다 못 채운 중간 스쿼드는 건너뛴다
             elif session and piece.ok and piece.result:
                 result = piece.result
-                if piece.name == "compare_players":
+                if piece.name == "escalate":
+                    yield _event(type="research_sources", sources=result["sources"], **extra)
+                elif piece.name == "compare_players":
                     keep.comparison = result
                     yield _event(type="comparison", **result, **extra)
                 elif piece.name == "get_ranker_squad" and result.get("lineup"):
@@ -807,14 +811,17 @@ def create_app(
         if kid:
             restore_counts()
         trial = bool(kid) and kid.startswith("trial-")
-        if req.message.strip().lower() == "/unlimit":  # 관리자만: 다른 사람에게는 없는 명령어 (모델에도 보내지 않는다)
-            is_admin = kid == "admin"  # 베타 키 자리에 관리자 비밀번호 (틀린 키는 beta가 센다)
-            if not is_admin and (given := request.headers.get("x-admin-key")):  # /admin으로 기억한 비밀번호 (틀리면 AdminGuard가 세고 막는다)
-                try:
-                    admin.check(who, given)
-                    is_admin = True
-                except HTTPException:
-                    pass
+        unlimit = req.message.strip().lower() == "/unlimit"
+        research_available = backend == "llm" and research.configured()
+        is_admin = kid == "admin"
+        if (unlimit or research_available) and not is_admin and (given := request.headers.get("x-admin-key")):
+            try:
+                admin.check(who, given)
+                is_admin = True
+            except HTTPException:
+                pass
+        research_enabled = research_available and is_admin
+        if unlimit:
             if backend != "llm" or not is_admin:
                 raise HTTPException(status_code=404, detail="invalid command.")
             session_id = req.session_id or uuid.uuid4().hex
@@ -889,7 +896,7 @@ def create_app(
                 if team:
                     entry["team"] = team.mark + team.nickname
                 first = not session.history  # 대화의 첫 질문만 캐시한다
-                cacheable = first and req.mode == "auto" and not session.attached and not session.views and not session.unlimited
+                cacheable = not research_enabled and first and req.mode == "auto" and not session.attached and not session.views and not session.unlimited
                 route = _jev_route(req.message, session.last, session.attached)
                 if route and route.blocked:  # 범위 밖·프롬프트 공격 → LLM 없이 거절 문구
                     session.answered(None, req.message, REFUSAL)
@@ -950,6 +957,8 @@ def create_app(
                     options["unlimited"] = True
                     entry["unlimited"] = True
                 options["thoughts"] = True  # 관리자 페이지에 남기려고 /trace를 안 켜도 생각을 받는다
+                if research_enabled:
+                    options["research_enabled"] = True
                 options["cancel"] = cancel
                 keep.add("route", text=why)
                 bot = session.bot(key, make_bot(key, session))

@@ -412,3 +412,67 @@ def test_unlimited_turn_can_repeat_tools_past_time_round_and_batch_limits(toolbo
     assert len(turn.tool_calls) == 31 and turn.text == "완료"
     assert any(m.get("content") == "질문0" for m in http.requests[0]["messages"])
     assert not chat.unlimited
+
+
+def test_web_research_read_only_report_and_one_delegation(toolbox, monkeypatch):
+    import json
+    import httpx
+    from fco_meta.chatbot import research
+    from fco_meta.chatbot.llm import OpenAIChat
+
+    monkeypatch.setenv("FCO_RESEARCH_MODEL", "fixture-model")
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture-key")
+    requests = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        assert body["model"] == "fixture-model" and body["tools"] == [{"type": "web_search"}]
+        assert body["store"] is False and body["max_tool_calls"] == 6
+        return httpx.Response(200, json={"status": "completed", "output": [{"type": "message", "content": [
+            {"type": "output_text", "text": "공지에서 연장을 확인했습니다.", "annotations": [
+                {"type": "url_citation", "title": "변경 공지", "url": "https://example.org/notice"}]}]}]})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(research.httpx, "AsyncClient", lambda **kw: client)
+    def call(id, plan):
+        return {"id": id, "type": "function", "function": {"name": "escalate", "arguments": json.dumps({"plan": plan})}}
+    http = FakeHttp([completion(tool_calls=[call("1", "이벤트 변경 공지"), call("2", "다시 확인")], finish="tool_calls"),
+                     completion("변경 공지를 확인했습니다."), completion("일반 답")])
+    chat = OpenAIChat(http, toolbox, model="fixture", api_key="k")
+    events = list(chat.ask_stream("수령 기한 연장됐어?", research_enabled=True))
+    result = next(e.result for e in events if getattr(e, "name", "") == "escalate" and hasattr(e, "result"))
+    assert len(requests) == 1 and result["sources"][0]["title"] == "변경 공지"
+    assert "https://example.org/notice" in http.requests[1]["messages"][-2]["content"]
+    chat.ask("카드 가격")
+    assert research.TOOL in http.requests[0]["tools"] and research.TOOL not in http.requests[-1]["tools"]
+
+
+def test_research_rejects_uncited_output_and_cancels_pending_request(monkeypatch):
+    import asyncio
+    import httpx
+    from fco_meta.chatbot import research
+    from fco_meta.chatbot.llm import Cancelled
+
+    assert "error" in research.report({"output": [{"type": "message", "content": [
+        {"type": "output_text", "text": "미확인", "annotations": []}]}]})
+    monkeypatch.setenv("FCO_RESEARCH_MODEL", "fixture")
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture")
+    started, closed = [], []
+
+    async def pending(request):
+        started.append(True)
+        try:
+            await asyncio.sleep(5)
+        finally:
+            closed.append(True)
+
+    def stop():
+        if started:
+            raise Cancelled()
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(pending))
+    monkeypatch.setattr(research.httpx, "AsyncClient", lambda **kw: client)
+    with pytest.raises(Cancelled):
+        asyncio.run(research.investigate("패치 확인", 1, stop))
+    assert closed
