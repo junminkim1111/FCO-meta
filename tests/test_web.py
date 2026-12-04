@@ -1771,16 +1771,37 @@ def test_default_comparison_matches_prices_within_eight_to_eleven(db, prices_ava
     assert [p["price"] for p in result["players"]] == (["9억 5,000만", "9억"] if prices_available else [None, None])
 
 
-def test_escalate_is_request_scoped_and_bypasses_answer_cache(db, tmp_path, monkeypatch):
+def test_labs_turns_on_research_per_conversation_once_a_day_except_admin(db, tmp_path, monkeypatch):
     import fco_meta.web.app as web_app
+    from fco_meta.chatbot.llm import ToolCall
+
+    class Researcher(Recorder):  # 웹 조사가 켜져 있으면 escalate를 부른다
+        def ask_stream(self, message, **options):
+            if options.get("research_enabled"):
+                yield ToolCall("escalate", {"plan": message})
+            return (yield from super().ask_stream(message, **options))
 
     asked = []
     monkeypatch.setattr(web_app.research, "configured", lambda: True)
-    monkeypatch.setattr(web_app, "_luna_chat", lambda tools, reasoning: Recorder("luna", asked))
-    client = TestClient(create_app(tmp_path / "db.sqlite", backend="llm", admin_key="secret"))
-    ask(client, "이번 주말 이벤트")
-    client.headers["X-Admin-Key"] = "secret"
-    _, first = ask(client, "이번 주말 이벤트")
-    del client.headers["X-Admin-Key"]
-    ask(client, "관련 공지", first["session_id"])
-    assert [opts.get("research_enabled", False) for _, _, opts in asked] == [False, True, False]
+    monkeypatch.setattr(web_app, "_luna_chat", lambda tools, reasoning: Researcher("luna", asked))
+    client = TestClient(create_app(tmp_path / "db.sqlite", backend="llm", admin_key="secret", limit=web_app.RateLimit(per_minute=20)))
+    enabled = lambda: [opts.get("research_enabled", False) for _, _, opts in asked]
+    _, first = ask(client, "이번 주말 이벤트")  # /labs 전에는 꺼져 있다
+    sid = first["session_id"]
+    text, _ = ask(client, "/labs", sid)
+    assert "켰습니다" in text and "오늘 남은 횟수 1번" in text and len(asked) == 1  # 명령어는 모델에 가지 않는다
+    ask(client, "이벤트 보상", sid)  # 하루 1번: 조사한다
+    ask(client, "다른 이벤트", sid)  # 다 썼다: 조사 없이 답한다
+    ask(client, "다른 대화")  # /labs를 켜지 않은 대화
+    assert enabled() == [False, True, False, False]
+    text, _ = ask(client, "/labs")  # 다른 대화에서 켜도 같은 사람이면 남은 횟수 0번
+    assert "오늘 남은 횟수 0번" in text
+    client.headers["X-Admin-Key"] = "secret"  # 관리자는 횟수 제한 없음 (안내에도 횟수가 없다)
+    text, admin = ask(client, "/labs")
+    assert "켰습니다" in text and "남은 횟수" not in text
+    ask(client, "공지 1", admin["session_id"])
+    ask(client, "공지 2", admin["session_id"])
+    assert enabled()[-2:] == [True, True]
+    text, _ = ask(client, "/labs", admin["session_id"])
+    ask(client, "공지 3", admin["session_id"])
+    assert "껐습니다" in text and enabled()[-1] is False

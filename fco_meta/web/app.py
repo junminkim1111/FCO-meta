@@ -68,6 +68,7 @@ LUNA_LABEL = {"luna": "GPT-6 Luna 생각 끔", "luna_r": "GPT-6 Luna 생각 켬"
 
 
 TRIAL_PER_VISITOR = 10  # 베타 키 없는 방문자의 하루 체험 질문 수
+LABS_PER_DAY = 1  # /labs 웹 조사: 관리자 말고는 한 사람(베타 키, 없으면 IP)이 하루에 실제로 조사한 횟수
 TRIAL_USED = "체험 질문을 다 썼어요. 베타 키를 받으면 계속 물어볼 수 있어요."
 
 
@@ -275,6 +276,7 @@ class _Session:
 
     def __init__(self) -> None:
         self.unlimited = False
+        self.labs = False  # /labs: 이 대화에서 웹 조사(escalate)를 쓴다
         self.lock = threading.Lock()  # 같은 대화의 질문은 차례로
         self.history: list[tuple[str, str]] = []
         self.bots: dict[str, list[Any]] = {}  # key → [chat, history 중 이 chat이 아는 개수]
@@ -609,6 +611,17 @@ def create_app(
     pages.files.append(DEFAULT_TABLE_PATH)  # 포메이션 판정표가 갱신되면 상세 페이지도 다시 계산한다
     sessions: OrderedDict[str, _Session] = OrderedDict()
     team_limit = HourlyLimit(TEAM_PER_HOUR)
+    # ponytail: /labs 사용 횟수는 메모리에만 — 재시작하면 그날 횟수가 비워진다. 공개 범위가 넓어지면 chat_log에서 다시 세기
+    labs_lock, labs_used, labs_day = threading.Lock(), {}, [None]
+
+    def labs_count(ident: str, add: int = 0) -> int:
+        """Web research runs today (KST) by this person; `add` counts one more."""
+        with labs_lock:
+            if (day := datetime.now(KST).date()) != labs_day[0]:
+                labs_used.clear()
+                labs_day[0] = day
+            labs_used[ident] = labs_used.get(ident, 0) + add
+            return labs_used[ident]
     feedback_limit = HourlyLimit(FEEDBACK_PER_HOUR)
     visit_limit = HourlyLimit(VISIT_PER_HOUR)
     teams: dict[str, tuple[float, Team]] = {}  # 닉네임 → (가져온 시각, 팀)
@@ -815,15 +828,34 @@ def create_app(
             restore_counts()
         trial = bool(kid) and kid.startswith("trial-")
         unlimit = req.message.strip().lower() == "/unlimit"
+        labs = req.message.strip().lower() == "/labs"
         research_available = backend == "llm" and research.configured()
         is_admin = kid == "admin"
+        ident = kid or who
         if (unlimit or research_available) and not is_admin and (given := request.headers.get("x-admin-key")):
             try:
                 admin.check(who, given)
                 is_admin = True
             except HTTPException:
                 pass
-        research_enabled = research_available and is_admin
+        if labs:  # 누구나 켜고 끌 수 있다. 관리자 말고는 실제 조사가 하루 LABS_PER_DAY번
+            if not research_available:
+                raise HTTPException(status_code=404, detail="invalid command.")
+            session_id = req.session_id or uuid.uuid4().hex
+            session = session_for(session_id)
+            try:
+                with _held(session.lock, SESSION_WAIT):
+                    session.labs = not session.labs
+                    text = "이 대화에서 웹 조사를 껐습니다."
+                    if session.labs:
+                        left = max(0, LABS_PER_DAY - labs_count(ident))
+                        text = "이 대화에서 웹 조사를 켰습니다." + (
+                            "" if is_admin else f" 웹 조사는 하루 {LABS_PER_DAY}번까지 쓸 수 있어요 (오늘 남은 횟수 {left}번).")
+            except _SessionBusy:
+                text = SESSION_BUSY
+            lines = [_event(type="start", session_id=session_id), _event(type="delta", text=text),
+                     _event(type="done", tool_calls=[])]
+            return StreamingResponse(iter(lines), media_type="application/x-ndjson")
         if unlimit:
             if backend != "llm" or not is_admin:
                 raise HTTPException(status_code=404, detail="invalid command.")
@@ -854,6 +886,7 @@ def create_app(
 
         session_id = req.session_id or uuid.uuid4().hex
         session = session_for(session_id)
+        research_enabled = research_available and session.labs and (is_admin or labs_count(ident) < LABS_PER_DAY)
 
         cancel = threading.Event()  # 연결이 끊기면 _close_on_disconnect가 켠다 → 모델 요청·도구가 다음 줄에서 멈춘다
 
@@ -879,6 +912,8 @@ def create_app(
                 yield _event(type="delta", text=SESSION_BUSY)
                 yield _event(type="done", tool_calls=[], error="session_busy")
             finally:
+                if not is_admin and any(line["kind"] == "tool" and line["name"] == "escalate" for line in keep.lines):
+                    labs_count(ident, add=1)  # 끊긴 질문도 조사를 시작했으면 센다 (비용은 이미 나갔다)
                 if entry["outcome"] == "cancelled":  # 끊긴 질문: 어디까지 썼는지 (생각만 하다 끊겼는지, 답을 쓰다 멈췄는지)
                     entry["sent_chars"] = len(keep.sent)
                     keep.answer = keep.answer or (keep.sent + " …(여기서 끊김)" if keep.sent else None)
