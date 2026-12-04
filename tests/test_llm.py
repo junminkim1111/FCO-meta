@@ -433,10 +433,14 @@ def test_web_research_read_only_report_and_one_delegation(toolbox, monkeypatch):
         assert request.headers["Authorization"] == "Bearer fixture-key"
         assert body["model"] == "openai/gpt-6-luna"
         assert body["tools"] == [{"type": "openrouter:web_search"}, {"type": "openrouter:web_fetch"}]
-        assert body["store"] is False and body["max_tool_calls"] == 6
-        return httpx.Response(200, json={"status": "completed", "output": [{"type": "message", "content": [
+        assert body["store"] is False and body["stream"] is True and "max_tool_calls" not in body
+        assert {"type": "max_cost", "max_cost_in_dollars": research.MAX_COST} in body["stop_server_tools_when"]
+        search = {"type": "openrouter:web_search", "action": {"type": "search", "query": "이벤트 연장"}}
+        done = {"status": "completed", "output": [search, {"type": "message", "content": [
             {"type": "output_text", "text": "공지에서 연장을 확인했습니다.", "annotations": [
-                {"type": "url_citation", "title": "변경 공지", "url": "https://example.org/notice"}]}]}]})
+                {"type": "url_citation", "title": "변경 공지", "url": "https://example.org/notice"}]}]}]}
+        sse = [{"type": "response.output_item.done", "item": search}, {"type": "response.completed", "response": done}]
+        return httpx.Response(200, text="".join(f"data: {json.dumps(e)}\n\n" for e in sse) + "data: [DONE]\n\n")
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
     monkeypatch.setattr(research.httpx, "AsyncClient", lambda **kw: client)
@@ -447,6 +451,9 @@ def test_web_research_read_only_report_and_one_delegation(toolbox, monkeypatch):
     chat = OpenAIChat(http, toolbox, model="fixture", api_key="k")
     events = list(chat.ask_stream("수령 기한 연장됐어?", research_enabled=True))
     result = next(e.result for e in events if getattr(e, "name", "") == "escalate" and hasattr(e, "result"))
+    kinds = [type(e).__name__ for e in events if type(e).__name__ in ("ToolCall", "ResearchStep", "ToolResult")]
+    assert kinds[:3] == ["ToolCall", "ResearchStep", "ToolResult"]
+    assert next(e.step for e in events if type(e).__name__ == "ResearchStep") == {"kind": "search", "text": "이벤트 연장"}
     assert len(requests) == 1 and result["sources"][0]["title"] == "변경 공지"
     assert "https://example.org/notice" in http.requests[1]["messages"][-2]["content"]
     chat.ask("카드 가격")
@@ -461,6 +468,26 @@ def test_research_rejects_uncited_output_and_cancels_pending_request(monkeypatch
 
     assert "error" in research.report({"output": [{"type": "message", "content": [
         {"type": "output_text", "text": "미확인", "annotations": []}]}]})
+    # OpenRouter: 모든 인용이 uncited — 본문에 링크로 단 것만 출처
+    linked, unlinked = "https://fconline.nexon.com/a", "https://fconlab.com/board"
+    found = research.report({"status": "completed", "output": [{"type": "message", "content": [
+        {"type": "output_text", "text": f"[공지]({linked}) 확인", "annotations": [
+            {"type": "url_citation", "url": u, "title": "t", "uncited": True} for u in (linked, unlinked)]}]}]})
+    assert [s["url"] for s in found["sources"]] == [linked]
+    # 인용 목록에 없어도 열람에 성공한 페이지를 본문에 링크로 달았으면 출처 (Qwen 형식), 실패한 열람은 아님
+    fetched = research.report({"status": "completed", "output": [
+        {"type": "openrouter:web_fetch", "url": linked, "title": "공지", "status": "completed", "httpStatus": 200},
+        {"type": "openrouter:web_fetch", "url": unlinked, "status": "completed", "httpStatus": 403},
+        {"type": "message", "content": [{"type": "output_text", "text": f"{linked}, {unlinked} 확인", "annotations": []}]}]})
+    assert fetched["sources"] == [{"url": linked, "title": "공지"}]
+    assert research.steps({"output": [
+        {"type": "reasoning"},
+        {"type": "openrouter:web_search", "action": {"type": "search", "query": "FC 온라인 이벤트"}},
+        {"type": "openrouter:web_fetch", "url": linked, "title": "공지", "status": "completed", "httpStatus": 200},
+        {"type": "openrouter:web_fetch", "url": unlinked, "status": "completed", "httpStatus": 403}]}) == [
+        {"kind": "search", "text": "FC 온라인 이벤트"},
+        {"kind": "fetch", "text": linked, "title": "공지", "ok": True},
+        {"kind": "fetch", "text": unlinked, "title": None, "ok": False}]
     monkeypatch.setenv("OPENROUTER_API_KEY", "fixture")
     started, closed = [], []
 

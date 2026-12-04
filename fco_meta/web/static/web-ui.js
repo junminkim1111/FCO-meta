@@ -553,7 +553,7 @@ async function send(text) {
   const finishTrace = () => { stopHead?.(); trace?.finish(ctrl.signal.aborted ? "cancelled" : traceOutcome); };
   let stopOrb = wait(), answer = "", shown = 0, frame = 0, answerId = null, squad = false, built = null, mine = null;
   const views = new Map();
-  let comparison = null, researchSources = [];
+  let comparison = null;
   let expectedPanel = shownSquad;
   const draw = () => {
     shown = Math.min(answer.length, shown + Math.max(2, Math.ceil((answer.length - shown) / 12))); // 밀리면 빨리 따라잡는다
@@ -626,7 +626,6 @@ async function send(text) {
           if (ours) showSquad(ev, { status: "스쿼드를 다듬고 있어요...", prev: mine });
           mine = built = ev;
         }
-        if (ev.type === "research_sources") researchSources = ev.sources;
         if (ev.type === "comparison") {
           comparison = ev;
           showComparison(ev);
@@ -672,13 +671,6 @@ async function send(text) {
   if (answerId && !ctrl.signal.aborted && (squad || views.size)) {
     if (squad && built) views.delete(built.ref);
     bubble.after(feedRow(squad ? answerId : null, squad ? built : null, views.values()));
-  }
-  if (researchSources.length && !ctrl.signal.aborted) {
-    const sources = el("div", { class: "rate feed", ariaLabel: "조사 출처" });
-    for (const { title, url } of researchSources) {
-      sources.append(el("a", { text: title, href: url, target: "_blank", rel: "noopener noreferrer" }));
-    }
-    bubble.after(sources);
   }
   if (comparison && !ctrl.signal.aborted) {
     const button = el("button", { type: "button", class: "comparison-toggle" });

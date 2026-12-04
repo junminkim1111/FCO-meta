@@ -42,3 +42,10 @@
   .trace *, .trace *::after { animation: none !important; transition: none !important; }
   .trace-icon path { stroke-dashoffset: 0; }
 }
+.trace-research { display: grid; gap: 4px; margin-top: 2px; white-space: normal; }
+.trace-r { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.trace-r-kind { flex-shrink: 0; font-size: 12px; font-weight: 600; color: var(--muted); }
+.trace-r-kind[data-kind="failed"] { color: var(--error); }
+.trace-r-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trace-r-site { flex-shrink: 0; font-size: 11px; color: var(--muted); }
+.trace-r-note { color: var(--muted); }

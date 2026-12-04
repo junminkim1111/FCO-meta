@@ -33,7 +33,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field
 
 from ..beta_keys import key_hash
-from ..chatbot.llm import LUNA_MODEL, RESET, Cancelled, Recheck, Thought, ToolCall, ToolResult, describe_error
+from ..chatbot.llm import LUNA_MODEL, RESET, Cancelled, Recheck, ResearchStep, Thought, ToolCall, ToolResult, describe_error
 from ..chatbot.router import REFUSAL, Route, classify, jev_ready
 from ..chatbot.rules import RuleBot
 from ..chatbot.tools import ToolError, Toolbox
@@ -427,10 +427,15 @@ def _relay(stream: Any, trace: bool, keep: _TraceLog | None = None, session: _Se
             if trace:
                 yield _event(type="trace", kind="recheck", **extra)
             line = {"kind": "recheck", "text": "결과에 없는 수치: " + ", ".join(piece.numbers)}
+        elif isinstance(piece, ResearchStep):  # 웹 조사의 검색·열람 한 건 (끝난 뒤 결과 줄에도 모아 남긴다)
+            if trace:
+                yield _event(type="trace", kind="research_step", step=piece.step, **extra)
         elif isinstance(piece, Thought):
             line = {"kind": "thought", "text": piece.text}
         elif isinstance(piece, ToolResult):
             line = {"kind": "result", "name": piece.name, "ok": piece.ok and (piece.result or {}).get("ok", True), "text": piece.preview}
+            if piece.name == "escalate" and piece.result and piece.result.get("steps"):
+                line["steps"] = piece.result["steps"]
             if piece.run_ms is not None:
                 line.update(run_ms=piece.run_ms, db_wait_ms=piece.db_wait_ms, format_ms=piece.format_ms)
             if piece.ok and piece.name in SQUAD_TOOLS and piece.result and piece.result.get("ok", True):  # 짜는 중인 스쿼드도 왼쪽 칸에 바로 그린다
@@ -443,9 +448,7 @@ def _relay(stream: Any, trace: bool, keep: _TraceLog | None = None, session: _Se
                     recommendation = None  # 자리를 다 못 채운 중간 스쿼드는 건너뛴다
             elif session and piece.ok and piece.result:
                 result = piece.result
-                if piece.name == "escalate":
-                    yield _event(type="research_sources", sources=result["sources"], **extra)
-                elif piece.name == "compare_players":
+                if piece.name == "compare_players":
                     keep.comparison = result
                     yield _event(type="comparison", **result, **extra)
                 elif piece.name == "get_ranker_squad" and result.get("lineup"):

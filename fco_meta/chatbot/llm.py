@@ -15,9 +15,11 @@ import asyncio
 import json
 import logging
 import os
+import queue
 import time
 from collections import Counter
 from collections.abc import Callable, Generator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from itertools import count
 from typing import Any
@@ -81,6 +83,26 @@ class Thought:
     """What the model thought before answering (ask_stream event, only when asked for with thoughts=True)."""
 
     text: str
+
+
+@dataclass
+class ResearchStep:
+    """The research sub-agent just searched or opened a page (ask_stream event, between escalate's call and result)."""
+
+    step: dict[str, Any]
+
+
+def _research(plan: Any, timeout: float, check_cancel: Callable[[], None]) -> Generator[ResearchStep, None, dict[str, Any]]:
+    """Run the research call on a worker thread and pass its steps on as they happen; returns its result."""
+    found: queue.SimpleQueue = queue.SimpleQueue()
+    with ThreadPoolExecutor(1) as pool:
+        job = pool.submit(asyncio.run, research.investigate(plan, timeout, check_cancel, found.put))
+        while not job.done() or not found.empty():
+            try:
+                yield ResearchStep(found.get(timeout=0.1))
+            except queue.Empty:
+                pass
+        return job.result()
 
 
 @dataclass
@@ -313,7 +335,7 @@ class ToolChat:
                 started = time.perf_counter()
                 if name == "escalate":
                     timeout = min(90.0, (self._wrap_at or self._ends_at) - self.now() - MIN_REQUEST_TIMEOUT)
-                    result = (asyncio.run(research.investigate(args.get("plan"), timeout, self._check_cancel))
+                    result = ((yield from _research(args.get("plan"), timeout, self._check_cancel))
                               if timeout > 0 else {"error": "조사 시간이 부족합니다."})
                     self._check_cancel()
                     is_error = "error" in result
