@@ -23,6 +23,8 @@ from pathlib import Path
 from typing import Any, Literal
 
 import anyio
+
+from ..chatbot import research
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import FileResponse, Response, StreamingResponse
@@ -31,7 +33,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field
 
 from ..beta_keys import key_hash
-from ..chatbot.llm import LUNA_MODEL, RESET, Cancelled, Recheck, Thought, ToolCall, ToolResult, describe_error
+from ..chatbot.llm import LUNA_MODEL, RESET, Cancelled, Recheck, ResearchStep, Thought, ToolCall, ToolResult, describe_error
 from ..chatbot.router import REFUSAL, Route, classify, jev_ready
 from ..chatbot.rules import RuleBot
 from ..chatbot.tools import ToolError, Toolbox
@@ -66,6 +68,7 @@ LUNA_LABEL = {"luna": "GPT-6 Luna 생각 끔", "luna_r": "GPT-6 Luna 생각 켬"
 
 
 TRIAL_PER_VISITOR = 10  # 베타 키 없는 방문자의 하루 체험 질문 수
+LABS_PER_DAY = 1  # /labs 웹 조사: 관리자 말고는 한 사람(베타 키, 없으면 IP)이 하루에 실제로 조사한 횟수
 TRIAL_USED = "체험 질문을 다 썼어요. 베타 키를 받으면 계속 물어볼 수 있어요."
 
 
@@ -273,6 +276,7 @@ class _Session:
 
     def __init__(self) -> None:
         self.unlimited = False
+        self.labs = False  # /labs: 이 대화에서 웹 조사(escalate)를 쓴다
         self.lock = threading.Lock()  # 같은 대화의 질문은 차례로
         self.history: list[tuple[str, str]] = []
         self.bots: dict[str, list[Any]] = {}  # key → [chat, history 중 이 chat이 아는 개수]
@@ -425,10 +429,15 @@ def _relay(stream: Any, trace: bool, keep: _TraceLog | None = None, session: _Se
             if trace:
                 yield _event(type="trace", kind="recheck", **extra)
             line = {"kind": "recheck", "text": "결과에 없는 수치: " + ", ".join(piece.numbers)}
+        elif isinstance(piece, ResearchStep):  # 웹 조사의 검색·열람 한 건 (끝난 뒤 결과 줄에도 모아 남긴다)
+            if trace:
+                yield _event(type="trace", kind="research_step", step=piece.step, **extra)
         elif isinstance(piece, Thought):
             line = {"kind": "thought", "text": piece.text}
         elif isinstance(piece, ToolResult):
             line = {"kind": "result", "name": piece.name, "ok": piece.ok and (piece.result or {}).get("ok", True), "text": piece.preview}
+            if piece.name == "escalate" and piece.result and piece.result.get("steps"):
+                line["steps"] = piece.result["steps"]
             if piece.run_ms is not None:
                 line.update(run_ms=piece.run_ms, db_wait_ms=piece.db_wait_ms, format_ms=piece.format_ms)
             if piece.ok and piece.name in SQUAD_TOOLS and piece.result and piece.result.get("ok", True):  # 짜는 중인 스쿼드도 왼쪽 칸에 바로 그린다
@@ -602,6 +611,17 @@ def create_app(
     pages.files.append(DEFAULT_TABLE_PATH)  # 포메이션 판정표가 갱신되면 상세 페이지도 다시 계산한다
     sessions: OrderedDict[str, _Session] = OrderedDict()
     team_limit = HourlyLimit(TEAM_PER_HOUR)
+    # ponytail: /labs 사용 횟수는 메모리에만 — 재시작하면 그날 횟수가 비워진다. 공개 범위가 넓어지면 chat_log에서 다시 세기
+    labs_lock, labs_used, labs_day = threading.Lock(), {}, [None]
+
+    def labs_count(ident: str, add: int = 0) -> int:
+        """Web research runs today (KST) by this person; `add` counts one more."""
+        with labs_lock:
+            if (day := datetime.now(KST).date()) != labs_day[0]:
+                labs_used.clear()
+                labs_day[0] = day
+            labs_used[ident] = labs_used.get(ident, 0) + add
+            return labs_used[ident]
     feedback_limit = HourlyLimit(FEEDBACK_PER_HOUR)
     visit_limit = HourlyLimit(VISIT_PER_HOUR)
     teams: dict[str, tuple[float, Team]] = {}  # 닉네임 → (가져온 시각, 팀)
@@ -807,14 +827,36 @@ def create_app(
         if kid:
             restore_counts()
         trial = bool(kid) and kid.startswith("trial-")
-        if req.message.strip().lower() == "/unlimit":  # 관리자만: 다른 사람에게는 없는 명령어 (모델에도 보내지 않는다)
-            is_admin = kid == "admin"  # 베타 키 자리에 관리자 비밀번호 (틀린 키는 beta가 센다)
-            if not is_admin and (given := request.headers.get("x-admin-key")):  # /admin으로 기억한 비밀번호 (틀리면 AdminGuard가 세고 막는다)
-                try:
-                    admin.check(who, given)
-                    is_admin = True
-                except HTTPException:
-                    pass
+        unlimit = req.message.strip().lower() == "/unlimit"
+        labs = req.message.strip().lower() == "/labs"
+        research_available = backend == "llm" and research.configured()
+        is_admin = kid == "admin"
+        ident = kid or who
+        if (unlimit or research_available) and not is_admin and (given := request.headers.get("x-admin-key")):
+            try:
+                admin.check(who, given)
+                is_admin = True
+            except HTTPException:
+                pass
+        if labs:  # 누구나 켜고 끌 수 있다. 관리자 말고는 실제 조사가 하루 LABS_PER_DAY번
+            if not research_available:
+                raise HTTPException(status_code=404, detail="invalid command.")
+            session_id = req.session_id or uuid.uuid4().hex
+            session = session_for(session_id)
+            try:
+                with _held(session.lock, SESSION_WAIT):
+                    session.labs = not session.labs
+                    text = "이 대화에서 웹 조사를 껐습니다."
+                    if session.labs:
+                        left = max(0, LABS_PER_DAY - labs_count(ident))
+                        text = "이 대화에서 웹 조사를 켰습니다." + (
+                            "" if is_admin else f" 웹 조사는 하루 {LABS_PER_DAY}번까지 쓸 수 있어요 (오늘 남은 횟수 {left}번).")
+            except _SessionBusy:
+                text = SESSION_BUSY
+            lines = [_event(type="start", session_id=session_id), _event(type="delta", text=text),
+                     _event(type="done", tool_calls=[])]
+            return StreamingResponse(iter(lines), media_type="application/x-ndjson")
+        if unlimit:
             if backend != "llm" or not is_admin:
                 raise HTTPException(status_code=404, detail="invalid command.")
             session_id = req.session_id or uuid.uuid4().hex
@@ -844,6 +886,7 @@ def create_app(
 
         session_id = req.session_id or uuid.uuid4().hex
         session = session_for(session_id)
+        research_enabled = research_available and session.labs and (is_admin or labs_count(ident) < LABS_PER_DAY)
 
         cancel = threading.Event()  # 연결이 끊기면 _close_on_disconnect가 켠다 → 모델 요청·도구가 다음 줄에서 멈춘다
 
@@ -869,6 +912,8 @@ def create_app(
                 yield _event(type="delta", text=SESSION_BUSY)
                 yield _event(type="done", tool_calls=[], error="session_busy")
             finally:
+                if not is_admin and any(line["kind"] == "tool" and line["name"] == "escalate" for line in keep.lines):
+                    labs_count(ident, add=1)  # 끊긴 질문도 조사를 시작했으면 센다 (비용은 이미 나갔다)
                 if entry["outcome"] == "cancelled":  # 끊긴 질문: 어디까지 썼는지 (생각만 하다 끊겼는지, 답을 쓰다 멈췄는지)
                     entry["sent_chars"] = len(keep.sent)
                     keep.answer = keep.answer or (keep.sent + " …(여기서 끊김)" if keep.sent else None)
@@ -889,7 +934,7 @@ def create_app(
                 if team:
                     entry["team"] = team.mark + team.nickname
                 first = not session.history  # 대화의 첫 질문만 캐시한다
-                cacheable = first and req.mode == "auto" and not session.attached and not session.views and not session.unlimited
+                cacheable = not research_enabled and first and req.mode == "auto" and not session.attached and not session.views and not session.unlimited
                 route = _jev_route(req.message, session.last, session.attached)
                 if route and route.blocked:  # 범위 밖·프롬프트 공격 → LLM 없이 거절 문구
                     session.answered(None, req.message, REFUSAL)
@@ -950,6 +995,8 @@ def create_app(
                     options["unlimited"] = True
                     entry["unlimited"] = True
                 options["thoughts"] = True  # 관리자 페이지에 남기려고 /trace를 안 켜도 생각을 받는다
+                if research_enabled:
+                    options["research_enabled"] = True
                 options["cancel"] = cancel
                 keep.add("route", text=why)
                 bot = session.bot(key, make_bot(key, session))

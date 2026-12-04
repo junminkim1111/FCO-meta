@@ -441,6 +441,7 @@ const ALMOST = "거의 다 찾아봤어요. 잠시만 기다려 주세요...";
 // 모델이 도구를 부르면 기다리는 문구를 그 도구에 맞게 바꾼다 (a = 도구 인자)
 const tc = (a) => (a.team_color ? a.team_color + " " : "");
 const TOOL_STATUS = {
+  escalate: () => "공개 웹에서 FC 온라인 자료를 조사하고 있어요…",
   resolve_terms: () => "팀컬러·포지션 이름을 확인하고 있어요...",
   list_available_data: () => "수집된 데이터 범위를 확인하고 있어요...",
   list_formations: (a) => `${tc(a)}포메이션 사용률을 세고 있어요...`,
@@ -586,7 +587,9 @@ async function send(text) {
     if (!frame) frame = requestAnimationFrame(draw);
   };
   try {
-    const res = await fetch("/api/chat", { method: "POST", headers: headers(), signal: ctrl.signal,
+    const chatHeaders = headers();
+    try { const admin = localStorage.getItem("fclm-admin"); if (admin) chatHeaders["X-Admin-Key"] = admin; } catch {}
+    const res = await fetch("/api/chat", { method: "POST", headers: chatHeaders, signal: ctrl.signal,
                                            body: JSON.stringify({ message: text, session_id: sessionId, visible_squad: shownSquad?.ref, mode, trace: !!trace }) });
     if (!res.ok) throw await failure(res);
     const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -1138,14 +1141,14 @@ async function pickModel() {
   model = picked.key === DEFAULT_MODEL ? null : picked; // 기본과 같으면 기본으로 (첫 질문 답 캐시도 쓴다)
   note(modelText(picked));
 }
-// /unlimit: 이 대화(세션)의 제한 해제를 서버가 기억해야 해서 서버에 보내지만, 모델을 거치지 않으니 질문처럼 그리지 않고 안내 한 줄만
-async function unlimit() {
+// /unlimit·/labs: 이 대화(세션)의 설정을 서버가 기억해야 해서 서버에 보내지만, 모델을 거치지 않으니 질문처럼 그리지 않고 안내 한 줄만
+async function sessionCommand(name) {
   try {
     let admin = "";
     try { admin = localStorage.getItem("fclm-admin") || ""; } catch {} // /admin으로 이 기기에 기억한 관리자 비밀번호
     const res = await fetch("/api/chat", { method: "POST", headers: { ...headers(), ...(admin && { "X-Admin-Key": admin }) },
-                                           body: JSON.stringify({ message: "/unlimit", session_id: sessionId }) });
-    if (res.status === 404) return invalidCommand(); // 관리자가 아니면 없는 명령어
+                                           body: JSON.stringify({ message: name, session_id: sessionId }) });
+    if (res.status === 404) return invalidCommand(); // /unlimit은 관리자가 아니면, /labs는 웹 조사를 쓸 수 없는 서버면 없는 명령어
     let text = "";
     for (const line of (await res.text()).split("\n")) {
       if (!line) continue;
@@ -1153,15 +1156,15 @@ async function unlimit() {
       if (ev.type === "start") sessionId = ev.session_id ?? sessionId;
       if (ev.type === "delta") text += ev.text;
     }
-    note(res.ok && text ? `/unlimit: ${text}` : "/unlimit: 적용하지 못했습니다.");
-  } catch { note("/unlimit: 적용하지 못했습니다."); }
+    note(res.ok && text ? `${name}: ${text}` : `${name}: 적용하지 못했습니다.`);
+  } catch { note(`${name}: 적용하지 못했습니다.`); }
 }
 // "/"로 시작하면 모델에 보내지 않는다: 아는 명령어면 실행, 아니면 invalid command.
 function command(text) {
   const [name, ...flags] = text.split(/\s+/);
   const cmd = name.toLowerCase();
   const only = (allowed) => new Set(flags).size === flags.length && flags.every((f) => allowed.includes(f));
-  if (cmd === "/unlimit" && !flags.length) return unlimit();
+  if ((cmd === "/unlimit" || cmd === "/labs") && !flags.length) return sessionCommand(cmd);
   if (cmd === "/admin" && !flags.length) return adminPrompt();
   if (cmd === "/trace" && !flags.length) {
     traceOn = !traceOn; // 기본으로 켬. 한 번 더 치면 끈다 (새로고침하면 다시 켬)

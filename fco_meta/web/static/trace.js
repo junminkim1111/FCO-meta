@@ -31,6 +31,8 @@ const ICONS = {
   recheck: ["0.03 0.35", "M19.05 14.56A7.5 7.5 0 1 1 17.3 6.7L18.96 8.36", "M19.43 3.82L19.43 6.87C19.43 8.23 18.84 8.82 17.48 8.82L14.43 8.82"],
   failed: ["0 0", "M12 2.75A9.25 9.25 0 1 1 12 21.25A9.25 9.25 0 1 1 12 2.75Z", "M9.25 9.25L14.75 14.75", "M14.75 9.25L9.25 14.75"], // 실패한 단계 (close-circle-rounded)
   stopped: ["0 0", "M12 2.75A9.25 9.25 0 1 1 12 21.25A9.25 9.25 0 1 1 12 2.75Z", "M12 11V16.5", "M12 7.75h.01"], // 사용자가 멈춘 단계 (info-circle-rounded)
+  agent: ["0 0.5", "M4.25 11.8C4.25 8.62 5.62 7.25 8.8 7.25L15.2 7.25C18.39 7.25 19.75 8.62 19.75 11.8L19.75 15.2C19.75 18.39 18.39 19.75 15.2 19.75L8.8 19.75C5.62 19.75 4.25 18.39 4.25 15.2L4.25 11.8Z",
+          "M12 5V7.25", "M12 3.75h.01", "M9 12.25h.01", "M15 12.25h.01", "M10 16H14"], // 서브에이전트 (bot-rounded-stroke)
   blocked: ["0 -0.18", "M9.75 6.91C11.32 4.17 12.68 4.17 14.25 6.91L19.26 15.6C20.83 18.33 20.15 19.5 17 19.5L7 19.5C3.85 19.5 3.17 18.33 4.74 15.6L9.75 6.91Z", "M12 9V13", "M12 16.25h.01"],
 };
 // 도구 단계 이름: 하는 동안 "… 중...", 끝나면 "…함"
@@ -41,6 +43,29 @@ const TOOL_LABELS = {
   get_formation_overview: "포메이션 전적 조회", get_team_color_overview: "팀컬러 랭커 조회", get_team_color_info: "팀컬러 정보 조회",
   get_ranker_squad: "랭커 선발 조회", show_squad: "스쿼드 표시", get_meta_trends: "메타 흐름 비교", analyze_playstyle: "플레이스타일 분석",
 };
+
+// 웹 조사: 서브에이전트가 검색·열람한 순서를 [검색|열람] 배지 · 내용 · 사이트 이름으로
+const SITES = [["dcinside.com", "디시"], ["fmkorea.com", "에펨코리아"], ["inven.co.kr", "인벤"], ["nexon.com", "넥슨 공식"],
+  ["youtube.com", "유튜브"], ["youtu.be", "유튜브"]];
+const siteName = (host) => SITES.find(([domain]) => host === domain || host.endsWith(`.${domain}`))?.[1] || host.replace(/^www\./, "");
+const hostOf = (url) => { try { return new URL(url).hostname; } catch { return ""; } };
+function researchStep(step) {
+  const row = node("div", "trace-r");
+  let label = "검색", text = step.text, sites = [];
+  if (step.kind === "search") { // "… site:a OR site:b" → 검색어 + 사이트 이름
+    sites = [...text.matchAll(/site:(\S+)/g)].map(([, site]) => siteName(hostOf(`https://${site}`)));
+    text = text.replace(/site:\S+/g, "").replace(/\bOR\b/g, "").replace(/\s+/g, " ").trim();
+  } else {
+    label = step.ok ? "열람" : "열람 실패";
+    const url = (() => { try { return new URL(step.text); } catch { return null; } })();
+    sites = [siteName(url?.hostname || "")];
+    text = step.title && step.title !== "EA SPORTS FC ONLINE" ? step.title : (url ? url.pathname : step.text);
+  }
+  const kind = node("span", "trace-r-kind", label);
+  kind.dataset.kind = step.kind === "search" ? "search" : step.ok ? "fetch" : "failed";
+  row.append(kind, node("span", "trace-r-text", text), node("span", "trace-r-site", [...new Set(sites)].join(" · ")));
+  return row;
+}
 
 export function traceBox() {
   const box = node("div", "trace"), list = node("ol", "trace-steps");
@@ -129,16 +154,21 @@ export function traceBox() {
         log(step, ev.text, true);
       } else if (ev.kind === "tool") {
         closeTransient();
-        const step = add(`${TOOL_LABELS[ev.name] || "도구 호출"} 중...`, "tool", ev.name);
-        log(step, `1 도구 호출 ${ev.name}()`);
+        const step = ev.name === "escalate" ? add("웹 조사 중...", "agent", ev.name)
+          : add(`${TOOL_LABELS[ev.name] || "도구 호출"} 중...`, "tool", ev.name);
+        if (ev.name === "escalate") step.research = () => step.box ||= (step.line.disabled = false, step.detail.appendChild(node("div", "trace-research")));
+        if (ev.name !== "escalate") log(step, `1 도구 호출 ${ev.name}()`);
       } else if (ev.kind === "result") {
         const step = steps.find((s) => s.name === ev.name && s.status === "running");
         if (step) {
           status(step, ev.ok ? "done" : "error");
-          log(step, `\n2 도구 결과 ${ev.name}()${ev.ok ? "" : " (실패)"}`, true);
+          if (ev.name !== "escalate") log(step, `\n2 도구 결과 ${ev.name}()${ev.ok ? "" : " (실패)"}`, true);
+          else if (!ev.ok) step.research().append(node("div", "trace-r-note", "출처를 확인하지 못해 결과를 쓰지 않았어요."));
         }
         // 도구 결과가 다 오면 바로 '생각중...' (모델이 결과를 읽고 첫 생각을 보내기까지의 시간도 생각 시간에 넣는다)
         if (!steps.some((s) => s.name && s.status === "running")) add("생각중...", "think").waiting = true;
+      } else if (ev.kind === "research_step") { // 웹 조사 중 검색·열람이 끝날 때마다 한 줄씩
+        steps.find((s) => s.name === "escalate" && s.status === "running")?.research().append(researchStep(ev.step));
       } else if (ev.kind === "recheck") { // 답의 수치를 고쳐 쓰는 중 (다음 답 글이 오면 끝)
         closeTransient();
         add("수치 재검토 중...", "recheck");
