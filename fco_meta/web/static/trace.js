@@ -33,6 +33,7 @@ const ICONS = {
   stopped: ["0 0", "M12 2.75A9.25 9.25 0 1 1 12 21.25A9.25 9.25 0 1 1 12 2.75Z", "M12 11V16.5", "M12 7.75h.01"], // 사용자가 멈춘 단계 (info-circle-rounded)
   agent: ["0 0.5", "M4.25 11.8C4.25 8.62 5.62 7.25 8.8 7.25L15.2 7.25C18.39 7.25 19.75 8.62 19.75 11.8L19.75 15.2C19.75 18.39 18.39 19.75 15.2 19.75L8.8 19.75C5.62 19.75 4.25 18.39 4.25 15.2L4.25 11.8Z",
           "M12 5V7.25", "M12 3.75h.01", "M9 12.25h.01", "M15 12.25h.01", "M10 16H14"], // 서브에이전트 (bot-rounded-stroke)
+  search: ["0 0", "M10.5 3.5A7 7 0 1 1 10.5 17.5A7 7 0 1 1 10.5 3.5Z", "M15.6 15.6L20.5 20.5", "M7.5 10.5A3 3 0 0 1 10.5 7.5"], // 카드 후기 조회 (search-rounded-stroke)
   blocked: ["0 -0.18", "M9.75 6.91C11.32 4.17 12.68 4.17 14.25 6.91L19.26 15.6C20.83 18.33 20.15 19.5 17 19.5L7 19.5C3.85 19.5 3.17 18.33 4.74 15.6L9.75 6.91Z", "M12 9V13", "M12 16.25h.01"],
 };
 // 도구 단계 이름: 하는 동안 "… 중...", 끝나면 "…함"
@@ -155,7 +156,7 @@ export function traceBox() {
       } else if (ev.kind === "tool") {
         closeTransient();
         const step = ev.name === "escalate" ? add("외부 자료 검색중...", "agent", ev.name)
-          : add(`${TOOL_LABELS[ev.name] || "도구 호출"} 중...`, "tool", ev.name);
+          : add(`${TOOL_LABELS[ev.name] || "도구 호출"} 중...`, ev.name === "get_card_reviews" ? "search" : "tool", ev.name);
         if (ev.name === "escalate") step.research = () => step.box ||= (step.line.disabled = false, step.detail.appendChild(node("div", "trace-research")));
         if (ev.name !== "escalate") log(step, `1 도구 호출 ${ev.name}()`);
       } else if (ev.kind === "result") {
