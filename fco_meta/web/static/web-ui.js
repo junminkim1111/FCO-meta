@@ -1219,7 +1219,15 @@ Promise.all([lines("/static/examples.txt"), lines("/static/hints.txt").catch(() 
   const lines = [sub.textContent, "시세와 게임 데이터는 수집 시각 기준이며 이적시장에 따라 소폭 변동될 수 있습니다.",
     "FCLM은 실수할 수 있습니다. 중요한 정보는 확인하세요."];
   let i = 0;
-  setInterval(() => { sub.textContent = lines[i = (i + 1) % lines.length]; }, 15000);
+  setInterval(() => { // 흐려지며 살짝 위로 빠지고, 다음 문구가 아래에서 떠오른다 (CSS #chat-sub)
+    sub.classList.add("out");
+    setTimeout(() => {
+      sub.textContent = lines[i = (i + 1) % lines.length];
+      sub.classList.replace("out", "in");
+      void sub.offsetWidth; // 'in' 자리에서 시작해 제자리로 돌아오게
+      sub.classList.remove("in");
+    }, 300);
+  }, 15000);
 }
 
 mountPills($("dist-mode"), [{ value: "formation", label: "포메이션 분포" }, { value: "team", label: "팀컬러 분포" }], {
