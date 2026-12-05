@@ -34,8 +34,10 @@
   .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   header h1 a { display: inline-block; border-radius: 8px; } header h1 a:hover { opacity: .85; }
   header h1 a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  main { --head-h: 60px; display: grid; grid-template-columns: var(--left, minmax(0, 1fr)) minmax(0, 1fr); /* --left: 가운데 손잡이로 끈 왼쪽 폭 */ gap: 16px; /* 챗봇이 주 기능이라 반반 */
-         max-width: 1640px; margin: 0 auto; padding: 16px; position: relative; } /* 위아래 16px = 챗봇 칸 sticky 여백 */
+  /* 기본은 통계 4.5 : 챗봇 5.5 (챗봇이 주 기능). 단 왼쪽은 536px(스쿼드 경기장 폭, web-ui.js MIN)까지는 반반 안에서 넓혀 준다.
+     --left: 가운데 손잡이로 끈 왼쪽 폭. 화면 폭 제한 없이 창을 따라 늘어난다 */
+  main { --head-h: 60px; display: grid; gap: 16px; padding: 16px; position: relative; /* 위아래 16px = 챗봇 칸 sticky 여백 */
+         grid-template-columns: var(--left, max((100% - 16px) * .45, min(536px, (100% - 16px) / 2))) minmax(0, 1fr); }
   .col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
   /* 좁은 화면(모바일): 한 줄로 쌓고 로고 → 챗봇 → 포메이션 순서 (왼쪽 칸을 풀어 순서를 다시 정한다. .col 규칙 뒤에 와야 함) */
   @media (max-width: 860px) { main { grid-template-columns: minmax(0, 1fr); } .col { display: contents; }
@@ -55,7 +57,7 @@
   .foot { color: var(--faint); font-size: 12px; margin-top: 12px; }
   footer.foot p { margin: 0 0 4px; line-height: 1.5; }
   /* 저작권·안내: 두 칸 아래에 구분선을 긋고 그 밑에, 칸들과 같은 폭으로 */
-  footer.foot { width: min(1608px, 100% - 32px); margin: 24px auto 0; padding: 16px 4px 32px; border-top: 1px solid var(--line);
+  footer.foot { width: calc(100% - 32px); margin: 24px auto 0; padding: 16px 4px 32px; border-top: 1px solid var(--line);
                 word-break: keep-all; overflow-wrap: break-word; } /* 한국어는 낱말 중간에서 줄을 바꾸지 않는다 */
   /* 가이드 링크는 오른쪽 칸(.side) 안에 있다. 좁은 화면: main 기준으로 로고 줄 오른쪽 끝 */
   .guide-link { position: absolute; z-index: 2; right: 16px; top: calc(16px + var(--head-h) / 2); transform: translateY(-50%);
@@ -204,23 +206,26 @@
 
   /* chat */
   .side { display: flex; flex-direction: column; min-width: 0; }
-  #chat { display: flex; flex-direction: column; height: 100%; min-height: 480px; }
-  /* 챗봇 칸 강조: 로고 색(보라→하늘) 그라데이션 테두리와 바깥 빛, 큰 제목 */
-  #chat { position: relative; border-color: transparent;
-          box-shadow: 0 0 36px -6px rgba(99, 102, 241, .22), 0 0 80px -20px rgba(56, 189, 248, .17); }
-  #chat::before { content: ""; position: absolute; inset: -1px; border-radius: inherit; padding: 1.5px; pointer-events: none;
-                  background: linear-gradient(135deg, var(--logo-a), var(--logo-b));
-                  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); mask-composite: exclude; }
-  #chat h2 { font-size: 18px; font-weight: 600; }
+  /* 챗봇은 칸 없이 바탕 위에 바로 (왼쪽 칸들과 달리 테두리·배경·빛 없음). 오른쪽 칸 폭을 그대로 채운다 */
+  #chat { display: flex; flex-direction: column; height: 100%; min-height: 480px;
+          background: none; border: 0; border-radius: 0; padding: 0; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
+  /* 챗봇 이름: 칸 없이 글자 크기·굵기로 돋보이게 (큰 글자는 자간을 좁힌다). 옆 안내 문구는 작은 글자 그대로 */
+  #chat h2 { font-size: 22px; font-weight: 700; letter-spacing: -.02em; line-height: 1.2; color: var(--strong); margin-bottom: 8px; gap: 10px; }
+  #chat h2 .stat { letter-spacing: 0; }
   #log { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding: 4px 2px 12px; max-height: 60vh; }
-  /* 넓은 화면: 챗봇 칸이 화면 높이를 채우고 입력창은 맨 아래 (#log 뒤에 와야 60vh 제한을 푼다) */
-  /* 로고 줄 높이만큼 위를 비워 챗봇 칸 윗선을 왼쪽 포메이션 칸과 맞춘다 (가이드 링크가 그 자리에 있다) */
+  /* 넓은 화면: 오른쪽 전체가 챗봇, 입력창은 맨 아래 (#log 뒤에 와야 60vh 제한을 푼다).
+     로고 줄 높이만큼 위를 비워 챗봇 윗선을 왼쪽 첫 칸과 맞추고, 제목은 왼쪽 칸 안쪽 여백(20px)만큼 내려 둔다 (가이드 링크가 그 빈 줄에 있다) */
   @media (min-width: 861px) { .side { position: sticky; top: 16px; align-self: start; height: calc(100vh - 32px); padding-top: calc(var(--head-h) + 16px); }
-                              #chat { flex: 1; min-height: 0; } #log { max-height: none; } }
+                              #chat { flex: 1; min-height: 0; padding: 20px 8px 0 20px; }
+                              /* 글이 제목·입력창 밑으로 들어갈 때 선 대신 흐려지며 사라진다 */
+                              #log { max-height: none; padding: 16px 2px 28px;
+                                     mask-image: linear-gradient(transparent, #000 16px, #000 calc(100% - 28px), transparent);
+                                     -webkit-mask-image: linear-gradient(transparent, #000 16px, #000 calc(100% - 28px), transparent); } }
   /* 두 칸 사이 손잡이: 끌면 채팅창이 넓어진다. 왼쪽 칸은 스쿼드 경기장이 들어갈 폭까지 (넓은 화면만) */
   #split { display: none; }
   @media (min-width: 861px) {
     #split { display: block; position: absolute; left: -16px; top: 0; bottom: 0; width: 16px; cursor: col-resize; touch-action: none; z-index: 5; }
+    #split::before { content: ""; position: absolute; left: 7.5px; top: calc(var(--head-h) + 16px); bottom: 0; width: 1px; background: var(--line); } /* 늘 보이는 칸 구분선 (왼쪽 첫 칸 윗선부터) */
     #split::after { content: ""; position: absolute; left: 7px; top: 50%; width: 2px; height: 40px; margin-top: -20px; border-radius: 1px;
                     background: var(--line-strong); opacity: 0; transition: opacity .15s, height .15s, margin-top .15s; }
     #split:hover::after, #split:focus-visible::after, #split.dragging::after { opacity: 1; height: 64px; margin-top: -32px; }
@@ -252,7 +257,6 @@
   .msg.pending { display: inline-flex; align-items: center; gap: 10px; align-self: flex-start; }
   .msg.pending canvas { flex: none; }
   .msg.cancelled { color: var(--muted); font-size: 13px; }
-  .msg.intro { color: var(--muted); font-size: 13px; } /* 첫 안내 문구 */
   .msg.me + .msg { margin-top: 8px; } /* 질문과 그 답 사이 */
   /* 채팅에 /admin → 관리자 비밀번호 입력 */
   .admin-row { display: flex; gap: 8px; margin-top: 8px; max-width: 360px; }
@@ -389,6 +393,10 @@
   #model-dialog .opt b { font-size: 14px; font-weight: 600; }
   #model-dialog .opt .tag { margin-left: auto; padding: 1px 7px; border: 1px solid var(--line-strong); border-radius: 6px; font-size: 11px; color: var(--muted); }
   #chat-title { display: flex; align-items: baseline; gap: 8px; }
+  /* 번갈아 나오는 안내 문구: 한 칸에 겹쳐 두어 가장 긴 문구 높이로 자리를 잡는다 (바뀔 때 아래가 출렁이지 않게) */
+  #chat-title .stat { display: grid; min-width: 0; word-break: keep-all; } /* 한글은 띄어쓰기에서만 줄바꿈 */
+  #chat-title .stat > span { grid-area: 1 / 1; opacity: 0; transition: opacity .4s ease; }
+  #chat-title .stat > .on { opacity: 1; }
   /* 기다리는 동안 글자 위로 빛이 지나간다 */
   .shimmer { background: linear-gradient(90deg, var(--muted) 0%, var(--muted) 40%, var(--strong) 50%, var(--muted) 60%, var(--muted) 100%);
              background-size: 250% 100%; -webkit-background-clip: text; background-clip: text; color: transparent;
@@ -414,6 +422,10 @@
   /* 입력창은 칸 끝까지, 보내기 버튼은 입력창 안 오른쪽 아래 (테두리 빛 위에 오도록 z-index) */
   #msg-beam { display: flex; position: relative; }
   #chat form textarea { flex: 1; padding-right: 60px; }
+  /* 입력창: 칸이 없으니 입력창만 살짝 떠 있는 판 (위쪽 밝은 선 + 아래 그림자) */
+  #chat form textarea { border-radius: 22px; padding: 14px 60px 14px 18px; background: #191a21; border-color: var(--line-strong);
+                        box-shadow: inset 0 1px 0 rgba(255, 255, 255, .05), 0 12px 32px -12px rgba(0, 0, 0, .7); }
+  #chat form textarea:focus { border-color: rgba(255, 255, 255, .26); }
   /* 보내기(↑)·정지(■): 흰 원형 버튼, 입력창 안 오른쪽 아래 */
   #send { position: absolute; right: 10px; bottom: 10px; z-index: 4; width: 36px; height: 36px; padding: 0; border-radius: 50%;
           display: flex; align-items: center; justify-content: center; background: #fff; color: #0b0b0d;

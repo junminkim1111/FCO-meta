@@ -360,10 +360,8 @@ async function showDetail(name) {
     const out = [el("div", { class: "fd-head" }, el("h2", { text: isForm ? name : plain(d.team_color) }),
       el("span", { class: "stat", text: r ? `사용률 ${r.usage_rank}위 · ${pct(r.share)}` : (d.note || "") }))];
     if (r) {
-      const avg = isForm ? d.all_formations_win_rate : d.all_rankers_win_rate;
-      const diff = avg != null ? (r.season_win_rate - avg) * 100 : null;
       out.push(el("div", { class: "tiles" },
-        tile("시즌 승률", pct(r.season_win_rate), diff != null ? `전체 평균 대비 ${diff >= 0 ? "+" : ""}${diff.toFixed(1)}%p` : ""),
+        tile("시즌 승률", pct(r.season_win_rate), ""),
         tile("평균 ELO", String(Math.round(r.avg_elo)), ""),
         tile("평균 구단가치", r.avg_squad_value || "-", ""),
         tile("최고 순위", `${r.best_rank}위`, "")));
@@ -538,7 +536,6 @@ async function send(text) {
   const ctrl = new AbortController();
   setBusy(ctrl);
   document.querySelector("#log .quiz:not(.leaving)")?.remove(); // 카드에서 보낸 것이면 카드가 스스로 접히며 사라진다
-  document.querySelector("#log .msg.intro")?.remove(); // 시세 안내 문구는 첫 질문 전까지만
   const question = mention(say("me", text));
   const used = model, mode = modeOf(used); // 답 도중에 모델을 바꿔도 이 답의 표시는 그대로
   const trace = traceOn ? traceBox() : null;
@@ -1212,7 +1209,10 @@ Promise.all([lines("/static/examples.txt"), lines("/static/hints.txt").catch(() 
   }
   if (!inflight) randomHint();
 }).catch(() => {});
-say("bot intro", "시세와 게임 데이터는 수집 시각 기준이며 이적시장에 따라 소폭 변동될 수 있습니다.");
+// 챗봇 제목 옆 안내: 세 문구를 15초마다 번갈아 보여 준다 (겹쳐 둔 문구끼리 흐려지며 바뀐다)
+const taglines = [...document.querySelectorAll("#chat-title .stat > span")];
+let tagAt = 0;
+setInterval(() => { taglines[tagAt].classList.remove("on"); tagAt = (tagAt + 1) % taglines.length; taglines[tagAt].classList.add("on"); }, 15000);
 
 mountPills($("dist-mode"), [{ value: "formation", label: "포메이션 분포" }, { value: "team", label: "팀컬러 분포" }], {
   ariaLabel: "분포 보기 전환",
@@ -1254,13 +1254,14 @@ if (guideBubble) {
 const split = $("split");
 if (split) {
   const main = document.querySelector("main"), MIN = 536, STEP = 40;
-  let left = null; // null = 반반 (기본)
-  const half = () => (main.clientWidth - 32 - 16) / 2; // main 좌우 여백 16px씩, 두 칸 사이 16px
+  let left = null; // null = 기본 폭 (CSS의 4.5:5.5)
+  const width = () => main.clientWidth - 32 - 16; // main 좌우 여백 16px씩, 두 칸 사이 16px
+  const base = () => Math.max(width() * 0.45, Math.min(MIN, width() / 2)); // CSS main의 기본 왼쪽 폭과 같은 식
   const set = (px) => {
-    const h = half();
-    left = Math.max(MIN, px) >= h ? null : Math.max(MIN, px); // 화면이 좁아 최소 폭이 반을 넘으면 반반 그대로
+    const b = base();
+    left = Math.max(MIN, px) >= b ? null : Math.max(MIN, px); // 기본 폭보다 넓히지는 않는다 (화면이 좁아 최소 폭이 기본을 넘으면 기본 그대로)
     if (left === null) main.style.removeProperty("--left"); else main.style.setProperty("--left", `${left}px`);
-    split.setAttribute("aria-valuenow", String(Math.round(((left ?? h) / (2 * h)) * 100)));
+    split.setAttribute("aria-valuenow", String(Math.round(((left ?? b) / width()) * 100)));
   };
   split.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
@@ -1274,12 +1275,12 @@ if (split) {
   const end = () => { split.classList.remove("dragging"); document.body.classList.remove("resizing"); };
   split.addEventListener("lostpointercapture", end);
   split.addEventListener("keydown", (e) => {
-    const now = left ?? half();
+    const now = left ?? base();
     if (e.key === "ArrowLeft") set(now - STEP);
     else if (e.key === "ArrowRight") set(now + STEP);
     else return;
     e.preventDefault();
   });
-  addEventListener("resize", () => left && set(left)); // 창이 줄어 반을 넘으면 반반으로
+  addEventListener("resize", () => left && set(left)); // 창이 줄어 기본 폭을 넘으면 기본으로
 }
 
