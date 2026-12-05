@@ -185,6 +185,13 @@ export function eyeTracker({
     return g;
   });
   root.append(svg);
+  // FCLM: 졸 때 머리 위로 떠오르는 z (CSS가 data-mode="sleep"일 때만 보인다)
+  const zz = document.createElement("span");
+  zz.className = "eyt-zz";
+  zz.textContent = "z";
+  zz.setAttribute("aria-hidden", "true");
+  root.append(zz);
+  const pokes = []; // FCLM: 최근 찌른 시각 — 1.2초 안에 세 번이면 어지러워한다
 
   if (!idle) {
     svg.dataset.poke = "";
@@ -202,7 +209,11 @@ export function eyeTracker({
       const pool = LINES.map((_, i) => i).filter((i) => i !== lastLine);
       const i = pool[Math.floor(Math.random() * pool.length)];
       lastLine = i;
-      const line = LINES[i];
+      let line = LINES[i];
+      const at = performance.now();
+      pokes.push(at);
+      while (pokes.length && at - pokes[0] > 1200) pokes.shift();
+      if (pokes.length >= 3) { pokes.length = 0; dizzyUntil = at + 1800; line = "어지러워요…"; resume(); }
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       say.style.setProperty("--tint", TINTS[Math.floor(Math.random() * TINTS.length)]);
       typed.textContent = "";
@@ -226,6 +237,15 @@ export function eyeTracker({
   let working = false;
   let focus = null; // FCLM: 답변 중 바라볼 칸 (스쿼드·선수 비교가 그려지는 왼쪽 칸). 없으면 좌우로 훑는다
   let happyUntil = 0; // FCLM: 이 시각까지 웃는 눈
+  /* FCLM: 귀여운 짓들. 겹치면 tick의 순서(답변 중 > 기뻐함 > 어지러움 > 시무룩 > 수줍음 > 졸기 > 입력창 보기)로 하나만 */
+  let dizzyUntil = 0; // 연달아 찌르면: 눈이 > < 로 찡그려지고 몸이 좌우로 흔들린다
+  let sadUntil = 0; // 답변 중 오류: 눈꼬리가 처지고 아래를 본다
+  let peekUntil = 0, peekEl = null; // 질문을 입력하는 동안 입력창을 내려다본다
+  let shy = false; // 포인터를 올리면: 눈을 피하고 살짝 작아진다
+  let lastActive = performance.now(); // 30초 동안 아무 입력이 없으면 존다
+  const SLEEP_MS = 30000;
+  let wink = -1; // 이번 깜빡임에서 감는 눈 (-1 = 둘 다). 가끔 한쪽만 감아 윙크
+  let mode = "";
   let raf = 0;
   let prev = 0;
   let blink = 0;
@@ -234,14 +254,18 @@ export function eyeTracker({
   const draw = (now) => {
     /* a blink is 160ms down and up, as a squash on each eye */
     let lid = 1;
-    const happy = now < happyUntil;
-    if (happy) nextBlink = Math.max(nextBlink, happyUntil + 400); // 웃는 동안은 깜빡이지 않는다
+    const happy = mode === "happy";
+    // FCLM: 웃을 때·어지러울 때·잘 때는 깜빡이지 않는다
+    if (happy || mode === "dizzy" || mode === "sleep") nextBlink = Math.max(nextBlink, now + 400);
     if (now > nextBlink) {
       blink = now;
       nextBlink = now + (idle ? 2000 : 2600 + Math.random() * 3200);
+      wink = Math.random() < 0.15 ? Math.floor(Math.random() * 2) : -1;
     }
     const since = now - blink;
     if (since < 160) lid = 1 - 0.9 * Math.sin((since / 160) * Math.PI);
+    // FCLM: 졸 때는 거의 감고, 시무룩할 때는 반쯤, 수줍을 때는 살짝
+    const rest_lid = mode === "sleep" ? 0.15 : mode === "sad" ? 0.6 : mode === "shy" ? 0.8 : 1;
 
     /* the turn that brings the front of the ball to the face's
        spot: yaw about the vertical, pitch about the horizontal */
@@ -278,16 +302,27 @@ export function eyeTracker({
          width and height directly keeps every corner the same
          radius, clamped so it never exceeds half a side. */
       const w = eye.w * sx;
-      const h = Math.max(0.6, eye.h * k * lid);
+      const h = Math.max(0.6, eye.h * k * (wink === -1 || wink === i ? lid : 1) * rest_lid);
       const rect = g.firstElementChild;
       const arc = rect.nextElementSibling;
-      rect.style.display = happy ? "none" : "";
-      arc.style.display = happy ? "" : "none";
+      const drawn = happy || mode === "dizzy" || mode === "sad"; // 이때는 rect 대신 선으로 그린 눈
+      rect.style.display = drawn ? "none" : "";
+      arc.style.display = drawn ? "" : "none";
       if (happy) {
         /* FCLM: 웃는 눈은 눈 높이만큼 넓은 아치. 두께는 눈 폭에서, 원근(sx·k)은 같은 식으로 */
         const aw = eye.h * 0.7 * sx, ah = eye.h * 0.5 * k;
         arc.setAttribute("d", `M${(-aw / 2).toFixed(2)} ${(ah / 2).toFixed(2)}Q0 ${(-ah * 1.2).toFixed(2)} ${(aw / 2).toFixed(2)} ${(ah / 2).toFixed(2)}`);
         arc.style.strokeWidth = (eye.w * 0.42 * k).toFixed(2);
+      } else if (mode === "dizzy") {
+        /* FCLM: 어지러운 눈 > < — 왼쪽은 오른쪽을, 오른쪽은 왼쪽을 향한 꺾쇠 */
+        const aw = eye.h * 0.5 * sx, ah = eye.h * 0.6 * k, dir = i === 0 ? 1 : -1;
+        arc.setAttribute("d", `M${(-dir * aw / 2).toFixed(2)} ${(-ah / 2).toFixed(2)}L${(dir * aw / 2).toFixed(2)} 0L${(-dir * aw / 2).toFixed(2)} ${(ah / 2).toFixed(2)}`);
+        arc.style.strokeWidth = (eye.w * 0.38 * k).toFixed(2);
+      } else if (mode === "sad") {
+        /* FCLM: 시무룩한 눈은 짧은 선 — 아래 rotate가 / \ 로 기울인다 (´・ω・` 의 ´ `) */
+        const aw = eye.h * 0.6 * sx;
+        arc.setAttribute("d", `M${(-aw / 2).toFixed(2)} 0L${(aw / 2).toFixed(2)} 0`);
+        arc.style.strokeWidth = (eye.w * 0.4 * k).toFixed(2);
       }
       rect.setAttribute("x", (-w / 2).toFixed(2));
       rect.setAttribute("y", (-h / 2).toFixed(2));
@@ -296,7 +331,8 @@ export function eyeTracker({
       rect.setAttribute("rx", Math.min(eye.r, w / 2, h / 2).toFixed(2));
       g.setAttribute(
         "transform",
-        `translate(${(50 + x1 * R).toFixed(2)} ${(50 + y2 * R).toFixed(2)}) rotate(${tilt.toFixed(2)})`,
+        // FCLM: 시무룩하면 두 눈이 안쪽 위로 기운다 (/ \): 왼쪽은 반시계, 오른쪽은 시계 방향
+        `translate(${(50 + x1 * R).toFixed(2)} ${(50 + y2 * R).toFixed(2)}) rotate(${(tilt + (mode === "sad" ? (i === 0 ? -22 : 22) : 0)).toFixed(2)})`,
       );
       g.style.opacity = z2 < 0.05 ? "0" : "1";
     });
@@ -306,20 +342,48 @@ export function eyeTracker({
      Off screen or in a background tab the loop stops; it starts
      again the moment the ball comes back into view */
   let seen = true;
+  // FCLM: el 가운데 쪽을 본다 (방향만, 거리는 far)
+  const toward = (el, far) => {
+    const a = el.getBoundingClientRect(), b = root.getBoundingClientRect();
+    const dx = a.left + a.width / 2 - (b.left + b.width / 2), dy = a.top + a.height / 2 - (b.top + b.height / 2);
+    const dist = Math.hypot(dx, dy) || 1;
+    t.tx = (dx / dist) * far;
+    t.ty = (dy / dist) * far;
+  };
   const tick = (now) => {
     if (!seen || document.hidden) { raf = 0; prev = 0; return; }
     const dt = prev ? Math.min(2.5, (now - prev) / 16.67) : 1;
     prev = now;
-    if (working && focus) {
+    const next = working ? "work" : now < happyUntil ? "happy" : now < dizzyUntil ? "dizzy" : now < sadUntil ? "sad"
+      : shy ? "shy" : now - lastActive > SLEEP_MS ? "sleep" : now < peekUntil ? "peek" : "";
+    if (next !== mode) {
+      if (mode === "dizzy") svg.style.rotate = "";
+      if (!next) rest(); // 하던 짓이 끝나면 정면으로 (포인터를 움직이면 다시 따라본다)
+      mode = next;
+      root.dataset.mode = mode;
+    }
+    if (mode === "work" && focus) {
       /* FCLM: 칸 가운데 쪽으로 — 방향만 쓰고, 거리는 늘 가장자리 가까이(0.7) 보게 */
-      const a = focus.getBoundingClientRect(), b = root.getBoundingClientRect();
-      const dx = a.left + a.width / 2 - (b.left + b.width / 2), dy = a.top + a.height / 2 - (b.top + b.height / 2);
-      const dist = Math.hypot(dx, dy) || 1;
-      t.tx = (dx / dist) * 0.7;
-      t.ty = (dy / dist) * 0.7;
-    } else if (working) {
+      toward(focus, 0.7);
+    } else if (mode === "work") {
       t.tx = still ? 0 : 0.5 * Math.sin(now / 420);
       t.ty = -0.25;
+    } else if (mode === "happy") {
+      t.tx = 0; t.ty = -0.08;
+    } else if (mode === "dizzy") {
+      t.tx = still ? 0 : 0.4 * Math.sin(now / 80);
+      t.ty = still ? 0 : 0.25 * Math.cos(now / 95);
+      svg.style.rotate = still ? "" : `${(9 * Math.sin(now / 70)).toFixed(1)}deg`;
+    } else if (mode === "sad") {
+      t.tx = 0; t.ty = 0.38;
+    } else if (mode === "shy") {
+      t.tx = -0.55; t.ty = 0.4;
+    } else if (mode === "sleep") {
+      t.tx = 0; t.ty = still ? 0.3 : 0.28 + 0.1 * Math.sin(now / 700); // 꾸벅꾸벅
+    } else if (mode === "peek" && peekEl) {
+      // 입력창은 바로 아래라 그대로 보면 땅만 본다 — 덜 돌리고, 아래로는 0.3까지만
+      toward(peekEl, 0.5);
+      t.ty = Math.min(t.ty, 0.3);
     }
     if (working) {
       svg.style.translate = still ? "" : `0 ${(-Math.abs(Math.sin(now / 190)) * s * 0.1).toFixed(2)}px`;
@@ -360,8 +424,15 @@ export function eyeTracker({
   // 붙인 뒤에 찾아야 해서 첫 포인터 이동 때 잡는다
   let frame = null;
   let away = true; // FCLM: 포인터가 칸 밖(또는 아직 안 움직임) — 그동안은 가끔 혼자 둘러본다 (아래 wander)
+  // FCLM: 무엇이든 입력이 있으면 깬다. 자다 깨면 화들짝(위로 한 번 튐)
+  const wake = () => {
+    const now = performance.now();
+    if (now - lastActive > SLEEP_MS && !still) t.vy -= 0.3;
+    lastActive = now;
+  };
   const aim = (e) => {
-    if (working) return;
+    wake();
+    if (working || mode) return;
     frame ||= (within && root.closest(within)) || root;
     const f = frame.getBoundingClientRect();
     if (e.clientX < f.left || e.clientX > f.right || e.clientY < f.top || e.clientY > f.bottom) {
@@ -398,10 +469,13 @@ export function eyeTracker({
     setTimeout(glance, 5000);
   } else {
     addEventListener("pointermove", aim, { passive: true });
+    for (const type of ["keydown", "pointerdown", "wheel"]) addEventListener(type, wake, { passive: true });
+    svg.addEventListener("pointerenter", () => { shy = true; resume(); });
+    svg.addEventListener("pointerleave", () => { shy = false; });
     document.documentElement.addEventListener("pointerleave", () => { away = true; rest(); });
     // FCLM: 포인터가 칸 밖이면 3.5~6초마다 한 번 혼자 둘러보고(0.9초) 정면으로 돌아온다 — 멍하니 굳어 보이지 않게
     const wander = () => {
-      if (away && !working && !still) {
+      if (away && !mode && !still) {
         const a = Math.random() * Math.PI * 2;
         const far = 0.3 + Math.random() * 0.25;
         t.tx = Math.cos(a) * far;
@@ -418,11 +492,25 @@ export function eyeTracker({
   };
   // FCLM: 답변 중에 이 칸을 본다 (null이면 다시 좌우로 훑기). 답이 끝나면 setWorking(false)가 푼다
   root.lookAt = (el) => { focus = el; };
+  // FCLM: 질문을 입력하는 동안 입력창을 본다 (마지막 입력 뒤 1.5초까지)
+  root.peek = (el) => { peekEl = el; peekUntil = performance.now() + 1500; wake(); resume(); };
+  // FCLM: 답변 중 오류 — 2.2초 동안 시무룩
+  root.sad = () => { sadUntil = performance.now() + 2200; resume(); };
+  // FCLM: 좋아요를 받으면 한 바퀴 돌며 뛰고 웃는다 (움직임 줄이기 설정이면 웃기만)
+  root.celebrate = () => {
+    happyUntil = performance.now() + 1600;
+    wake();
+    if (!still) {
+      svg.classList.remove("eyt-spin");
+      void svg.getBoundingClientRect(); // 연달아 눌러도 처음부터 다시 돈다
+      svg.classList.add("eyt-spin");
+    }
+    resume();
+  };
+  svg.addEventListener("animationend", () => svg.classList.remove("eyt-spin"));
   // FCLM: 답을 다 쓰면 1.6초 동안 정면을 보며 웃는다
   root.smile = () => {
     happyUntil = performance.now() + 1600;
-    t.tx = 0;
-    t.ty = -0.08;
     resume();
   };
   // FCLM: 원본은 언마운트 때 루프·리스너를 정리한다. 이 아바타는 페이지와 수명이 같아 정리 코드를 두지 않았다

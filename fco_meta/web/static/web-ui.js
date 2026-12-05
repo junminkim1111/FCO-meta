@@ -657,6 +657,7 @@ async function send(text) {
   timers.forEach(clearTimeout);
   setBusy(null);
   if (traceOutcome === "done" && !ctrl.signal.aborted) chatAvatar?.smile(); // 답을 끝까지 받았으면 아바타가 웃는다
+  else if (!ctrl.signal.aborted) chatAvatar?.sad(); // 오류로 끝났으면 시무룩 (사용자가 멈춘 건 빼고)
   if (!frame) $("jump").hidden = true;
   if (mine && shownSquad === mine) built || mine.players.length ? squadStatus(null) : showSquad(null); // 다 짰거나 원래 있던 스쿼드면 진행 문구만 떼고, 빈 칸이면 닫는다
   if (ctrl.signal.aborted && !answer) {
@@ -1001,6 +1002,7 @@ function rateRow(id) {
   for (const [vote, label] of [["up", "도움이 됐어요"], ["down", "아쉬워요"]]) {
     const b = el("button", { type: "button", class: vote, innerHTML: THUMB, ariaLabel: label, title: label });
     b.addEventListener("click", () => {
+      if (vote === "up") chatAvatar?.celebrate(); // 좋아요엔 아바타가 한 바퀴 돌며 기뻐한다
       fetch("/api/feedback", { method: "POST", headers: headers(), body: JSON.stringify({ id, vote }) }).catch(() => {});
       row.replaceChildren(el("span", { text: vote === "up" ? "고마워요" : "알려 주셔서 고마워요. 더 나아질게요." }));
       setTimeout(() => { row.classList.add("gone"); row.addEventListener("transitionend", () => row.remove(), { once: true }); }, 2000);
@@ -1224,8 +1226,9 @@ Promise.all([lines("/static/examples.txt"), lines("/static/hints.txt").catch(() 
   if (!inflight) randomHint();
 }).catch(() => {});
 // 'FCLM' 글자 자리에 봇 아바타: 챗봇 칸 안에서 포인터를 따라 보고, 누르면 말풍선 (스크립트가 안 돌면 글자 그대로)
-chatAvatar = eyeTracker({ size: 36, shape: "Hex flat", eyeScale: 1.35, follow: 35, within: "#chat", label: "FCLM" });
+chatAvatar = eyeTracker({ size: 36, shape: "Hex flat", eyeScale: 1.35, follow: 25, within: "#chat", label: "FCLM" });
 $("chat-avatar").replaceWith(chatAvatar);
+$("msg").addEventListener("input", () => chatAvatar.peek($("msg"))); // 질문을 입력하는 동안 입력창을 내려다본다
 { // 제목 옆 안내 문구: 10초마다 다음 문구로
   const sub = $("chat-sub");
   const lines = [sub.textContent, "시세와 게임 데이터는 수집 시각 기준이며 이적시장에 따라 소폭 변동될 수 있습니다.",

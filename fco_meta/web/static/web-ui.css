@@ -555,10 +555,21 @@
   .eyt-eye { fill: var(--fill-on, #0b0b0d); }
 
   /* FCLM: 답을 마쳤을 때 잠깐 보이는 웃는 눈(^ ^) — 눈과 같은 색의 선 */
-  .eyt-smile { fill: none; stroke: var(--fill-on, #0b0b0d); stroke-linecap: round; }
+  .eyt-smile { fill: none; stroke: var(--fill-on, #0b0b0d); stroke-linecap: round; stroke-linejoin: round; }
+
+  /* FCLM: 귀여운 짓 (eye-tracker.js의 mode) — 수줍으면 살짝 작아지고, 졸면 z가 떠오르고, 좋아요엔 한 바퀴 */
+  .eyt[data-mode="shy"] .eyt-ball { scale: 0.9; }
+  .eyt-zz { position: absolute; left: calc(50% + var(--eyt-size, 100px) * 0.38); bottom: calc(50% + var(--eyt-size, 100px) * 0.22);
+            color: var(--muted); font-size: 11px; font-weight: 700; opacity: 0; pointer-events: none; }
+  .eyt[data-mode="sleep"] .eyt-zz { animation: eyt-zz 2.4s ease-in-out infinite; }
+  @keyframes eyt-zz { 0% { opacity: 0; translate: 0 4px; } 30% { opacity: .9; } 100% { opacity: 0; translate: 6px -10px; } }
+  .eyt-ball.eyt-spin { animation: eyt-spin 750ms cubic-bezier(.3, .8, .3, 1); }
+  @keyframes eyt-spin { 0% { rotate: 0deg; translate: 0 0; } 45% { translate: 0 -7px; } 100% { rotate: 360deg; translate: 0 0; } }
+  @media (prefers-reduced-motion: reduce) { .eyt[data-mode="sleep"] .eyt-zz { animation: none; opacity: .8; } }
 
   /* a press on the toy opens a chat bubble off its lower right: the
-     pet's bubble, its square corner pointing back at the face */
+     pet's bubble, its square corner pointing back at the face
+     FCLM: 아래로 열면 챗봇 답과 겹친다 — 위 오른쪽으로 열고, 각진 모서리는 왼쪽 아래(얼굴 쪽), 크기는 작게 */
   .eyt { position: relative; }
 
   /* a press gives a little under the finger and springs back out */
@@ -573,22 +584,22 @@
   .eyt-say {
     position: absolute;
     z-index: 3; /* FCLM: 챗봇 칸 대화 위로 */
-    left: calc(50% + var(--eyt-size, 100px) * 0.36);
-    top: calc(50% + var(--eyt-size, 100px) * 0.3);
+    left: calc(50% + var(--eyt-size, 100px) * 0.3);
+    bottom: calc(50% + var(--eyt-size, 100px) * 0.3);
     display: inline-flex;
     align-items: center;
     gap: 2px;
-    min-height: 34px;
-    padding: 0 16px;
-    border-radius: 6px 14px 14px 14px;
+    min-height: 26px;
+    padding: 0 10px;
+    border-radius: 11px 11px 11px 4px;
     background: var(--tint, #3b5bff);
     box-shadow: inset 0 -1.5px 0 rgba(0, 0, 0, 0.1);
     color: #ffffff;
     font-family: inherit; /* FCLM: --font-ui 자리 (위 주석) */
-    font-size: 13px;
+    font-size: 12px;
     font-weight: 400;
     white-space: nowrap;
-    transform-origin: top left;
+    transform-origin: bottom left;
     opacity: 0;
     scale: 0.85;
     pointer-events: none;
@@ -599,7 +610,7 @@
 
   .eyt-caret {
     width: 1.5px;
-    height: 13px;
+    height: 11px;
     border-radius: 1px;
     background: var(--fill-slab, var(--card));
     animation: pet-caret 1s steps(1) infinite;}
