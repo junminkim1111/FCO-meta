@@ -23,11 +23,20 @@ const el = (tag, props = {}, ...children) => {
 };
 const pct = (x) => (x * 100).toFixed(1) + "%";
 const season = (s) => (s || "?").split(" (")[0];
+// "194억 7,800만" → "195억", "1조 2,345억 6,000만" → "1조 2,346억" (억 단위로 반올림). 1억이 안 되거나 못 읽으면 그대로
+const toEok = (s) => {
+  const m = String(s ?? "").replace(/,/g, "").match(/^(?:(\d+)조)?\s*(?:(\d+)억)?\s*(?:(\d+)만)?/);
+  const man = m ? (+m[1] || 0) * 1e8 + (+m[2] || 0) * 1e4 + (+m[3] || 0) : 0;
+  if (man < 1e4) return s;
+  const eok = Math.round(man / 1e4), jo = Math.floor(eok / 1e4), rest = eok % 1e4;
+  return jo ? `${jo}조${rest ? ` ${rest.toLocaleString()}억` : ""}` : `${eok.toLocaleString()}억`;
+};
 const toMan = (s) => (s == null ? s : String(s).replace(/([조억만])\s+[\d,]+$/, "$1")); // "15억 4,123만 3,000" → "15억 4,123만", "15억 3,000" → "15억" (만 단위 미만은 버린다)
 
 async function failure(res) {
   const d = (await res.json().catch(() => ({}))).detail;
-  const err = new Error(typeof d === "string" ? d : Array.isArray(d) ? d.map((e) => e.msg).join(", ") : `오류 (${res.status})`);
+  const err = new Error(typeof d === "string" ? d : "잠시 문제가 생겼어요. 잠깐 뒤에 다시 해 주세요.");
+  if (typeof d !== "string") console.error(res.status, d); // 서버 안내문이 없는 실패: 원인은 콘솔에만
   err.status = res.status;
   return err;
 }
@@ -107,7 +116,7 @@ async function loadChart() {
     if (mode !== want) return;  // 그사이 전환했으면 버린다
     const all = m.rows(d);
     if (!all.length) {
-      box.replaceChildren(el("p", { class: "stat", text: d.note || "랭킹 스냅샷이 없습니다." }));
+      box.replaceChildren(el("p", { class: "stat", text: d.note || "아직 랭킹 데이터가 없어요. 내일 다시 확인해 주세요." }));
       return;
     }
     const shown = all.slice(0, m.more);
@@ -298,20 +307,20 @@ function renderPitchArea(d) {
   const what = d.formation ? "이 포메이션을 쓰는" : "이 팀컬러";
   const views = {
     top: () => {
-      if (!top) return [el("p", { class: "caption", text: `스쿼드 수집 랭커 중 ${what} 랭커가 아직 없습니다.` }),
+      if (!top) return [el("p", { class: "caption", text: `스쿼드를 모은 랭커 중 ${what} 랭커가 아직 없어요.` }),
                         pitch([], "매일 수집으로 스쿼드가 쌓이면 표시됩니다", () => "")];
       // 포메이션 보기는 팀컬러를, 팀컬러 보기는 그 경기 배치를 함께 보여 준다
-      const side = d.formation ? top.team_color || "팀컬러 미상" : top.played_formation || "배치 미상";
+      const side = d.formation ? top.team_color || "팀컬러 알 수 없음" : top.played_formation || "배치 알 수 없음";
       // 구단가치 = 선발 11명 최신 시세 합. 시세를 모르는 선수가 있으면 그만큼 빠져 있어 "이상"
-      const value = top.squad_value ? ` · 구단가치 ${top.squad_value}${top.unpriced ? " 이상" : ""}` : "";
+      const value = top.squad_value ? ` · ${toEok(top.squad_value)}${top.unpriced ? " 이상" : ""}` : "";
       const out = [el("p", { class: "caption", text: `${top.rank}위 랭커 · ${side}${value} · ELO ${Math.round(top.elo)}` })];
       if (d.formation && !top.formation_match)
-        out.push(el("div", { class: "notice", text: `이 경기 실제 배치는 ${top.played_formation || "알 수 없음"}입니다 (랭킹 표시는 ${d.formation}).` }));
+        out.push(el("div", { class: "notice", text: `이 경기 실제 배치: ${top.played_formation || "알 수 없음"} · 랭킹 표시: ${d.formation}` }));
       out.push(pitch(top.players, "", (p) => (p.rating != null ? ` · 평점 ${p.rating}` : "")));
       return out;
     },
     best: () => {
-      if (!best) return [el("p", { class: "caption", text: d.formation ? "이 포메이션으로 실제 경기한 스쿼드가 아직 없습니다." : "스쿼드 수집 랭커 중 이 팀컬러 랭커가 아직 없습니다." }),
+      if (!best) return [el("p", { class: "caption", text: d.formation ? "이 포메이션으로 실제 경기한 스쿼드가 아직 없어요." : "스쿼드를 모은 랭커 중 이 팀컬러 랭커가 아직 없어요." }),
                          pitch([], "매일 수집으로 스쿼드가 쌓이면 표시됩니다", () => "")];
       // 최상위 랭커 스쿼드의 캡션 줄만큼 띄워 버튼과 경기장 사이 간격을 맞춘다
       return [el("p", { class: "caption", text: "\u00a0" }), pitch(best.players, "", () => "")];
@@ -329,7 +338,7 @@ function renderPitchArea(d) {
 
 function renderMatchups(m) {
   if (!m.opponents.length)
-    return [el("p", { class: "stat", text: "아직 이 포메이션의 경기 기록이 없습니다. 매일 약 300경기씩 쌓입니다." })];
+    return [el("p", { class: "stat", text: "아직 이 포메이션의 경기 기록이 없어요. 매일 약 300경기씩 쌓여요." })];
   const rows = [];
   for (const o of m.opponents.slice(0, 8)) {
     const stack = el("div", { class: "stack", role: "img", ariaLabel: `${o.wins}승 ${o.draws}무 ${o.losses}패` });
@@ -364,7 +373,7 @@ async function showDetail(name) {
       out.push(el("div", { class: "tiles" },
         tile("시즌 승률", pct(r.season_win_rate), ""),
         tile("평균 ELO", String(Math.round(r.avg_elo)), ""),
-        tile("평균 구단가치", r.avg_squad_value || "-", ""),
+        tile("평균 구단가치", toEok(r.avg_squad_value) || "-", ""),
         tile("최고 순위", `${r.best_rank}위`, "")));
     }
     out.push(renderPitchArea(d));
@@ -374,7 +383,7 @@ async function showDetail(name) {
       const [title, list] = isForm ? ["많이 쓰는 팀컬러", d.team_colors.map((t) => [t.team_color, t])]
                                    : ["많이 쓰는 포메이션", d.formations.map((f) => [f.formation, f])];
       const top5 = el("div", { class: "rows" }, ...list.flatMap(([label, t]) =>
-        [el("span", { text: label }), el("span", { class: "v", text: pct(t.share) })]));
+        [el("span", { text: plain(label) }), el("span", { class: "v", text: pct(t.share) })]));
       const maxBand = Math.max(...d.rank_bands.map((b) => b.share_of_band), 0.0001);
       const bands = el("div", { class: "band" }, ...d.rank_bands.flatMap((b) => [
         el("span", { text: b.rank_band }),
@@ -432,35 +441,35 @@ function pinQuestion(q, ...below) {
   log.scrollTo({ top: log.scrollTop + q.getBoundingClientRect().top - log.getBoundingClientRect().top - PIN_GAP,
                  behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
 }
-const THINKING = "랭커데이터를 살펴보고 있어요...";
-const RECHECK = "보다 정확한 답을 드리기 위해 수치를 재검토 중이에요. 잠시만 기다려 주세요.";
+const THINKING = "랭커 데이터를 살펴보고 있어요…";
+const RECHECK = "더 정확하게 답하려고 수치를 다시 확인하고 있어요…";
 // 오래 걸리면 도구별 문구 대신: 1분이 넘으면 둘 중 하나(질문마다 무작위), 1분 30초가 넘으면 마지막 문구
-const LONG_WAIT = ["열심히 찾아보는 중이에요. 조금만 기다려 주세요...", "확실한 답을 드리기 위해 노력하고 있어요. 조금만 기다려 주세요..."];
-const ALMOST = "거의 다 찾아봤어요. 잠시만 기다려 주세요...";
+const LONG_WAIT = ["열심히 찾아보고 있어요…", "확실한 답을 찾고 있어요…"];
+const ALMOST = "거의 다 찾아봤어요…";
 // 모델이 도구를 부르면 기다리는 문구를 그 도구에 맞게 바꾼다 (a = 도구 인자)
 const tc = (a) => (a.team_color ? a.team_color + " " : "");
 const TOOL_STATUS = {
-  escalate: () => "공개 웹에서 FC 온라인 자료를 조사하고 있어요…",
-  resolve_terms: () => "팀컬러·포지션 이름을 확인하고 있어요...",
-  list_available_data: () => "수집된 데이터 범위를 확인하고 있어요...",
-  list_formations: (a) => `${tc(a)}포메이션 사용률을 세고 있어요...`,
-  search_players: () => "데이터센터에서 조건에 맞는 선수를 찾고 있어요...",
-  get_card_reviews: (a) => `${a.season ? a.season + " " : ""}${a.player || "선수"} 후기를 모으고 있어요...`,
-  recommend_players: (a) => `${tc(a)}랭커들이 쓰는 선수를 추리고 있어요...`,
-  recommend_squad: (a) => `${tc(a)}예산에 맞춰 스쿼드를 짜고 있어요...`,
-  squad_candidates: (a) => `${tc(a)}자리별 후보와 기록을 모으고 있어요...`,
-  check_squad: () => "고른 선수들의 급여·조건을 검사하고 있어요...",
-  diagnose_team: (a) => `${tc(a)}랭커들과 팀을 자리별로 비교하고 있어요...`,
-  show_squad: () => "스쿼드를 열고 있어요...",
-  analyze_playstyle: () => "최근 경기 기록을 모아 플레이스타일을 분석하고 있어요...",
-  compare_players: () => "두 선수의 카드와 랭커 기록을 비교하고 있어요...",
-  get_player_detail: (a) => `${a.player || a.name ? (a.player || a.name) + " " : ""}선수 기록을 살펴보고 있어요...`,
-  query_squads: () => "랭커 스쿼드를 조건대로 집계하고 있어요...",
-  query_rankers: () => "상위 10,000명 랭킹을 집계하고 있어요...",
-  get_formation_overview: (a) => `${a.formation || "포메이션"} 전적을 살펴보고 있어요...`,
-  get_team_color_overview: (a) => `${a.team_color || "팀컬러"} 랭커들을 살펴보고 있어요...`,
-  get_team_color_info: (a) => `${a.team_color || a.player || a.effect || ""} 팀컬러 정보를 찾고 있어요...`,
-  get_meta_trends: () => "요즘 메타 흐름을 비교하고 있어요...",
+  escalate: () => "공개 웹에서 FC온라인 자료를 조사하고 있어요…",
+  resolve_terms: () => "팀컬러·포지션 이름을 확인하고 있어요…",
+  list_available_data: () => "수집된 데이터 범위를 확인하고 있어요…",
+  list_formations: (a) => `${tc(a)}포메이션 사용률을 세고 있어요…`,
+  search_players: () => "데이터센터에서 조건에 맞는 선수를 찾고 있어요…",
+  get_card_reviews: (a) => `${a.season ? a.season + " " : ""}${a.player || "선수"} 후기를 모으고 있어요…`,
+  recommend_players: (a) => `${tc(a)}랭커들이 쓰는 선수를 추리고 있어요…`,
+  recommend_squad: (a) => `${tc(a)}예산에 맞춰 스쿼드를 짜고 있어요…`,
+  squad_candidates: (a) => `${tc(a)}자리별 후보와 기록을 모으고 있어요…`,
+  check_squad: () => "고른 선수들의 급여·조건을 검사하고 있어요…",
+  diagnose_team: (a) => `${tc(a)}랭커들과 팀을 자리별로 비교하고 있어요…`,
+  show_squad: () => "스쿼드를 열고 있어요…",
+  analyze_playstyle: () => "최근 경기 기록을 모아 플레이스타일을 분석하고 있어요…",
+  compare_players: () => "두 선수의 카드와 랭커 기록을 비교하고 있어요…",
+  get_player_detail: (a) => `${a.player || a.name ? (a.player || a.name) + " " : ""}선수 기록을 살펴보고 있어요…`,
+  query_squads: () => "랭커 스쿼드를 조건대로 집계하고 있어요…",
+  query_rankers: () => "상위 10,000명 랭킹을 집계하고 있어요…",
+  get_formation_overview: (a) => `${a.formation || "포메이션"} 전적을 살펴보고 있어요…`,
+  get_team_color_overview: (a) => `${a.team_color || "팀컬러"} 랭커들을 살펴보고 있어요…`,
+  get_team_color_info: (a) => `${a.team_color || a.player || a.effect || ""} 팀컬러 정보를 찾고 있어요…`,
+  get_meta_trends: () => "요즘 메타 흐름을 비교하고 있어요…",
   check_numbers: () => RECHECK, // 답에 조회 결과에 없는 수치가 있어 고쳐 쓰는 중
 };
 // 명령어 상태 (새로고침하면 처음으로): model = 모델 선택창에서 고른 것 (새로고침 전까지), /trace = 사고과정 표시 (한 번 더 치면 끔)
@@ -492,8 +501,8 @@ $("beta-form").addEventListener("submit", async (ev) => {
   try {
     const res = await fetch("/api/beta/check", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: value }) });
     if (res.ok) { setBetaKey(value); $("beta-dialog").close(); $("msg").focus(); return; }
-    $("beta-note").textContent = (await res.json().catch(() => ({}))).detail || "키를 확인하지 못했어요.";
-  } catch { $("beta-note").textContent = "연결하지 못했어요."; }
+    $("beta-note").textContent = (await res.json().catch(() => ({}))).detail || "키를 확인하지 못했어요. 잠시 뒤 다시 입력해 주세요.";
+  } catch { $("beta-note").textContent = "연결이 끊겼어요. 인터넷 연결을 확인하고 다시 해 주세요."; }
   finally { $("beta-ok").disabled = false; }
 });
 $("beta-cancel").addEventListener("click", () => $("beta-dialog").close());
@@ -509,7 +518,7 @@ function setBusy(ctrl) {
   beam.set(!!ctrl);
   $("send").type = ctrl ? "button" : "submit";
   $("send").toggleAttribute("data-busy", !!ctrl); // 위쪽 화살표 ↔ 정지 사각형
-  $("send").setAttribute("aria-label", ctrl ? "답변 정지" : "보내기");
+  $("send").setAttribute("aria-label", ctrl ? "답 멈추기" : "보내기");
 }
 $("send").addEventListener("click", (ev) => {
   if (!inflight) return;
@@ -522,7 +531,7 @@ const shimmer = (text, cls = "") => {
   node.style.animationDelay = `${-(performance.now() % 2200)}ms, 0s`;
   return node;
 };
-// 답을 기다리는 말풍선: 오브 + "랭커데이터를 살펴보고 있어요...". 멈추는 함수를 돌려준다
+// 답을 기다리는 말풍선: 오브 + "랭커 데이터를 살펴보고 있어요…". 멈추는 함수를 돌려준다
 function thinking(bubble) {
   bubble.className = "msg bot pending";
   bubble.title = "답을 만드는 동안 왼쪽 포메이션을 둘러보세요";
@@ -626,7 +635,7 @@ async function send(text) {
             mine = null;
           }
         } else if (ev.type === "squad") {
-          if (ours) showSquad(ev, { status: "스쿼드를 다듬고 있어요...", prev: mine });
+          if (ours) showSquad(ev, { status: "스쿼드를 다듬고 있어요…", prev: mine });
           mine = built = ev;
         }
         if (ev.type === "comparison") {
@@ -634,7 +643,7 @@ async function send(text) {
           showComparison(ev);
           chatAvatar?.lookAt($("comparison-panel"));
         }
-        if (ev.type === "delta" && !answer && mine && shownSquad === mine) squadStatus("설명을 쓰고 있어요...", false);
+        if (ev.type === "delta" && !answer && mine && shownSquad === mine) squadStatus("설명을 쓰고 있어요…", false);
         if (ev.type === "links") for (const url of ev.urls) links.add(url);
         if (ev.type === "start") sessionId = ev.session_id ?? sessionId;
         else if (ev.type === "done") { answerId = ev.id || null; squad = !!ev.squad; traceOutcome = ev.error ? "error" : "done"; } // 끝까지 받은 답에만 온다 (좋아요·아쉬워요가 이 id로 간다)
@@ -651,7 +660,7 @@ async function send(text) {
   } catch (e) {
     traceOutcome = "error";
     // 질문 수 제한(429)은 안내 문구 그대로, 그 밖의 실패는 "오류:"를 붙여 보여 준다
-    if (!ctrl.signal.aborted) grow((answer ? "\n\n" : "") + ([401, 403, 429].includes(e.status) ? "" : "오류: ") + e.message);
+    if (!ctrl.signal.aborted) grow((answer ? "\n\n" : "") + (e.status ? e.message : "연결이 끊겨 답을 받지 못했어요. 잠깐 뒤에 다시 물어봐 주세요.")); // 서버 실패는 failure()의 안내문 그대로
     if (e.status === 401 && beta) { if (!$("msg").value) $("msg").value = text; rejectedKey(e.message); } // 거절당한 질문 글은 입력창에 되돌려 둔다
   }
   timers.forEach(clearTimeout);
@@ -664,12 +673,12 @@ async function send(text) {
     stopOrb();
     bubble.removeAttribute("title");
     bubble.className = "msg bot cancelled";
-    bubble.textContent = "답변을 취소했습니다.";
+    bubble.textContent = "답을 멈췄어요.";
     finishTrace();
     return;
   }
-  if (ctrl.signal.aborted) grow("\n\n*(여기서 멈췄습니다)*");
-  else if (!answer) grow("답을 받지 못했습니다.");
+  if (ctrl.signal.aborted) grow("\n\n*(여기서 멈췄어요)*");
+  else if (!answer) grow("답을 받지 못했어요. 다시 물어봐 주세요.");
   const [body, choices] = splitChoices(answer);
   const next = !ctrl.signal.aborted && splitNext(body)[1];
   if (next) setHint(next, true); // 다음 질문이 없으면 기본 안내 그대로 (대화와 상관없는 예시를 띄우지 않는다)
@@ -846,7 +855,7 @@ function showComparison(comparison, scroll = !NARROW.matches) {
       photo({ ...p, new_traits: [] }),
       identity(p),
       role ? el("span", { class: `compare-role ${group}`, text: role }) : null,
-      p.grade == null && comparison.max_price ? el("span", { class: "stat", text: "예산 내 강화 미확인" }) : null);
+      p.grade == null && comparison.max_price ? el("span", { class: "stat", text: "예산 안 강화 단계는 알 수 없어요" }) : null);
   });
   const row = (label, a, b, { direction = 0, format = String, score = value => value, showGap = false } = {}) => {
     const values = [a, b];
@@ -1072,13 +1081,13 @@ async function loadTeam() {
     const res = await fetch("/api/team", { method: "POST", headers: headers(), body: JSON.stringify({ nickname, session_id: sessionId }) });
     const data = await res.json().catch(() => ({}));
     if (!res.ok && res.status === 401 && beta) rejectedKey(data.detail);
-    if (!res.ok) { $("team-hint").className = "hint err"; $("team-hint").textContent = data.detail || "팀을 불러오지 못했어요."; teamInput.error(); return; }
+    if (!res.ok) { $("team-hint").className = "hint err"; $("team-hint").textContent = data.detail || "팀을 불러오지 못했어요. 잠깐 뒤에 다시 해 주세요."; teamInput.error(); return; }
     sessionId = data.session_id;
     team = { view: data.view, mention: data.mention, label: data.label + (data.old ? " (30일 넘은 경기)" : "") };
     await teamInput.success();
     closeTeamBox();
   } catch {
-    $("team-hint").className = "hint err"; $("team-hint").textContent = "연결하지 못했어요."; teamInput.error();
+    $("team-hint").className = "hint err"; $("team-hint").textContent = "연결이 끊겼어요. 인터넷 연결을 확인하고 다시 해 주세요."; teamInput.error();
   } finally { teamInput.loading(false); $("team-ok").disabled = false; }
 }
 // 질문 말풍선 앞에 파란 @닉네임. 팀은 그 질문이 가져가므로 입력창에서는 뗀다
@@ -1122,13 +1131,13 @@ function adminPrompt() {
     const res = await fetch("/api/admin/logs?days=1", { headers: { "X-Admin-Key": input.value } }).catch(() => null);
     if (res && res.ok) {
       try { localStorage.setItem("fclm-admin", input.value); } catch {} // 기록 페이지가 다시 묻지 않도록 (이 기기에서 기억)
-      form.replaceWith(el("div", { class: "msg bot note done", text: "/admin 적용: 답변 기록 페이지로 이동합니다." }));
+      form.replaceWith(el("div", { class: "msg bot note done", text: "/admin 적용: 답 기록 페이지로 이동해요." }));
       location.href = "/admin";
       return;
     }
     // 3회부터 남은 기회 안내, 5회 틀리면 이 IP는 막힌다 (서버가 알려 준 문구 그대로)
     const detail = res && res.status !== 404 ? (await res.json().catch(() => ({}))).detail : null;
-    note.textContent = !res ? "연결하지 못했습니다." : res.status === 404 ? "관리자 페이지가 꺼져 있습니다." : detail || "비밀번호가 맞지 않습니다.";
+    note.textContent = !res ? "연결이 끊겼어요. 인터넷 연결을 확인해 주세요." : res.status === 404 ? "관리자 페이지가 꺼져 있어요." : detail || "비밀번호가 맞지 않아요.";
     if (res && res.status === 403) for (const c of form.querySelectorAll("input, button")) c.disabled = true;
     else input.select();
   });
@@ -1169,8 +1178,8 @@ async function sessionCommand(name) {
       if (ev.type === "start") sessionId = ev.session_id ?? sessionId;
       if (ev.type === "delta") text += ev.text;
     }
-    note(res.ok && text ? `${name}: ${text}` : `${name}: 적용하지 못했습니다.`);
-  } catch { note(`${name}: 적용하지 못했습니다.`); }
+    note(res.ok && text ? `${name}: ${text}` : `${name}: 적용하지 못했어요.`);
+  } catch { note(`${name}: 적용하지 못했어요.`); }
 }
 // "/"로 시작하면 모델에 보내지 않는다: 아는 명령어면 실행, 아니면 invalid command.
 function command(text) {
@@ -1181,13 +1190,13 @@ function command(text) {
   if (cmd === "/admin" && !flags.length) return adminPrompt();
   if (cmd === "/trace" && !flags.length) {
     traceOn = !traceOn; // 기본으로 켬. 한 번 더 치면 끈다 (새로고침하면 다시 켬)
-    return note(traceOn ? "/trace 적용: 모델의 사고과정을 표시합니다." : "/trace 해제: 모델의 사고과정을 더 이상 표시하지 않습니다.");
+    return note(traceOn ? "/trace 적용: 모델이 생각하는 과정을 보여 줘요." : "/trace 해제: 모델이 생각하는 과정을 더는 보여 주지 않아요.");
   }
   if (cmd === "/model" && !flags.length) return pickModel(); // 모델 선택창
   if (cmd === "/help" && !flags.length) { // 가이드를 새 탭에 (Enter로 보낸 직후라 팝업 차단에 걸리지 않는다)
     const tab = window.open("/guide", "_blank");
-    if (tab) { tab.opener = null; return note("/help: 가이드를 새 탭에서 열었습니다."); }
-    note("/help: 새 탭이 막혀 열지 못했습니다. ").append(el("a", { href: "/guide", target: "_blank", rel: "noopener", text: "가이드 열기" }));
+    if (tab) { tab.opener = null; return note("/help: 가이드를 새 탭에서 열었어요."); }
+    note("/help: 새 탭이 막혀 열지 못했어요. ").append(el("a", { href: "/guide", target: "_blank", rel: "noopener", text: "가이드 열기" }));
     return;
   }
   invalidCommand();
@@ -1231,8 +1240,8 @@ $("chat-avatar").replaceWith(chatAvatar);
 $("msg").addEventListener("input", () => chatAvatar.peek($("msg"))); // 질문을 입력하는 동안 입력창을 내려다본다
 { // 제목 옆 안내 문구: 10초마다 다음 문구로
   const sub = $("chat-sub");
-  const lines = [sub.textContent, "시세와 게임 데이터는 수집 시각 기준이며 이적시장에 따라 소폭 변동될 수 있습니다.",
-    "FCLM은 실수할 수 있습니다. 중요한 정보는 확인하세요."];
+  const lines = [sub.textContent, "시세와 게임 데이터는 수집한 시각 기준이라 이적시장에 따라 조금 다를 수 있어요.",
+    "FCLM도 틀릴 수 있어요. 중요한 정보는 한 번 더 확인해 주세요."];
   let i = 0;
   setInterval(() => { // 흐려지며 살짝 위로 빠지고, 다음 문구가 아래에서 떠오른다 (CSS #chat-sub)
     sub.classList.add("out");

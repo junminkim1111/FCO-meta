@@ -1,5 +1,7 @@
 /* 가이드 페이지 공통: index.html과 같은 다크 테마 + 실제 화면을 HTML로 다시 그린 움직이는 모형(.m-) */
 :root {
+  --font-body: "Pretendard Variable", -apple-system, BlinkMacSystemFont, "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif;
+  --font-display: "Wanted Sans Variable", var(--font-body); /* 제목·큰 숫자 (메인과 같은 조합) */
   color-scheme: dark;
   --bg: #101116; --bg-2: #262833; --panel: rgba(255, 255, 255, .035); --panel-strong: rgba(255, 255, 255, .06);
   --line: rgba(255, 255, 255, .08); --line-strong: rgba(255, 255, 255, .16);
@@ -12,7 +14,7 @@
 @media (max-width: 860px) { :root { --panel: rgba(255, 255, 255, .06); --line: rgba(255, 255, 255, .13); } }
 * { box-sizing: border-box; }
 body { margin: 0; color: var(--text); min-height: 100vh; background: var(--bg);
-       font: 15px/1.7 -apple-system, BlinkMacSystemFont, "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif;
+       font: 15px/1.7 var(--font-body);
        -webkit-font-smoothing: antialiased;
        word-break: keep-all; overflow-wrap: break-word; } /* 한국어는 낱말 중간에서 줄을 바꾸지 않는다 */
 h1, h2 { text-wrap: balance; } p, li { text-wrap: pretty; }
@@ -161,7 +163,7 @@ table.g-table { width: 100%; border-collapse: collapse; font-size: 14px; margin:
 .m-menu li.on { background: rgba(255, 255, 255, .08); color: var(--accent); }
 .m-menu li span { display: none; position: absolute; left: calc(100% + 12px); top: 50%; transform: translateY(-50%); padding: 6px 10px; border-radius: 10px;
                   background: #19191e; border: 1px solid var(--line-strong); color: var(--text); font: 12px/1.5 inherit; font-family: inherit; white-space: nowrap; }
-.m-menu li.on span { display: block; font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; font-weight: 400; }
+.m-menu li.on span { display: block; font-family: var(--font-body); font-weight: 400; }
 
 /* 왼쪽 통계 */
 .m-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; height: 100%; }
@@ -237,3 +239,9 @@ table.g-table { width: 100%; border-collapse: collapse; font-size: 14px; margin:
   .m-row .t i, .m-cursor { transition: none; }
 }
 @media (max-width: 560px) { .m-panel { padding: 10px; } .m-row { padding: 3px 6px; } .m-col { gap: 10px; } }
+
+/* 메인과 같은 조합: 페이지 제목과 데모 화면의 포메이션 제목·숫자 칸만 Wanted Sans.
+   데모는 메인처럼 800, 페이지 제목은 크게 쓰여 800이면 무거워 원래 굵기(600) 그대로 (위 굵기를 덮도록 맨 끝에) */
+:is(h1, h2, .m-h, .m-stats b) { font-family: var(--font-display); }
+:is(.m-h, .m-stats b) { font-weight: 800; }
+.m-h small { font-family: var(--font-body); font-weight: 400; }

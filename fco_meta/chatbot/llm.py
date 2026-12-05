@@ -135,7 +135,7 @@ CHECK_REQUEST = (
 )
 
 
-UNVERIFIED_SQUAD = "요청한 조건을 만족하는 스쿼드를 검증하지 못했습니다. 조건을 조정해 다시 요청해 주세요."
+UNVERIFIED_SQUAD = "요청한 조건에 맞는 스쿼드를 찾지 못했어요. 예산이나 조건을 바꿔 다시 물어봐 주세요."
 
 
 def unchecked_squad(pending: bool, name: str, result: dict[str, Any], is_error: bool) -> bool:
@@ -294,7 +294,7 @@ class ToolChat:
             if not reply.uses or final:
                 text = reply.text.strip()
                 if not text:
-                    note = "답을 만들지 못했습니다. 질문을 좀 더 구체적으로 해 주세요."
+                    note = "답을 만들지 못했어요. 질문을 조금 더 구체적으로 해 주세요."
                     yield note
                     return Turn(note, calls, "tool_limit")
                 if not final and not nudged and pending_squad:
@@ -310,8 +310,8 @@ class ToolChat:
                 if results:
                     text = yield from self._checked(messages, question, text, results)
                 if reply.stop == "max_tokens":
-                    yield "\n\n(답변이 길이 제한으로 잘렸습니다)"
-                    text += "\n\n(답변이 길이 제한으로 잘렸습니다)"
+                    yield "\n\n(답이 길어서 여기서 잘렸어요)"
+                    text += "\n\n(답이 길어서 여기서 잘렸어요)"
                 return Turn(text, calls, "STOP" if reply.stop == "end" else reply.stop, evidence[:MAX_EVIDENCE])
             if reply.text.strip():  # 도구를 부르기 전에 쓴 글("찾아볼게요")은 답이 아니다
                 yield RESET

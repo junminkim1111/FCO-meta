@@ -493,7 +493,7 @@ def test_questions_are_routed_by_words_and_deep_mode(db, tmp_path, monkeypatch):
         monkeypatch.setattr(web_app, ready, lambda: False)
         res = client.post("/api/chat", json={"message": "레알 볼란치 추천 (새 질문)", "mode": mode})
         events = [json.loads(line) for line in res.text.splitlines()]
-        assert "쓸 수 없어요" in "".join(e.get("text", "") for e in events) and events[-1]["error"] == "unavailable"
+        assert "수 없어요" in "".join(e.get("text", "") for e in events) and events[-1]["error"] == "unavailable"
     assert asked == []
 
 
@@ -1420,7 +1420,7 @@ def test_first_visit_guide_hint_is_hidden_until_js(client):
     """처음 온 사람: 가이드 링크 옆 말풍선은 숨겨서 내려보내고, web-ui.js가 이 기기 첫 방문에만 띄운다"""
     home = client.get("/").text
     assert 'class="guide-link" href="/guide"' in home
-    assert '<span class="guide-bubble" aria-hidden="true" hidden><b>FCLM이 처음이신가요?</b>' in home and 'class="gb-x"' in home  # ✕로 닫는다
+    assert '<span class="guide-bubble" aria-hidden="true" hidden><b>FCLM이 처음인가요?</b>' in home and 'class="gb-x"' in home  # ✕로 닫는다
     js = client.get("/static/web-ui.js").text
     assert 'localStorage.getItem("fclm-guide-hint")' in js and 'setItem("fclm-guide-hint", "1")' in js
 
@@ -1789,7 +1789,7 @@ def test_labs_turns_on_research_per_conversation_once_a_day_except_admin(db, tmp
     _, first = ask(client, "이번 주말 이벤트")  # /labs 전에는 꺼져 있다
     sid = first["session_id"]
     text, _ = ask(client, "/labs", sid)
-    assert "켰습니다" in text and "오늘 남은 횟수 1번" in text and len(asked) == 1  # 명령어는 모델에 가지 않는다
+    assert "켰어요" in text and "오늘 남은 횟수 1번" in text and len(asked) == 1  # 명령어는 모델에 가지 않는다
     ask(client, "이벤트 보상", sid)  # 하루 1번: 조사한다
     ask(client, "다른 이벤트", sid)  # 다 썼다: 조사 없이 답한다
     ask(client, "다른 대화")  # /labs를 켜지 않은 대화
@@ -1798,10 +1798,10 @@ def test_labs_turns_on_research_per_conversation_once_a_day_except_admin(db, tmp
     assert "오늘 남은 횟수 0번" in text
     client.headers["X-Admin-Key"] = "secret"  # 관리자는 횟수 제한 없음 (안내에도 횟수가 없다)
     text, admin = ask(client, "/labs")
-    assert "켰습니다" in text and "남은 횟수" not in text
+    assert "켰어요" in text and "남은 횟수" not in text
     ask(client, "공지 1", admin["session_id"])
     ask(client, "공지 2", admin["session_id"])
     assert enabled()[-2:] == [True, True]
     text, _ = ask(client, "/labs", admin["session_id"])
     ask(client, "공지 3", admin["session_id"])
-    assert "껐습니다" in text and enabled()[-1] is False
+    assert "껐어요" in text and enabled()[-1] is False

@@ -1,6 +1,8 @@
 
   /* 에이전트형 다크 테마: 거의 검은 바탕 + 은은한 빛, 반투명 패널, 얇은 테두리 */
   :root {
+    --font-body: "Pretendard Variable", -apple-system, BlinkMacSystemFont, "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif;
+    --font-display: "Wanted Sans Variable", var(--font-body); /* 패널 제목·큰 숫자 */
     color-scheme: dark;
     --bg: #101116; --bg-2: #262833; --panel: rgba(255, 255, 255, .035); --panel-strong: rgba(255, 255, 255, .06);
     --line: rgba(255, 255, 255, .08); --line-strong: rgba(255, 255, 255, .16);
@@ -16,7 +18,7 @@
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; } /* 모바일 회색 탭 상자 대신 :active 반응 */
   body { margin: 0; color: var(--text); min-height: 100vh; background: var(--bg);
-         font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif;
+         font: 15px/1.55 var(--font-body);
          -webkit-font-smoothing: antialiased; }
   /* 바탕: 화면에 고정된 층 (iOS Safari는 background-attachment: fixed를 무시해 긴 페이지 전체로 늘어난다) */
   body::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
@@ -621,3 +623,8 @@
   /* FCLM: 챗봇 칸 제목의 봇 아바타 — 'FCLM' 글자 자리. 200px 틀 대신 공 크기만큼만 */
   #chat-title .eyt { width: auto; height: auto; }
   #chat-title:has(.eyt) { align-items: center; }
+
+  /* 패널 제목(포메이션·팀컬러 이름, 추천 스쿼드, 선수 비교)과 요약 칸 큰 숫자만 --font-display로 굵게.
+     제목 옆 회색 보조 글씨는 본문 글꼴. 위의 h2·.tile .val 굵기(600)를 덮도록 파일 맨 끝에 둔다 */
+  :is(section h2, .tile .val) { font-family: var(--font-display); font-weight: 800; }
+  section h2 .stat { font-family: var(--font-body); font-weight: 400; }

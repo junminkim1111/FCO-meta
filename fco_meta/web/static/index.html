@@ -28,6 +28,8 @@
  "applicationCategory": "GameApplication", "operatingSystem": "Web", "inLanguage": "ko",
  "offers": {"@type": "Offer", "price": "0", "priceCurrency": "KRW"}}
 </script>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css"> <!-- 본문 글꼴 Pretendard (OFL). 쪼갠 버전이라 화면에 쓴 글자 묶음만 받는다 -->
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/wanteddev/wanted-sans@v1.0.3/packages/wanted-sans/fonts/webfonts/variable/split/WantedSansVariable.css"> <!-- 제목·큰 숫자 글꼴 Wanted Sans (OFL). 쪼갠 버전이라 쓴 글자 묶음만 받는다 -->
 <link rel="stylesheet" href="/static/trace.css">
 <link rel="stylesheet" href="/static/spring-input.css">
 <link rel="stylesheet" href="/static/web-ui.css">
@@ -48,7 +50,7 @@
   </section>
 
   <section id="fdetail" aria-live="polite">
-    <p class="stat">항목을 누르면 여기에 그 포메이션·팀컬러 정보가 나옵니다.</p>
+    <p class="stat">항목을 누르면 여기에 그 포메이션·팀컬러 정보가 나와요.</p>
   </section>
   <!-- 챗봇이 짠 스쿼드: 떠 있는 동안 위 상세 칸을 가린다 -->
   <section id="squad-panel" aria-live="polite" hidden></section>
@@ -57,9 +59,9 @@
 
   <div class="side">
   <div id="split" role="separator" aria-orientation="vertical" aria-label="채팅창 폭 조절" tabindex="0" aria-valuemin="0" aria-valuemax="45" aria-valuenow="45"></div>
-  <a class="guide-link" href="/guide">FCLM이 처음이라면?<span class="guide-bubble" aria-hidden="true" hidden><b>FCLM이 처음이신가요?</b><br>가이드를 활용해보세요.<span class="gb-x" title="닫기">✕</span></span></a>
+  <a class="guide-link" href="/guide">FCLM이 처음이라면?<span class="guide-bubble" aria-hidden="true" hidden><b>FCLM이 처음인가요?</b><br>가이드에서 사용법을 확인해 보세요.<span class="gb-x" title="닫기">✕</span></span></a>
   <section id="chat" aria-labelledby="chat-title">
-    <h2 id="chat-title"><span id="chat-avatar">FCLM</span> <span class="stat" id="chat-sub">FC Online 랭커 데이터 기반 AI</span></h2>
+    <h2 id="chat-title"><span id="chat-avatar">FCLM</span> <span class="stat" id="chat-sub">AI가 데이터로 선수와 스쿼드를 추천해요</span></h2>
     <div id="log" aria-live="polite"></div>
     <dialog id="model-dialog" aria-labelledby="model-title"><form method="dialog"><h3 id="model-title">답할 모델</h3>
       <fieldset id="model-opts" aria-labelledby="model-title"></fieldset>
@@ -67,7 +69,8 @@
     <dialog id="beta-dialog" aria-labelledby="beta-title"><form id="beta-form" method="dialog"><h3 id="beta-title">베타 키를 입력해 주세요</h3>
       <input id="beta-key" maxlength="64" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="fclm-XXXX-XXXX" aria-label="베타 키">
       <p id="beta-note" role="alert"></p>
-      <p><strong>베타 키가 없으면 하루 10번 체험으로 질문할 수 있어요(@·# 팀 불러오기 포함). 키가 없으신가요? <a href="https://open.kakao.com/o/sBTjiKXi" target="_blank" rel="noopener" style="color: inherit; text-decoration: underline">오픈채팅</a>으로 말씀만 해 주시면 키를 드려요.</strong></p>
+      <p><strong>베타 키가 없어도 하루 10번까지 물어볼 수 있어요. @·# 팀 불러오기도 쓸 수 있어요.</strong></p>
+      <p>키가 필요하면 <a href="https://open.kakao.com/o/sBTjiKXi" target="_blank" rel="noopener" style="color: inherit; text-decoration: underline">오픈채팅</a>으로 말해 주세요. 키를 보내 줄게요.</p>
       <p>질문은 서비스 개선을 위해 기록돼요. 키는 다른 사람과 공유하지 말아 주세요.</p>
       <div class="row"><button type="button" id="beta-cancel">나중에</button><button id="beta-ok" class="yes">확인</button></div></form></dialog>
     <form id="chat-form">

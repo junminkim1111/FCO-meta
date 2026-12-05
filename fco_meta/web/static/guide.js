@@ -3,6 +3,14 @@
 const REDUCE = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 class Stop extends Error {}
+// "194억 7,800만" → "195억" (억 단위로 반올림, 메인 web-ui.js의 toEok와 같다). 1억이 안 되거나 못 읽으면 그대로
+const toEok = (s) => {
+  const m = String(s ?? "").replace(/,/g, "").match(/^(?:(\d+)조)?\s*(?:(\d+)억)?\s*(?:(\d+)만)?/);
+  const man = m ? (+m[1] || 0) * 1e8 + (+m[2] || 0) * 1e4 + (+m[3] || 0) : 0;
+  if (man < 1e4) return s;
+  const eok = Math.round(man / 1e4), jo = Math.floor(eok / 1e4), rest = eok % 1e4;
+  return jo ? `${jo}조${rest ? ` ${rest.toLocaleString()}억` : ""}` : `${eok.toLocaleString()}억`;
+};
 const pct = (x) => (x * 100).toFixed(1) + "%";
 const html = (s) => { const t = document.createElement("template"); t.innerHTML = s.trim(); return t.content.firstElementChild; };
 
@@ -56,8 +64,8 @@ function play(win, scene) {
 }
 
 // ---------- 공통 조각 ----------
-const chat = (hello = "시세와 게임 데이터는 수집 시각 기준이며 이적시장에 따라 소폭 변동될 수 있습니다.") => `
-  <div class="m-chat"><div class="m-title">FCLM<small>FC Online 랭커 데이터 기반 AI</small></div>
+const chat = (hello = "시세와 게임 데이터는 수집한 시각 기준이라 이적시장에 따라 조금 다를 수 있어요.") => `
+  <div class="m-chat"><div class="m-title">FCLM<small>AI가 데이터로 선수와 스쿼드를 추천해요</small></div>
     <div class="m-log"><p class="m-hello">${hello}</p></div>
     <div class="m-form"><div class="m-input"><span class="chipslot"></span><span class="txt"></span><span class="m-caret"></span><span class="ph">무엇이든 물어보세요</span><span class="m-send">↑</span></div></div>
   </div>`;
@@ -151,7 +159,7 @@ const SCENES = {
       const d = await detail(kind, name), r = d && d.ranking;
       det.replaceChildren(html(`<div class="m-in"><div class="m-h">${name}<small>${r ? `사용률 ${r.usage_rank}위 · ${pct(r.share)}` : ""}</small></div>
         <div class="m-stats"><div><small>시즌 승률</small><b>${r ? pct(r.season_win_rate) : "-"}</b></div><div><small>평균 ELO</small><b>${r ? Math.round(r.avg_elo) : "-"}</b></div>
-        <div><small>평균 구단가치</small><b>${r ? r.avg_squad_value || "-" : "-"}</b></div><div><small>최고 순위</small><b>${r ? r.best_rank + "위" : "-"}</b></div></div></div>`));
+        <div><small>평균 구단가치</small><b>${r ? toEok(r.avg_squad_value) || "-" : "-"}</b></div><div><small>최고 순위</small><b>${r ? r.best_rank + "위" : "-"}</b></div></div></div>`));
     };
     fill(rows.formations);
     await show("formation", rows.formations[0][0]);
@@ -188,7 +196,7 @@ const SCENES = {
     t.stage.innerHTML = `<div class="m-panel m-scrollbox"><div class="m-scroll">
       <div class="m-h">${name}<small>${r ? `사용률 ${r.usage_rank}위 · ${pct(r.share)}` : ""}</small></div>
       <div class="m-stats"><div><small>시즌 승률</small><b>${r ? pct(r.season_win_rate) : "-"}</b></div><div><small>평균 ELO</small><b>${r ? Math.round(r.avg_elo) : "-"}</b></div>
-        <div><small>평균 구단가치</small><b>${r ? r.avg_squad_value || "-" : "-"}</b></div><div><small>최고 순위</small><b>${r ? r.best_rank + "위" : "-"}</b></div></div>
+        <div><small>평균 구단가치</small><b>${r ? toEok(r.avg_squad_value) || "-" : "-"}</b></div><div><small>최고 순위</small><b>${r ? r.best_rank + "위" : "-"}</b></div></div>
       <p class="m-sub">스쿼드</p><div class="m-pitch">${spots.map(([x, y]) => `<div class="m-pl" style="left:${x}%;top:${y}%"><i></i></div>`).join("")}</div>
       <p class="m-sub mu-head">상대 포메이션별 전적</p>
       <p class="m-legend"><span><i style="background:var(--win)"></i>승</span><span><i style="background:var(--draw)"></i>무</span><span><i style="background:var(--loss)"></i>패</span></p>
@@ -219,7 +227,7 @@ const SCENES = {
     await t.wait(400);
     const log = await ask(t, "아스널 스쿼드를 50억으로 짜 줘.");
     const bot = t.put(log, `<div class="m-bot"></div>`);
-    t.put(bot, `<p>아스널 랭커들이 가장 많이 쓰는 <b>4-2-2-2</b> 기반 50억 BP 스쿼드입니다. (아스널 랭커 188명, 2026-11-11 05:00 기준)</p>`);
+    t.put(bot, `<p>아스널 랭커들이 가장 많이 쓰는 <b>4-2-2-2</b> 기반 50억 BP 스쿼드예요. (아스널 랭커 188명, 2026-11-11 05:00 기준)</p>`);
     await t.wait(400);
     t.put(bot, `<p><b>총 급여 315 / 315 · 총액 49억 4,420만 (남은 금액 5,580만)</b></p>`);
     await t.wait(400);

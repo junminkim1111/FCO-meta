@@ -51,7 +51,7 @@ GUIDE_TOPICS = ("screen", "ask", "team", "feed", "send", "data")  # /guide/<주�
 SITE = "https://fclm.kr"  # 검색엔진에 알리는 대표 주소 (fclm.onrender.com도 같은 앱이라 canonical은 이쪽으로)
 MAX_SESSIONS = 200
 MAX_CACHED = 500  # 캐시에 두는 첫 질문 답 수
-BUSY_MESSAGE = "지금 서버가 혼잡해 답을 드리지 못했어요. 잠시 후 다시 물어봐 주세요."
+BUSY_MESSAGE = "지금 서버가 붐벼서 답하지 못했어요. 잠시 후 다시 물어봐 주세요."
 DEEPSEEK_MODEL = "deepseek/deepseek-v4.1-flash-eco"  # /model deepseek (OpenGateway, 서버 환경 변수 OPENGATEWAY_API_KEY)
 DEEPSEEK_BASE_URL = "https://apis.opengateway.ai/v1"
 # 기본(/model 없을 때)·/model gpt는 llm.LUNA_MODEL (OpenRouter, OpenAI 제공사로 고정 — 2026-11-12 평가와 같은 설정)
@@ -851,10 +851,10 @@ def create_app(
             try:
                 with _held(session.lock, SESSION_WAIT):
                     session.labs = not session.labs
-                    text = "이 대화에서 웹 조사를 껐습니다."
+                    text = "이 대화에서 웹 조사를 껐어요."
                     if session.labs:
                         left = max(0, LABS_PER_DAY - labs_count(ident))
-                        text = "이 대화에서 웹 조사를 켰습니다." + (
+                        text = "이 대화에서 웹 조사를 켰어요." + (
                             "" if is_admin else f" 웹 조사는 하루 {LABS_PER_DAY}번까지 쓸 수 있어요 (오늘 남은 횟수 {left}번).")
             except _SessionBusy:
                 text = SESSION_BUSY
@@ -869,8 +869,8 @@ def create_app(
             try:
                 with _held(session.lock, SESSION_WAIT):
                     session.unlimited = not session.unlimited
-                    text = ("이 대화에서 도구 호출·라운드·답변 시간 제한을 해제했습니다."
-                            if session.unlimited else "이 대화에 기본 제한을 다시 적용했습니다.")
+                    text = ("이 대화에서 도구 호출·라운드·답 시간 제한을 풀었어요."
+                            if session.unlimited else "이 대화에 기본 제한을 다시 적용했어요.")
             except _SessionBusy:
                 text = SESSION_BUSY
             lines = [_event(type="start", session_id=session_id), _event(type="delta", text=text),
@@ -973,7 +973,7 @@ def create_app(
                     deep = _deepseek_ready()
                     if not (deep or _luna_ready()):
                         entry.update(outcome="error", error="OPENGATEWAY_API_KEY·OPENROUTER_API_KEY 없음")
-                        yield _event(type="delta", text="지금은 답할 모델을 쓸 수 없어요 (서버에 모델 키가 없습니다).")
+                        yield _event(type="delta", text="지금은 답할 수 없어요. 잠시 후 다시 물어봐 주세요.")
                         yield _event(type="done", tool_calls=[], error="unavailable")
                         return
                     # 기본 모델 하나 — 실패해도 다른 모델로 넘기지 않는다
@@ -989,7 +989,7 @@ def create_app(
                     deep = req.mode in DEEP_LABEL
                     if not (_deepseek_ready() if deep else _luna_ready()):
                         entry.update(outcome="error", error="OPENGATEWAY_API_KEY 없음" if deep else "OPENROUTER_API_KEY 없음")
-                        yield _event(type="delta", text=f"지금은 이 모델을 쓸 수 없어요 (서버에 {'OpenGateway' if deep else 'OpenRouter'} 키가 없습니다).")
+                        yield _event(type="delta", text="지금은 이 모델을 쓸 수 없어요. /model로 다른 모델을 골라 주세요.")
                         yield _event(type="done", tool_calls=[], error="unavailable")
                         return
                     label = {**DEEP_LABEL, **LUNA_LABEL}[req.mode]
@@ -1058,7 +1058,7 @@ def create_app(
         nickname = req.nickname.strip()
         feed = nickname.startswith("#")
         if not feed and not os.environ.get("NEXON_API_KEY"):
-            raise HTTPException(status_code=503, detail="지금은 팀을 불러올 수 없어요 (서버에 넥슨 API 키가 없습니다).")
+            raise HTTPException(status_code=503, detail="지금은 팀을 불러올 수 없어요. 잠시 후 다시 해 주세요.")
         cached = teams.get(nickname)
         if cached and time.time() - cached[0] < TEAM_CACHE_SECONDS:
             team = cached[1]
@@ -1120,7 +1120,7 @@ def create_app(
     @app.get("/guide/{topic}", include_in_schema=False)
     def guide_topic(topic: str) -> FileResponse:
         if topic not in GUIDE_TOPICS:
-            raise HTTPException(status_code=404, detail="없는 가이드입니다.")
+            raise HTTPException(status_code=404, detail="없는 가이드예요.")
         return FileResponse(STATIC_DIR / f"guide-{topic}.html")
 
     @app.get("/changelog", include_in_schema=False)
@@ -1148,21 +1148,21 @@ def create_app(
         """A question's trace and answer (saved ones always, others for the last week)."""
         admin.check(_visitor(request), x_admin_key)
         if (found := chat_log.detail(id)) is None:
-            raise HTTPException(status_code=404, detail="일주일이 지나 지워졌거나 없는 기록입니다.")
+            raise HTTPException(status_code=404, detail="일주일이 지나 지워졌거나 없는 기록이에요.")
         return found
 
     @app.post("/api/admin/saved/{item_id}", include_in_schema=False)
     def admin_save(item_id: str, request: Request, x_admin_key: str | None = Header(default=None)) -> dict[str, Any]:
         admin.check(_visitor(request), x_admin_key)
         if (item := chat_log.save(item_id)) is None:
-            raise HTTPException(status_code=404, detail="일주일이 지나 지워졌거나 없는 기록입니다.")
+            raise HTTPException(status_code=404, detail="일주일이 지나 지워졌거나 없는 기록이에요.")
         return item
 
     @app.delete("/api/admin/saved/{item_id}", include_in_schema=False)
     def admin_unsave(item_id: str, request: Request, x_admin_key: str | None = Header(default=None)) -> dict[str, bool]:
         admin.check(_visitor(request), x_admin_key)
         if not chat_log.unsave(item_id):
-            raise HTTPException(status_code=404, detail="저장한 기록이 아닙니다.")
+            raise HTTPException(status_code=404, detail="저장한 기록이 아니에요.")
         return {"ok": True}
 
     return app

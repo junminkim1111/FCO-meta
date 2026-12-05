@@ -123,7 +123,7 @@ const assert = require('node:assert/strict');
     }
     await submit('아스널 선수 추천'); // /trace는 기본으로 켬 → 첫 질문에 trace=true
     await page.locator('.trace-head canvas').waitFor();
-    assert.equal(await page.locator('.trace-head .shimmer').first().textContent(), '랭커데이터를 살펴보고 있어요...');
+    assert.equal(await page.locator('.trace-head .shimmer').first().textContent(), '랭커 데이터를 살펴보고 있어요…');
     assert.equal(await page.locator('#log .msg.pending').count(), 0);
     await page.waitForFunction(() => document.querySelector('.trace-head')?.textContent.includes('초 동안 작업'));
     assert.equal(await page.locator('.trace-head').getAttribute('aria-expanded'), 'false');
