@@ -2,6 +2,7 @@
 import { mountSpringInput } from "/static/spring-input.js";
 import { traceBox } from "/static/trace.js";
 import { mountOrb } from "/static/orb.js"; // 생각 중 오브
+import { eyeTracker } from "/static/eye-tracker.js"; // 챗봇 칸 제목의 봇 아바타 (Bencho, MIT)
 import { renderMarkdown } from "/static/md.js"; // 답의 마크다운 표시
 // 답 끝의 "다음 질문: …" 줄은 답에서 빼고 입력창에 흐리게 채운다 (Tab으로 그대로 보낸다) → [본문, 다음 질문 또는 null]
 const NEXT_Q = /(?:\n|[ \t])[ \t>*_#-]*다음 질문\s*[:：][ \t*_]*([^\n]*?)[ \t*_]*$/;
@@ -360,10 +361,8 @@ async function showDetail(name) {
     const out = [el("div", { class: "fd-head" }, el("h2", { text: isForm ? name : plain(d.team_color) }),
       el("span", { class: "stat", text: r ? `사용률 ${r.usage_rank}위 · ${pct(r.share)}` : (d.note || "") }))];
     if (r) {
-      const avg = isForm ? d.all_formations_win_rate : d.all_rankers_win_rate;
-      const diff = avg != null ? (r.season_win_rate - avg) * 100 : null;
       out.push(el("div", { class: "tiles" },
-        tile("시즌 승률", pct(r.season_win_rate), diff != null ? `전체 평균 대비 ${diff >= 0 ? "+" : ""}${diff.toFixed(1)}%p` : ""),
+        tile("시즌 승률", pct(r.season_win_rate), ""),
         tile("평균 ELO", String(Math.round(r.avg_elo)), ""),
         tile("평균 구단가치", r.avg_squad_value || "-", ""),
         tile("최고 순위", `${r.best_rank}위`, "")));
@@ -502,8 +501,10 @@ $("beta-change").addEventListener("click", (ev) => { ev.preventDefault(); askKey
 fetch("/api/beta").then((r) => r.json()).then((b) => { beta = b.beta; betaClosed = b.closed; $("beta-change-wrap").hidden = !beta; }).catch(() => {});
 // 답을 기다리는 동안 보내기 버튼은 정지 버튼이 되고, 누르면 그 요청을 취소한다
 let inflight = null;
+let chatAvatar = null; // 제목의 봇 아바타: 답을 만드는 동안 '작업 중' 동작
 function setBusy(ctrl) {
   inflight = ctrl;
+  chatAvatar?.setWorking(!!ctrl);
   setHint(ctrl ? "" : DEFAULT_HINT); // 답을 만드는 동안엔 비우고, 끝나면 기본 안내 (send가 답의 다음 질문으로 덮어쓴다). 무작위 예시는 대화 전 첫 화면만
   beam.set(!!ctrl);
   $("send").type = ctrl ? "button" : "submit";
@@ -653,6 +654,7 @@ async function send(text) {
   }
   timers.forEach(clearTimeout);
   setBusy(null);
+  if (traceOutcome === "done" && !ctrl.signal.aborted) chatAvatar?.smile(); // 답을 끝까지 받았으면 아바타가 웃는다
   if (!frame) $("jump").hidden = true;
   if (mine && shownSquad === mine) built || mine.players.length ? squadStatus(null) : showSquad(null); // 다 짰거나 원래 있던 스쿼드면 진행 문구만 떼고, 빈 칸이면 닫는다
   if (ctrl.signal.aborted && !answer) {
@@ -1219,7 +1221,10 @@ Promise.all([lines("/static/examples.txt"), lines("/static/hints.txt").catch(() 
   }
   if (!inflight) randomHint();
 }).catch(() => {});
-{ // 제목 옆 안내 문구: 15초마다 다음 문구로
+// 'FCLM' 글자 자리에 봇 아바타: 챗봇 칸 안에서 포인터를 따라 보고, 누르면 말풍선 (스크립트가 안 돌면 글자 그대로)
+chatAvatar = eyeTracker({ size: 36, eyeScale: 1.35, follow: 35, within: "#chat", label: "FCLM" });
+$("chat-avatar").replaceWith(chatAvatar);
+{ // 제목 옆 안내 문구: 10초마다 다음 문구로
   const sub = $("chat-sub");
   const lines = [sub.textContent, "시세와 게임 데이터는 수집 시각 기준이며 이적시장에 따라 소폭 변동될 수 있습니다.",
     "FCLM은 실수할 수 있습니다. 중요한 정보는 확인하세요."];
@@ -1232,7 +1237,7 @@ Promise.all([lines("/static/examples.txt"), lines("/static/hints.txt").catch(() 
       void sub.offsetWidth; // 'in' 자리에서 시작해 제자리로 돌아오게
       sub.classList.remove("in");
     }, 300);
-  }, 15000);
+  }, 10000);
 }
 
 mountPills($("dist-mode"), [{ value: "formation", label: "포메이션 분포" }, { value: "team", label: "팀컬러 분포" }], {

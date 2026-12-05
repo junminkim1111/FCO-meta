@@ -523,3 +523,90 @@
     @keyframes compare-arrive { from { opacity: 0; transform: translateY(6px); } }
   }
   @media (max-width: 860px) { #comparison-panel { order: -1; } }
+
+  /* ══ Eye tracker ═══════════════════════════════════════════
+     See static/eye-tracker.js (Bencho, MIT). The frame holds the largest ball the
+     Size knob allows, so the wall never rescales it.
+     FCLM: 원본 CSS가 읽는 Bencho 토큰을 이 사이트 토큰에 컴포넌트 안에서만 잇는다 (전역에 새로 만들지 않음).
+       --fill-slab(공 몸통) → --text (밝은 글자색: 어두운 바탕 위에 밝은 공)
+       --fill-on(눈)        → --bg   (바탕색: 밝은 공 위의 어두운 눈)
+       --card(카렛 대체색)  → --bg-2
+       --font-ui            → 이 사이트엔 UI 글꼴 토큰이 없다 — 말풍선은 body 글꼴을 이어받는다 (font-family: inherit)
+       --bg·--ink는 원본의 .logo-test 규칙에서만 쓰여 그 규칙과 함께 뺐다 (.bench-lock-face, [data-theme="dark"] 규칙도 이 사이트엔 없는 자리) */
+  .eyt {
+    --fill-slab: var(--text);
+    --fill-on: var(--bg);
+    --card: var(--bg-2);
+    width: 200px;
+    height: 200px;
+    display: grid;
+    place-items: center;}
+
+  .eyt-ball {
+    width: var(--eyt-size, 100px);
+    height: var(--eyt-size, 100px);
+    overflow: visible;}
+
+  /* the ball is the Fill's own slab and the eyes its ink: white
+     with dark eyes on a light fill, near-black with light eyes on
+     a dark one */
+  .eyt-body { fill: var(--fill-slab, #ffffff); }
+
+  .eyt-eye { fill: var(--fill-on, #0b0b0d); }
+
+  /* FCLM: 답을 마쳤을 때 잠깐 보이는 웃는 눈(^ ^) — 눈과 같은 색의 선 */
+  .eyt-smile { fill: none; stroke: var(--fill-on, #0b0b0d); stroke-linecap: round; }
+
+  /* a press on the toy opens a chat bubble off its lower right: the
+     pet's bubble, its square corner pointing back at the face */
+  .eyt { position: relative; }
+
+  /* a press gives a little under the finger and springs back out */
+  .eyt-ball[data-poke] {
+    cursor: pointer;
+    transform-origin: center;
+    transition: scale 420ms cubic-bezier(0.24, 1.34, 0.38, 1);
+    -webkit-tap-highlight-color: transparent;}
+
+  .eyt-ball[data-poke]:active { scale: 0.96; transition-duration: 160ms; transition-timing-function: ease; }
+
+  .eyt-say {
+    position: absolute;
+    z-index: 3; /* FCLM: 챗봇 칸 대화 위로 */
+    left: calc(50% + var(--eyt-size, 100px) * 0.36);
+    top: calc(50% + var(--eyt-size, 100px) * 0.3);
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    min-height: 34px;
+    padding: 0 16px;
+    border-radius: 6px 14px 14px 14px;
+    background: var(--tint, #3b5bff);
+    box-shadow: inset 0 -1.5px 0 rgba(0, 0, 0, 0.1);
+    color: #ffffff;
+    font-family: inherit; /* FCLM: --font-ui 자리 (위 주석) */
+    font-size: 13px;
+    font-weight: 400;
+    white-space: nowrap;
+    transform-origin: top left;
+    opacity: 0;
+    scale: 0.85;
+    pointer-events: none;
+    transition: opacity 160ms ease, scale 220ms cubic-bezier(0.24, 1.34, 0.38, 1), background-color 220ms ease;
+    letter-spacing: 0em;}
+
+  .eyt-say[data-on] { opacity: 1; scale: 1; }
+
+  .eyt-caret {
+    width: 1.5px;
+    height: 13px;
+    border-radius: 1px;
+    background: var(--fill-slab, var(--card));
+    animation: pet-caret 1s steps(1) infinite;}
+
+  @keyframes pet-caret {
+    50% { opacity: 0; }}
+
+  /* FCLM: 챗봇 칸 제목의 봇 아바타 — 'FCLM' 글자 자리. 200px 틀 대신 공 크기만큼만 */
+  #chat-title .eyt { width: auto; height: auto; }
+  #chat-title:has(.eyt) { align-items: center; }
