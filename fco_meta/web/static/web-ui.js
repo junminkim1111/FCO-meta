@@ -762,7 +762,7 @@ function isShown(sq) {
 function scrollToSquad() {
   if (!NARROW.matches) {
     const panel = $("squad-panel");
-    panel.scrollIntoView({ block: panel.offsetHeight > innerHeight - 32 ? "start" : "center",
+    panel.scrollIntoView({ block: "start", // 칸 위가 챗봇 칸 위와 맞게 (scroll-margin-top)
                            behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   }
 }
@@ -898,6 +898,11 @@ function showComparison(comparison, scroll = !NARROW.matches) {
     el("div", { class: "fd-head" }, el("h2", { id: "comparison-title", text: "선수 비교" }), close),
     grid);
   comparisonObserver.observe(profiles);
+  // 넓은 화면: 챗봇 칸 높이에 맞춘다 — 주요 능력치를 중요도 낮은 것(뒤)부터 빼되 4개는 남긴다
+  if (!NARROW.matches) {
+    const statRows = [...grid.lastElementChild.querySelectorAll(".compare-row")];
+    while (panel.offsetHeight > $("chat").offsetHeight && statRows.length > 4) statRows.pop().remove();
+  }
   if (scroll) panel.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
 }
 

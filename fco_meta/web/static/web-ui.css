@@ -340,6 +340,14 @@
     @keyframes sq-breathe { 50% { box-shadow: 0 0 0 1px rgba(165, 180, 252, .4), 0 0 40px rgba(99, 102, 241, .4); } }
   } /* 칸이 화면보다 크면 가운데 대신 위를 16px 띄워 맞춘다 */
   #squad-panel .pitch { margin-top: 12px; }
+  /* 넓은 화면: 스쿼드·선수 비교 칸을 챗봇 칸(100vh - 위 여백 32 - 로고 줄 - 16)과 같은 높이·같은 위치로.
+     스쿼드는 남는 높이를 경기장 위아래로 나눠 갖는다 (선수 비교는 web-ui.js가 능력치 줄 수로 맞춘다) */
+  @media (min-width: 861px) {
+    #squad-panel { scroll-margin-top: calc(var(--head-h) + 32px); }
+    #squad-panel:not([hidden]) { display: flex; flex-direction: column; min-height: calc(100vh - var(--head-h) - 48px); }
+    #squad-panel .tiles { margin-bottom: 12px; }
+    #squad-panel .pitch { margin-block: auto; }
+  }
   #squad-panel .tile .val { white-space: normal; word-break: keep-all; } /* 좁은 화면: 한 줄에 안 들어가면 띄어쓰기에서 줄을 바꾼다 ('188억 / 8,300만') */
   /* 금액·급여 숫자 굴리기: 자리마다 0~9 두 바퀴를 세로로 쌓고 위로 밀어 올려 그 숫자에 멈춘다 */
   .roll { display: inline-flex; white-space: pre; } .roll > span { height: 1.2em; line-height: 1.2em; } .roll .digit { overflow: hidden; }
@@ -471,13 +479,14 @@
   #jump[hidden] { display: none; }
 
   #comparison-panel { position: relative; scroll-margin: 16px; padding: 24px 12px 16px; border-color: rgba(165, 180, 252, .28); }
+  @media (min-width: 861px) { #comparison-panel { scroll-margin-top: calc(var(--head-h) + 32px); min-height: calc(100vh - var(--head-h) - 48px); } } /* 챗봇 칸과 같은 위치·높이 */
   #comparison-panel .fd-head button { margin-left: auto; min-width: 36px; min-height: 36px; padding: 0;
                                      background: none; border: 1px solid var(--line); color: var(--muted); }
   .compare-players, .compare-row { display: grid; grid-template-columns: minmax(0, 1fr) clamp(72px, 16%, 104px) minmax(0, 1fr);
                                    align-items: center; text-align: center; }
   .compare-vs { justify-self: center; color: var(--muted); font-size: 16px; font-weight: 800; font-style: italic; }
   .compare-player:last-child, .compare-row .compare-value:last-child { grid-column: 3; }
-  .compare-row { padding-block: 5px; }
+  .compare-row { padding-block: 4px; }
   .compare-traits { display: inline-flex; flex-wrap: wrap; justify-content: center; gap: 4px; vertical-align: middle; }
   .compare-traits img { width: 32px; height: 32px; object-fit: contain; }
   .compare-player { display: grid; justify-items: center; align-content: center; gap: 4px; min-width: 0;
