@@ -608,6 +608,7 @@ async function send(text) {
         // (사용자가 닫았거나 다른 스쿼드를 보는 중이면 그대로 둔다)
         const ours = shownSquad === (mine || expectedPanel);
         if (ev.type === "tool" && SQUAD_STEPS.includes(ev.name) && ours) {
+          chatAvatar?.lookAt($("squad-panel")); // 스쿼드를 짜는 동안 아바타가 스쿼드 칸을 본다 (답이 끝날 때까지)
           if (!mine) {
             // 이미 짠 스쿼드가 열려 있으면 그걸 고쳐 짠다 (바뀐 선수만 교체). 아니면 빈 경기장부터
             if (shownSquad?.players.length) mine = shownSquad, squadStatus(TOOL_STATUS[ev.name](ev.args || {}));
@@ -631,6 +632,7 @@ async function send(text) {
         if (ev.type === "comparison") {
           comparison = ev;
           showComparison(ev);
+          chatAvatar?.lookAt($("comparison-panel"));
         }
         if (ev.type === "delta" && !answer && mine && shownSquad === mine) squadStatus("설명을 쓰고 있어요...", false);
         if (ev.type === "links") for (const url of ev.urls) links.add(url);
@@ -1222,7 +1224,7 @@ Promise.all([lines("/static/examples.txt"), lines("/static/hints.txt").catch(() 
   if (!inflight) randomHint();
 }).catch(() => {});
 // 'FCLM' 글자 자리에 봇 아바타: 챗봇 칸 안에서 포인터를 따라 보고, 누르면 말풍선 (스크립트가 안 돌면 글자 그대로)
-chatAvatar = eyeTracker({ size: 36, eyeScale: 1.35, follow: 35, within: "#chat", label: "FCLM" });
+chatAvatar = eyeTracker({ size: 36, shape: "Hex flat", eyeScale: 1.35, follow: 35, within: "#chat", label: "FCLM" });
 $("chat-avatar").replaceWith(chatAvatar);
 { // 제목 옆 안내 문구: 10초마다 다음 문구로
   const sub = $("chat-sub");

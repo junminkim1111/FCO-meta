@@ -107,11 +107,18 @@ const HOLD_MS = 1500;
    outline they are clipped to. The cube is a soft square, the
    pill lies on its side — both keep the eyes' resting spot
    inside them. */
-// FCLM: 원본의 Circle·Hexagon·Hex flat과 모양이 바뀔 때의 morph(반지름 측정·보간)는 뺐다 — 아바타는 모양이 바뀌지 않는다
+// FCLM: 모양이 바뀔 때의 morph(반지름 측정·보간)는 뺐다 — 아바타는 모양이 바뀌지 않는다
 const SHAPES = {
   Ball: "M50 0 A50 50 0 1 1 49.99 0 Z",
+  /* a smaller circle, the same area as the hexagon, for the mark
+     that changes between the two */
+  Circle: "M50 7 A43 43 0 1 1 49.99 7 Z",
   Cube: "M30 6 H70 A24 24 0 0 1 94 30 V70 A24 24 0 0 1 70 94 H30 A24 24 0 0 1 6 70 V30 A24 24 0 0 1 30 6 Z",
   Pill: "M34 17 H66 A33 33 0 0 1 66 83 H34 A33 33 0 0 1 34 17 Z",
+  /* six sides with softened corners: stood on a point, and lying
+     on a flat side */
+  Hexagon: "M59.53 8.50 L81.18 21.00 Q90.70 26.50 90.70 37.50 L90.70 62.50 Q90.70 73.50 81.18 79.00 L59.53 91.50 Q50.00 97.00 40.47 91.50 L18.82 79.00 Q9.30 73.50 9.30 62.50 L9.30 37.50 Q9.30 26.50 18.82 21.00 L40.47 8.50 Q50.00 3.00 59.53 8.50 Z",
+  "Hex flat": "M91.50 59.53 L79.00 81.18 Q73.50 90.70 62.50 90.70 L37.50 90.70 Q26.50 90.70 21.00 81.18 L8.50 59.53 Q3.00 50.00 8.50 40.47 L21.00 18.82 Q26.50 9.30 37.50 9.30 L62.50 9.30 Q73.50 9.30 79.00 18.82 L91.50 40.47 Q97.00 50.00 91.50 59.53 Z",
 };
 
 const NS = "http://www.w3.org/2000/svg";
@@ -217,6 +224,7 @@ export function eyeTracker({
   const t = { x: 0, y: 0, vx: 0, vy: 0, tx: 0, ty: 0 };
   // FCLM: 답을 만드는 동안(working) 눈은 좌우로 훑고 몸은 살짝 통통 뛴다. 포인터는 그동안 따라가지 않는다
   let working = false;
+  let focus = null; // FCLM: 답변 중 바라볼 칸 (스쿼드·선수 비교가 그려지는 왼쪽 칸). 없으면 좌우로 훑는다
   let happyUntil = 0; // FCLM: 이 시각까지 웃는 눈
   let raf = 0;
   let prev = 0;
@@ -302,9 +310,18 @@ export function eyeTracker({
     if (!seen || document.hidden) { raf = 0; prev = 0; return; }
     const dt = prev ? Math.min(2.5, (now - prev) / 16.67) : 1;
     prev = now;
-    if (working) {
+    if (working && focus) {
+      /* FCLM: 칸 가운데 쪽으로 — 방향만 쓰고, 거리는 늘 가장자리 가까이(0.7) 보게 */
+      const a = focus.getBoundingClientRect(), b = root.getBoundingClientRect();
+      const dx = a.left + a.width / 2 - (b.left + b.width / 2), dy = a.top + a.height / 2 - (b.top + b.height / 2);
+      const dist = Math.hypot(dx, dy) || 1;
+      t.tx = (dx / dist) * 0.7;
+      t.ty = (dy / dist) * 0.7;
+    } else if (working) {
       t.tx = still ? 0 : 0.5 * Math.sin(now / 420);
       t.ty = -0.25;
+    }
+    if (working) {
       svg.style.translate = still ? "" : `0 ${(-Math.abs(Math.sin(now / 190)) * s * 0.1).toFixed(2)}px`;
     }
     if (still) {
@@ -397,8 +414,10 @@ export function eyeTracker({
   }
   root.setWorking = (on) => {
     working = on;
-    if (!on) { svg.style.translate = ""; rest(); }
+    if (!on) { focus = null; svg.style.translate = ""; rest(); }
   };
+  // FCLM: 답변 중에 이 칸을 본다 (null이면 다시 좌우로 훑기). 답이 끝나면 setWorking(false)가 푼다
+  root.lookAt = (el) => { focus = el; };
   // FCLM: 답을 다 쓰면 1.6초 동안 정면을 보며 웃는다
   root.smile = () => {
     happyUntil = performance.now() + 1600;
