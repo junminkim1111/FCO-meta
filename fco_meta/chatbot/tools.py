@@ -10,6 +10,7 @@ import math
 import random
 import re
 import sqlite3
+import xml.etree.ElementTree as ET
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from contextlib import nullcontext
@@ -569,21 +570,28 @@ def _brief_player_detail(result: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _season_card(name, season):
+    """The one data center card for name in season → (card, note); card is None when not exactly one matches."""
+    cards = [c for c in player_search.season_cards(name, season) if _name_hit(name, c.name)]
+    exact = [c for c in cards if _name_exact(name, c.name)]
+    full = [c for c in exact if "".join(c.name.split()) == "".join(name.split())]
+    cards = full or exact or cards
+    if len(cards) != 1:
+        return None, ("데이터센터에서 해당 카드를 찾지 못함" if not cards else
+                      "선수 이름을 구체적으로 지정하세요: " + ", ".join(c.name for c in cards))
+    return cards[0], None if exact else f"부분 이름 일치: {cards[0].name}. 요청한 선수인지 확인하세요."
+
+
 def _live_season_card(name, season, wanted, position=None):
     info = {"season": season}
     try:
-        cards = [c for c in player_search.season_cards(name, season) if _name_hit(name, c.name)]
-        exact = [c for c in cards if _name_exact(name, c.name)]
-        full = [c for c in exact if "".join(c.name.split()) == "".join(name.split())]
-        cards = full or exact or cards
-        if len(cards) != 1:
-            info["note"] = ("데이터센터에서 해당 카드를 찾지 못함" if not cards else
-                            "선수 이름을 구체적으로 지정하세요: " + ", ".join(c.name for c in cards))
+        card, note = _season_card(name, season)
+        if card is None:
+            info["note"] = note
             return info
-        card = cards[0]
         info.update(player=card.name, season=card.season_code)
-        if not exact:
-            info["note"] = f"부분 이름 일치: {card.name}. 요청한 선수인지 확인하세요."
+        if note:
+            info["note"] = note
         if "prices" in wanted:
             info["prices"] = {f"{g}강": format_bp(v) for g, v in card.prices.items() if v is not None}
         if "profile" in wanted:
@@ -1041,6 +1049,20 @@ TOOLS: list[dict[str, Any]] = [
         "input_schema": _schema({"ref": {"type": "string", "description": "보여 줄 스쿼드의 ref"}}, ["ref"]),
     },
     {
+        "name": "get_card_reviews",
+        "description": (
+            "시즌 카드 한 장의 이용자 후기: 인벤 선수 DB 카드 페이지의 댓글(최신순, 광고·한 줄 글 제외, 원문 그대로)을 준다. "
+            "강화 단계·비교 대상은 글에 적힌 대로이며 다른 시즌 이야기가 섞일 수 있다. 시즌을 모르면 get_player_detail의 usage로 많이 쓰인 시즌을 먼저 확인"
+        ),
+        "input_schema": _schema(
+            {
+                "player": {"type": "string", "description": "선수 이름 (예: 즐라탄)"},
+                "season": {"type": "string", "description": "시즌 약칭 (예: UC, TK, 26TS)"},
+            },
+            ["player", "season"],
+        ),
+    },
+    {
         "name": "get_official_info",
         "description": (
             "넥슨 FC온라인 공식 홈페이지의 공지·이벤트·패치(업데이트) 게시물을 매일 수집한 자료에서 찾는다. "
@@ -1252,6 +1274,7 @@ class Toolbox:
             "get_team_color_overview": self.get_team_color_overview,
             "get_team_color_info": self.get_team_color_info,
             "get_official_info": self.get_official_info,
+            "get_card_reviews": self.get_card_reviews,
         }
 
     def run(self, name: str, tool_input: dict[str, Any], *, detail_db_lock=nullcontext) -> tuple[str, bool]:
@@ -1289,6 +1312,20 @@ class Toolbox:
             log.exception("tool %s(%s) failed", name, tool_input)
             error = f"도구 실행 중 오류({type(exc).__name__}) — 조건을 바꿔 다시 부르거나 이 도구 없이 답할 것"
             return json.dumps({"error": error}, ensure_ascii=False), True
+
+    def get_card_reviews(self, player, season):
+        try:
+            card, note = _season_card(player, season)
+            if card is None:
+                return {"note": note}
+            out = {"card": f"{card.season_code} {card.name}", **player_search.inven_reviews(card.spid)}
+        except (httpx.HTTPError, ET.ParseError, ValueError) as exc:
+            return {"note": f"후기 조회 실패: {exc}"}
+        if note:
+            out["note"] = note
+        if not out["reviews"]:
+            out["note"] = "이 카드 페이지에 후기 댓글이 없음"
+        return out
 
     def get_official_info(self, category, query="", limit=5, active_only=False, position=None):
         if category == "훈련코치·특성":

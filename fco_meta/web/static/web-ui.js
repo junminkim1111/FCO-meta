@@ -446,6 +446,7 @@ const TOOL_STATUS = {
   list_available_data: () => "수집된 데이터 범위를 확인하고 있어요...",
   list_formations: (a) => `${tc(a)}포메이션 사용률을 세고 있어요...`,
   search_players: () => "데이터센터에서 조건에 맞는 선수를 찾고 있어요...",
+  get_card_reviews: (a) => `${a.season ? a.season + " " : ""}${a.player || "선수"} 후기를 모으고 있어요...`,
   recommend_players: (a) => `${tc(a)}랭커들이 쓰는 선수를 추리고 있어요...`,
   recommend_squad: (a) => `${tc(a)}예산에 맞춰 스쿼드를 짜고 있어요...`,
   squad_candidates: (a) => `${tc(a)}자리별 후보와 기록을 모으고 있어요...`,
@@ -538,7 +539,6 @@ async function send(text) {
   const ctrl = new AbortController();
   setBusy(ctrl);
   document.querySelector("#log .quiz:not(.leaving)")?.remove(); // 카드에서 보낸 것이면 카드가 스스로 접히며 사라진다
-  document.querySelector("#log .msg.intro")?.remove(); // 시세 안내 문구는 첫 질문 전까지만
   const question = mention(say("me", text));
   const used = model, mode = modeOf(used); // 답 도중에 모델을 바꿔도 이 답의 표시는 그대로
   const trace = traceOn ? traceBox() : null;
@@ -554,11 +554,12 @@ async function send(text) {
   let stopOrb = wait(), answer = "", shown = 0, frame = 0, answerId = null, squad = false, built = null, mine = null;
   const views = new Map();
   let comparison = null;
+  const links = new Set(); // 도구 결과에 있던 주소 (서버 links 이벤트)
   let expectedPanel = shownSquad;
   const draw = () => {
     shown = Math.min(answer.length, shown + Math.max(2, Math.ceil((answer.length - shown) / 12))); // 밀리면 빨리 따라잡는다
     const log = $("log"), stick = log.scrollHeight - log.scrollTop - log.clientHeight < 40; // 위로 올려 읽는 중이면 끌어내리지 않는다
-    renderMarkdown(bubble, splitNext(splitChoices(answer.slice(0, shown))[0])[0]);
+    renderMarkdown(bubble, splitNext(splitChoices(answer.slice(0, shown))[0])[0], links);
     // 답이 아직 화면보다 짧으면(여백이 남으면) 질문 고정은 holdPin이 맡는다 — 여기서 맨 아래로 내리면 둘이 몇 px씩 서로 당겨 화면이 떨린다
     const fits = fillPin() > 12;
     if (!stick) $("jump").hidden = false;
@@ -631,6 +632,7 @@ async function send(text) {
           showComparison(ev);
         }
         if (ev.type === "delta" && !answer && mine && shownSquad === mine) squadStatus("설명을 쓰고 있어요...", false);
+        if (ev.type === "links") for (const url of ev.urls) links.add(url);
         if (ev.type === "start") sessionId = ev.session_id ?? sessionId;
         else if (ev.type === "done") { answerId = ev.id || null; squad = !!ev.squad; traceOutcome = ev.error ? "error" : "done"; } // 끝까지 받은 답에만 온다 (좋아요·아쉬워요가 이 id로 간다)
         else if (ev.type === "delta") { trace?.writing(); grow(ev.text); }
@@ -1212,7 +1214,13 @@ Promise.all([lines("/static/examples.txt"), lines("/static/hints.txt").catch(() 
   }
   if (!inflight) randomHint();
 }).catch(() => {});
-say("bot intro", "시세와 게임 데이터는 수집 시각 기준이며 이적시장에 따라 소폭 변동될 수 있습니다.");
+{ // 제목 옆 안내 문구: 15초마다 다음 문구로
+  const sub = $("chat-sub");
+  const lines = [sub.textContent, "시세와 게임 데이터는 수집 시각 기준이며 이적시장에 따라 소폭 변동될 수 있습니다.",
+    "FCLM은 실수할 수 있습니다. 중요한 정보는 확인하세요."];
+  let i = 0;
+  setInterval(() => { sub.textContent = lines[i = (i + 1) % lines.length]; }, 15000);
+}
 
 mountPills($("dist-mode"), [{ value: "formation", label: "포메이션 분포" }, { value: "team", label: "팀컬러 분포" }], {
   ariaLabel: "분포 보기 전환",
@@ -1250,17 +1258,17 @@ if (guideBubble) {
 }
 
 // 두 칸 사이 손잡이 (메인, 넓은 화면): 왼쪽으로 끌면 채팅창이 넓어진다. 왼쪽 칸은 스쿼드 경기장(최대 494px + 칸 여백)까지만 줄고,
-// 오른쪽으로는 반반까지. 키보드: ←→ 40px. 새로고침하면 반반으로
+// 오른쪽으로는 기본 폭(45:55)까지. 키보드: ←→ 40px. 새로고침하면 기본 폭으로
 const split = $("split");
 if (split) {
   const main = document.querySelector("main"), MIN = 536, STEP = 40;
-  let left = null; // null = 반반 (기본)
-  const half = () => (main.clientWidth - 32 - 16) / 2; // main 좌우 여백 16px씩, 두 칸 사이 16px
+  let left = null; // null = 기본 폭 (CSS와 같은 식)
+  const base = () => { const w = main.clientWidth - 32 - 16; return Math.max(w * .45, Math.min(MIN, w / 2)); }; // main 좌우 여백 16px씩, 두 칸 사이 16px
   const set = (px) => {
-    const h = half();
-    left = Math.max(MIN, px) >= h ? null : Math.max(MIN, px); // 화면이 좁아 최소 폭이 반을 넘으면 반반 그대로
+    const h = base();
+    left = Math.max(MIN, px) >= h ? null : Math.max(MIN, px); // 화면이 좁아 최소 폭이 기본 폭을 넘으면 기본 그대로
     if (left === null) main.style.removeProperty("--left"); else main.style.setProperty("--left", `${left}px`);
-    split.setAttribute("aria-valuenow", String(Math.round(((left ?? h) / (2 * h)) * 100)));
+    split.setAttribute("aria-valuenow", String(Math.round(((left ?? h) / (main.clientWidth - 48)) * 100)));
   };
   split.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
@@ -1274,12 +1282,12 @@ if (split) {
   const end = () => { split.classList.remove("dragging"); document.body.classList.remove("resizing"); };
   split.addEventListener("lostpointercapture", end);
   split.addEventListener("keydown", (e) => {
-    const now = left ?? half();
+    const now = left ?? base();
     if (e.key === "ArrowLeft") set(now - STEP);
     else if (e.key === "ArrowRight") set(now + STEP);
     else return;
     e.preventDefault();
   });
-  addEventListener("resize", () => left && set(left)); // 창이 줄어 반을 넘으면 반반으로
+  addEventListener("resize", () => left && set(left)); // 창이 줄어 기본 폭을 넘으면 기본으로
 }
 

@@ -438,6 +438,8 @@ def _relay(stream: Any, trace: bool, keep: _TraceLog | None = None, session: _Se
             line = {"kind": "result", "name": piece.name, "ok": piece.ok and (piece.result or {}).get("ok", True), "text": piece.preview}
             if piece.name == "escalate" and piece.result and piece.result.get("steps"):
                 line["steps"] = piece.result["steps"]
+            if piece.ok and piece.result and (urls := _URL.findall(json.dumps(piece.result, ensure_ascii=False))):
+                yield _event(type="links", urls=sorted(set(urls)), **extra)  # 답의 링크는 도구 결과에 있던 주소만 누를 수 있게
             if piece.run_ms is not None:
                 line.update(run_ms=piece.run_ms, db_wait_ms=piece.db_wait_ms, format_ms=piece.format_ms)
             if piece.ok and piece.name in SQUAD_TOOLS and piece.result and piece.result.get("ok", True):  # 짜는 중인 스쿼드도 왼쪽 칸에 바로 그린다
@@ -491,6 +493,9 @@ def _visitor(request: Request) -> str:
     """The visitor's IP as the tunnel (CF-Connecting-IP) or proxy (first X-Forwarded-For) passes it."""
     forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
     return request.headers.get("cf-connecting-ip") or forwarded or (request.client.host if request.client else "?")
+
+
+_URL = re.compile(r"https?://[^\s\"'<>\\)\]]+")
 
 
 def _event(**fields: Any) -> str:
@@ -1175,7 +1180,7 @@ class _LockedTools:
     def run(self, name: str, tool_input: dict[str, Any]) -> tuple[str, bool]:
         if name == "get_player_detail":
             return self.toolbox.run(name, tool_input, detail_db_lock=self._db_lock)
-        if name == "search_players" or tool_input.get("category") == "훈련코치·특성":  # 데이터센터 HTTP 조회만 사용한다.
+        if name in ("search_players", "get_card_reviews") or tool_input.get("category") == "훈련코치·특성":  # 데이터센터 HTTP 조회만 사용한다.
             return self.toolbox.run(name, tool_input)
         with self._db_lock():
             return self.toolbox.run(name, tool_input)

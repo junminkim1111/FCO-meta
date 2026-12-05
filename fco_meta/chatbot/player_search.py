@@ -1,4 +1,6 @@
 """FC 온라인 데이터센터의 선수 검색 폼과 결과 목록."""
+import html
+import xml.etree.ElementTree as ET
 from difflib import get_close_matches
 from functools import lru_cache
 import re
@@ -247,3 +249,26 @@ def card_preview(spid):
                           "n1Grow": 0, "n1TeamColor": 0}, timeout=15)
     response.raise_for_status()
     return parse_player_preview(response.text, spid, 1)
+
+
+# 인벤 선수 DB: 카드 페이지(code = 넥슨 spid)의 댓글이 그 카드의 이용자 후기다. robots.txt 허용 범위 (2026-12 확인)
+INVEN_PAGE = "https://fifaonline4.inven.co.kr/dataninfo/player/?code={}"
+_AD = re.compile(r"https?://|open\.kakao|팝니다|삽니다|팔아요|판매|구매합니다|팜$")
+
+
+def inven_reviews(spid, limit=20, xml=None):
+    """Newest user comments on the card's Inven page, without ads, links and one-liners (verbatim text and date)."""
+    page = INVEN_PAGE.format(spid)
+    if xml is None:
+        response = httpx.post("https://fifaonline4.inven.co.kr/common/comment/cmtdata.xml.php", timeout=10,
+                              data={"refidx": spid, "confidx": 450, "refcate": 450, "pg": 1, "act": "list", "searchFn": ""},
+                              headers={"Referer": page, "User-Agent": "Mozilla/5.0"})
+        xml = response.raise_for_status().text
+    rows = []
+    for item in ET.fromstring(xml).iter("item"):
+        text = " ".join(html.unescape(item.findtext(".//comment") or "").split())
+        if len(text) < 15 or _AD.search(text) or (text.endswith("?") and len(text) < 30):
+            continue
+        rows.append({"date": item.findtext(".//postdate") or "", "text": text[:300]})
+    rows.sort(key=lambda r: r["date"], reverse=True)
+    return {"source": page, "reviews": rows[:limit], "total": len(rows)}

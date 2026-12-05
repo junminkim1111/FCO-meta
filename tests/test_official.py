@@ -77,3 +77,20 @@ def test_coach_traits_compact_and_scoped():
     import pytest
     with pytest.raises(ValueError):
         coach_traits("윙어", get=get)
+
+
+def test_inven_reviews_drop_ads_links_and_one_liners():
+    from fco_meta.chatbot.player_search import inven_reviews
+
+    def item(text, date):
+        return f"<item><column><comment>{text}</comment></column><column><postdate>{date}</postdate></column></item>"
+    xml = "<resultdata>" + "".join([
+        item("wg즐라탄12카 팝니다 https://open.kakao.com/o/x", "2026-11-27"),
+        item("어떰?", "2026-11-26"),
+        item("이거 진짜 500억 이상 갈까요?", "2026-11-25"),
+        item("9카 후기 &gt; 빠따 좋고 아크로 잘 터짐", "2026-09-29"),
+        item("spt,uc 둘다 10카 써보고 느낀점 체감은 uc가 압살", "2026-11-19"),
+    ]) + "</resultdata>"
+    out = inven_reviews(877041236, xml=xml)
+    assert out["source"] == "https://fifaonline4.inven.co.kr/dataninfo/player/?code=877041236"
+    assert [r["text"] for r in out["reviews"]] == ["spt,uc 둘다 10카 써보고 느낀점 체감은 uc가 압살", "9카 후기 > 빠따 좋고 아크로 잘 터짐"]

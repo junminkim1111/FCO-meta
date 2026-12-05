@@ -536,3 +536,23 @@ def test_research_budgets_and_review_evidence():
     assert "error" in verify()
     assert "error" in verify(dict(opened, httpStatus=430))
     assert "error" in verify(dict(opened, content=None))
+
+    # 실측(UC 즐라탄): 모델이 '# ', 닉네임·링크를 건너뛰고 이어 붙이거나 본문에 없는 한 줄을 덧붙인다 → 원문에 있는 구간만 남긴다
+    page = ("2026.09.24 15:46 # 즐라탄 SPT 쓰다가 UC 넘어간 후기 요즘리사쩔지않냐 https://www.fmkorea.com/1 복사 "
+            "부자들은 백금 쓰겠지만 나처럼 소과금이라 20억대로 SPT 10카 / UC 9카 고민중인 사람이 많을 거 같아서 참고하라고 써봄")
+    joined = ("2026.09.24 15:46 즐라탄 SPT 쓰다가 UC 넘어간 후기 부자들은 백금 쓰겠지만 나처럼 소과금이라 "
+              "20억대로 SPT 10카 / UC 9카 고민중인 사람이 많을 거 같아서 참고하라고 써봄 한줄평: 왜 좋지..?")
+    assert research._verbatim(joined, page, reach=0) == [
+        "즐라탄 SPT 쓰다가 UC 넘어간 후기",
+        "부자들은 백금 쓰겠지만 나처럼 소과금이라 20억대로 SPT 10카 / UC 9카 고민중인 사람이 많을 거 같아서 참고하라고 써봄"]
+    # 조각 앞뒤의 원문을 붙여 주어가 빠지지 않게: "SPT는 둔해서"를 "둔해서"로 잘라 UC 단점으로 읽은 실측
+    review = "차이점은 체감에서 드러남 SPT는 둔해서 트릭스터를 달아도 드리블 치거나 개인기 칠때 좀 답답하고 UC는 가벼움"
+    assert research._verbatim("둔해서 트릭스터를 달아도 드리블 치거나 개인기 칠때", review)[0].find("SPT는 둔해서") >= 0
+    # 실측(11월 패치): 조각이 '4) … 득점'에서 끊겨 메인 모델이 2)의 '문구 개선'과 이어 붙였다 → 항목 번호·문장 끝까지
+    notice = ("2) 이적시장 문구가 개선됩니다. 3) 왼발 ZDD에 커브가 적용되지 않던 현상이 수정됩니다. "
+              "4) (올드 트래포드 경기장 한정) 경기장에서 득점 시 연출이 추가됩니다. 5) 기타")
+    assert research._verbatim("수정됩니다. 4) (올드 트래포드 경기장 한정) 경기장에서 득점", notice) == [
+        "3) 왼발 ZDD에 커브가 적용되지 않던 현상이 수정됩니다. 4) (올드 트래포드 경기장 한정) 경기장에서 득점 시 연출이 추가됩니다."]
+    assert research._verbatim("지어낸 후기 문장입니다 정말 좋아요", page) == []
+    curly = {"type": "message", "content": [{"type": "output_text", "text": f"{url}\t“{quote}”"}]}
+    assert research.review_report({"status": "completed", "output": [curly, opened]})["report"].startswith(quote)

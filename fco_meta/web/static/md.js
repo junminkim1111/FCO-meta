@@ -17,10 +17,12 @@ marked.use({
   }],
 });
 
-export function renderMarkdown(node, text) {
+// links: 이 답의 도구 결과에 있던 주소. 주면 그 밖의 링크(모델이 잘못 옮긴 주소 등)는 글자로만 남긴다
+export function renderMarkdown(node, text, links = null) {
   const html = marked.parse(text);
   // 외부 이미지는 네이티브·대체 경로 모두 불러오지 않는다.
   if ("setHTML" in Element.prototype) node.setHTML(html, { sanitizer: { removeElements: ["img"] } });
   else node.innerHTML = DOMPurify.sanitize(html, { FORBID_TAGS: ["img"] });
+  if (links) for (const a of node.querySelectorAll("a[href]")) if (!links.has(a.getAttribute("href"))) a.replaceWith(...a.childNodes);
   node.classList.add("md");
 }

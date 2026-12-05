@@ -38,7 +38,7 @@ const ICONS = {
 // 도구 단계 이름: 하는 동안 "… 중...", 끝나면 "…함"
 const TOOL_LABELS = {
   resolve_terms: "팀컬러·포지션 이름 확인", list_available_data: "데이터 범위 확인", list_formations: "포메이션 사용률 집계",
-  search_players: "선수 검색", recommend_players: "선수 추천", recommend_squad: "스쿼드 구성", squad_candidates: "자리별 후보 수집", check_squad: "급여·조건 검사",
+  search_players: "선수 검색", get_card_reviews: "카드 후기 조회", recommend_players: "선수 추천", recommend_squad: "스쿼드 구성", squad_candidates: "자리별 후보 수집", check_squad: "급여·조건 검사",
   diagnose_team: "팀 진단", get_player_detail: "선수 기록 조회", query_squads: "랭커 스쿼드 집계", query_rankers: "랭킹 집계",
   get_formation_overview: "포메이션 전적 조회", get_team_color_overview: "팀컬러 랭커 조회", get_team_color_info: "팀컬러 정보 조회",
   get_ranker_squad: "랭커 선발 조회", show_squad: "스쿼드 표시", get_meta_trends: "메타 흐름 비교", analyze_playstyle: "플레이스타일 분석",
@@ -154,7 +154,7 @@ export function traceBox() {
         log(step, ev.text, true);
       } else if (ev.kind === "tool") {
         closeTransient();
-        const step = ev.name === "escalate" ? add("외부 자료 검색중", "agent", ev.name)
+        const step = ev.name === "escalate" ? add("외부 자료 검색중...", "agent", ev.name)
           : add(`${TOOL_LABELS[ev.name] || "도구 호출"} 중...`, "tool", ev.name);
         if (ev.name === "escalate") step.research = () => step.box ||= (step.line.disabled = false, step.detail.appendChild(node("div", "trace-research")));
         if (ev.name !== "escalate") log(step, `1 도구 호출 ${ev.name}()`);
