@@ -50,6 +50,7 @@ from ..analytics import (
 )
 from ..analytics.formation_view import all_formation_matchups
 from ..analytics.query import _card_details, stat_value
+from .. import official
 from ..crawler import teamcolor_info
 from ..crawler.models import TeamColor
 from ..crawler.teamcolors import TeamColorCatalog, highest_stage_players, season_matches
@@ -568,7 +569,7 @@ def _brief_player_detail(result: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _live_season_card(name, season, wanted):
+def _live_season_card(name, season, wanted, position=None):
     info = {"season": season}
     try:
         cards = [c for c in player_search.season_cards(name, season) if _name_hit(name, c.name)]
@@ -587,7 +588,12 @@ def _live_season_card(name, season, wanted):
             info["prices"] = {f"{g}강": format_bp(v) for g, v in card.prices.items() if v is not None}
         if "profile" in wanted:
             info.update(position=card.main_position, ovr=card.ovr, salary=card.salary)
-        if wanted - {"prices"}:
+        if "coach" in wanted:
+            try:
+                info["coach"] = official.coach_traits(position or card.main_position, card.spid)
+            except (httpx.HTTPError, ValueError) as exc:
+                info["coach"] = {"note": f"훈련코치·특성 조회 실패: {exc}"}
+        if wanted - {"prices", "coach"}:
             d = player_search.card_preview(card.spid)
             if "stats" in wanted:
                 info.update(stats_grade=d.grade, stats=d.stats, summary=d.summary, positions=d.positions)
@@ -655,7 +661,7 @@ def _schema(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
     return {"type": "object", "properties": properties, "required": required}
 
 
-DETAIL_FIELDS = ("usage", "stats", "traits", "profile", "prices", "seasons", "history")
+DETAIL_FIELDS = ("usage", "stats", "traits", "profile", "prices", "seasons", "history", "coach")
 PROFILE_KEYS = ("position", "ovr", "salary", "height", "weight", "body_type", "skill_moves",
                 "foot", "reputation", "birth", "clubs", "nation")
 
@@ -869,7 +875,9 @@ TOOLS: list[dict[str, Any]] = [
                 "fields": {"type": "array", "items": {"type": "string", "enum": list(DETAIL_FIELDS)},
                            "description": "필요한 항목만 선택. 생략·[]는 전체. stats=1강 능력치, usage=랭커 기용, traits=특성, "
                                           "profile=OVR·급여·신체, prices=강화별 가격, seasons=수집 시즌 목록, history=기용 추이. "
-                                          "특정 카드의 능력치·가격은 season도 지정."},
+                                          "특정 카드의 능력치·가격은 season도 지정. "
+                                          "coach=그 카드에 넥슨 전체 이용자가 많이 단 5·8강 신규특성과 11강 훈련코치 특성(season 필수, 명시할 때만)."},
+                "position": {"type": "string", "description": "coach를 볼 포지션 약칭(예: ST, LW). 생략하면 카드의 주 포지션"},
                 "season": {"type": "string", "description": "시즌 약칭(예: GR, 26 TOTS). 주면 season_card에 그 카드의 급여·OVR·포지션·강화별 시세를 "
                            "준다 — 랭커가 쓰지 않은 카드여도 ('GR 돈나룸마 급여')"},
             },
@@ -1031,6 +1039,24 @@ TOOLS: list[dict[str, Any]] = [
         "name": "show_squad",
         "description": "대화에서 이미 확인한 스쿼드를 원래 선발 그대로 화면에 연다. 질문에 제공된 목록의 ref를 사용한다.",
         "input_schema": _schema({"ref": {"type": "string", "description": "보여 줄 스쿼드의 ref"}}, ["ref"]),
+    },
+    {
+        "name": "get_official_info",
+        "description": (
+            "넥슨 FC온라인 공식 홈페이지의 공지·이벤트·패치(업데이트) 게시물을 매일 수집한 자료에서 찾는다. "
+            "제목·기간·링크, 검색어를 주면 그 말이 나온 원문 구절(excerpt)을 준다. total이 limit보다 크면 일부만 받은 것"
+        ),
+        "input_schema": _schema(
+            {
+                "category": {"type": "string", "enum": ["공지", "이벤트", "패치", "훈련코치·특성"],
+                             "description": "게시판. 훈련코치·특성=포지션별 인기 5·8·11강 특성과 훈련코치 조합(넥슨 전체 이용자, 매일 갱신, position 필수)"},
+                "position": {"type": "string", "description": "훈련코치·특성의 포지션 약칭 (예: ST, CB, GK)"},
+                "query": {"type": "string", "description": "제목·본문 검색어 (띄어 쓴 말은 모두 포함). 목록만 보려면 생략"},
+                "limit": {"type": "integer", "description": "받을 건수 1~10 (기본 5)"},
+                "active_only": {"type": "boolean", "description": "이벤트: 진행 중인 것만"},
+            },
+            ["category"],
+        ),
     },
     {
         "name": "get_meta_trends",
@@ -1225,6 +1251,7 @@ class Toolbox:
             "get_formation_overview": self.get_formation_overview,
             "get_team_color_overview": self.get_team_color_overview,
             "get_team_color_info": self.get_team_color_info,
+            "get_official_info": self.get_official_info,
         }
 
     def run(self, name: str, tool_input: dict[str, Any], *, detail_db_lock=nullcontext) -> tuple[str, bool]:
@@ -1262,6 +1289,14 @@ class Toolbox:
             log.exception("tool %s(%s) failed", name, tool_input)
             error = f"도구 실행 중 오류({type(exc).__name__}) — 조건을 바꿔 다시 부르거나 이 도구 없이 답할 것"
             return json.dumps({"error": error}, ensure_ascii=False), True
+
+    def get_official_info(self, category, query="", limit=5, active_only=False, position=None):
+        if category == "훈련코치·특성":
+            try:
+                return official.coach_traits(position)
+            except httpx.HTTPError as exc:
+                return {"note": f"데이터센터 조회 실패: {exc}"}
+        return official.lookup(self.conn, category, query, limit, active_only)
 
     # --- helpers -----------------------------------------------------------
 
@@ -3418,25 +3453,27 @@ class Toolbox:
                 "prices": {f"{g}강": format_bp(v) for g, v in prices}, **({"note": "같은 이름의 다른 선수 카드도 있음"} if len(rows) > 1 else {})}
 
     def get_player_detail(self, name: str, team_color: str | None = None, formation: str | None = None,
-                          season: str | None = None, fields: list[str] | None = None) -> dict[str, Any]:
-        return self._get_detail(nullcontext, name, team_color, formation, season, fields)
+                          season: str | None = None, fields: list[str] | None = None, position: str | None = None) -> dict[str, Any]:
+        return self._get_detail(nullcontext, name, team_color, formation, season, fields, position)
 
-    def _get_detail(self, db_lock, name, team_color=None, formation=None, season=None, fields=None):
+    def _get_detail(self, db_lock, name, team_color=None, formation=None, season=None, fields=None, position=None):
         if isinstance(fields, str):
             fields = [fields]
         if fields is not None and (not isinstance(fields, list) or any(f not in DETAIL_FIELDS for f in fields)):
             raise ToolError("fields 허용값: " + ", ".join(DETAIL_FIELDS))
         if not name.strip():
             raise ToolError("선수 이름이 필요합니다.")
-        wanted = set(fields or DETAIL_FIELDS)
-        card_fields = wanted & {"stats", "profile", "traits", "prices"}
+        wanted = set(fields or DETAIL_FIELDS) - ({"coach"} if not fields else set())  # 외부 조회라 요청할 때만
+        if "coach" in wanted and not season:
+            raise ToolError("coach는 카드별 정보라 season이 필요합니다. 모르면 usage로 많이 쓰인 시즌을 먼저 확인")
+        card_fields = wanted & {"stats", "profile", "traits", "prices", "coach"}
         need_db = not season or bool(wanted - card_fields)
         out = {}
         if need_db:
             with db_lock():
                 out = self._player_detail(name, team_color, formation, False, usage_season=season if fields and "usage" in wanted else None)
         if season and card_fields:
-            out["season_card"] = _live_season_card(name, season, card_fields)
+            out["season_card"] = _live_season_card(name, season, card_fields, position)
         names = out.get("matched_names") or []
         if names and "typo" not in out and not any(_name_exact(name, n) for n in names):
             out["name_check"] = (f"'{name}'과(와) 이름이 정확히 같은 선수가 없어 {', '.join(names)}(으)로 찾음 — 다른 선수일 수 있음. "
