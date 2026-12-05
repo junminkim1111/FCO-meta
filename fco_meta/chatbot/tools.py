@@ -502,6 +502,8 @@ def for_model(name: str, result: Any) -> Any:
     """A tool result as the model gets it: model_view without screen-only values (image URLs, ids, fetch times, BP
     integers next to their formatted price), short season names ("25 UCL"), and get_player_detail cut to what answers
     use. The web and the number check keep the full result."""
+    if name == "escalate" and isinstance(result, dict):
+        result = {key: value for key, value in result.items() if key != "steps"}
     if name == "get_player_detail" and isinstance(result, dict):
         result = _brief_player_detail(result)
     if name == "get_formation_overview" and isinstance(result, dict) and isinstance(result.get("matchups"), dict):

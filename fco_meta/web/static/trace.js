@@ -154,7 +154,7 @@ export function traceBox() {
         log(step, ev.text, true);
       } else if (ev.kind === "tool") {
         closeTransient();
-        const step = ev.name === "escalate" ? add("웹 조사 중...", "agent", ev.name)
+        const step = ev.name === "escalate" ? add("외부 자료 검색중", "agent", ev.name)
           : add(`${TOOL_LABELS[ev.name] || "도구 호출"} 중...`, "tool", ev.name);
         if (ev.name === "escalate") step.research = () => step.box ||= (step.line.disabled = false, step.detail.appendChild(node("div", "trace-research")));
         if (ev.name !== "escalate") log(step, `1 도구 호출 ${ev.name}()`);

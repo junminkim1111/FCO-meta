@@ -432,7 +432,7 @@ def test_web_research_read_only_report_and_one_delegation(toolbox, monkeypatch):
         assert str(request.url) == "https://openrouter.ai/api/v1/responses"
         assert request.headers["Authorization"] == "Bearer fixture-key"
         assert body["model"] == "openai/gpt-6-luna"
-        assert body["tools"] == [{"type": "openrouter:web_search"}, {"type": "openrouter:web_fetch"}]
+        assert [tool["type"] for tool in body["tools"]] == ["openrouter:web_search", "openrouter:web_fetch"]  # 읽기 도구 둘뿐
         assert body["store"] is False and body["stream"] is True and "max_tool_calls" not in body
         assert {"type": "max_cost", "max_cost_in_dollars": research.MAX_COST} in body["stop_server_tools_when"]
         search = {"type": "openrouter:web_search", "action": {"type": "search", "query": "이벤트 연장"}}
@@ -445,7 +445,7 @@ def test_web_research_read_only_report_and_one_delegation(toolbox, monkeypatch):
     client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
     monkeypatch.setattr(research.httpx, "AsyncClient", lambda **kw: client)
     def call(id, plan):
-        return {"id": id, "type": "function", "function": {"name": "escalate", "arguments": json.dumps({"plan": plan})}}
+        return {"id": id, "type": "function", "function": {"name": "escalate", "arguments": json.dumps({"plan": plan, "kind": "official"})}}
     http = FakeHttp([completion(tool_calls=[call("1", "이벤트 변경 공지"), call("2", "다시 확인")], finish="tool_calls"),
                      completion("변경 공지를 확인했습니다."), completion("일반 답")])
     chat = OpenAIChat(http, toolbox, model="fixture", api_key="k")
@@ -456,6 +456,7 @@ def test_web_research_read_only_report_and_one_delegation(toolbox, monkeypatch):
     assert next(e.step for e in events if type(e).__name__ == "ResearchStep") == {"kind": "search", "text": "이벤트 연장"}
     assert len(requests) == 1 and result["sources"][0]["title"] == "변경 공지"
     assert "https://example.org/notice" in http.requests[1]["messages"][-2]["content"]
+    assert "steps" not in json.loads(http.requests[1]["messages"][-2]["content"])
     chat.ask("카드 가격")
     assert research.TOOL in http.requests[0]["tools"] and research.TOOL not in http.requests[-1]["tools"]
 
@@ -474,6 +475,10 @@ def test_research_rejects_uncited_output_and_cancels_pending_request(monkeypatch
         {"type": "output_text", "text": f"[공지]({linked}) 확인", "annotations": [
             {"type": "url_citation", "url": u, "title": "t", "uncited": True} for u in (linked, unlinked)]}]}]})
     assert [s["url"] for s in found["sources"]] == [linked]
+    home = research.report({"status": "completed", "output": [{"type": "message", "content": [  # 앞부분만 겹치는 주소는 아님
+        {"type": "output_text", "text": f"[공지]({linked}/view?n=1)", "annotations": [
+            {"type": "url_citation", "url": u, "title": "t", "uncited": True} for u in (linked, f"{linked}/view?n=1")]}]}]})
+    assert [s["url"] for s in home["sources"]] == [f"{linked}/view?n=1"]
     # 인용 목록에 없어도 열람에 성공한 페이지를 본문에 링크로 달았으면 출처 (Qwen 형식), 실패한 열람은 아님
     fetched = research.report({"status": "completed", "output": [
         {"type": "openrouter:web_fetch", "url": linked, "title": "공지", "status": "completed", "httpStatus": 200},
@@ -507,3 +512,27 @@ def test_research_rejects_uncited_output_and_cancels_pending_request(monkeypatch
     with pytest.raises(Cancelled):
         asyncio.run(research.investigate("패치 확인", 1, stop))
     assert closed
+
+
+def test_research_budgets_and_review_evidence():
+    from fco_meta.chatbot import research
+
+    for kind, limits in {"official": [1, 1], "event_list": [2], "review": [2, 2],
+                         "patch_reaction": [2, 3], "other": [2, 2]}.items():
+        tools = research.web_tools(kind)
+        assert [tool["parameters"]["max_uses"] for tool in tools] == limits
+        assert tools[-1]["type"] == "openrouter:web_fetch" and tools[-1]["parameters"]["engine"] == "exa"
+
+    url = "https://example.org/post"
+    quote = "SPT 테오 +5는 방향 전환이 빨랐다."
+    message = {"type": "message", "content": [{"type": "output_text", "text":
+        f"{url}\t{quote}\n{url}\t다른 의견\n{url}/other\t{quote}", "annotations": [{"url": url}]}]}
+    opened = {"type": "openrouter:web_fetch", "url": url, "status": "completed",
+              "httpStatus": 200, "content": quote}
+    def verify(*items):
+        return research.review_report({"status": "completed", "output": [message, *items]})
+
+    assert verify(opened)["report"] == f"{quote} [{url}]({url})"
+    assert "error" in verify()
+    assert "error" in verify(dict(opened, httpStatus=430))
+    assert "error" in verify(dict(opened, content=None))

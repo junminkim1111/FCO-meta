@@ -92,11 +92,11 @@ class ResearchStep:
     step: dict[str, Any]
 
 
-def _research(plan: Any, timeout: float, check_cancel: Callable[[], None]) -> Generator[ResearchStep, None, dict[str, Any]]:
+def _research(plan: Any, kind: Any, timeout: float, check_cancel: Callable[[], None]) -> Generator[ResearchStep, None, dict[str, Any]]:
     """Run the research call on a worker thread and pass its steps on as they happen; returns its result."""
     found: queue.SimpleQueue = queue.SimpleQueue()
     with ThreadPoolExecutor(1) as pool:
-        job = pool.submit(asyncio.run, research.investigate(plan, timeout, check_cancel, found.put))
+        job = pool.submit(asyncio.run, research.investigate(plan, timeout, check_cancel, found.put, kind=kind))
         while not job.done() or not found.empty():
             try:
                 yield ResearchStep(found.get(timeout=0.1))
@@ -335,7 +335,7 @@ class ToolChat:
                 started = time.perf_counter()
                 if name == "escalate":
                     timeout = min(90.0, (self._wrap_at or self._ends_at) - self.now() - MIN_REQUEST_TIMEOUT)
-                    result = ((yield from _research(args.get("plan"), timeout, self._check_cancel))
+                    result = ((yield from _research(args.get("plan"), args.get("kind"), timeout, self._check_cancel))
                               if timeout > 0 else {"error": "조사 시간이 부족합니다."})
                     self._check_cancel()
                     is_error = "error" in result
