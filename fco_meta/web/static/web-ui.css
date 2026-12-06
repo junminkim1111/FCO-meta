@@ -212,6 +212,10 @@
   #log { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding: 4px 2px 12px; max-height: 60vh; }
   #log:empty { flex: 0; padding: 0; }
   #chat-greeting, #chat-word-roll, #chat-examples { display: none; }
+  @media (max-width: 860px) {
+    /* 첫 화면의 마지막 8%에 랭커 분포가 보이도록 헤더와 여백을 뺀다. */
+    #chat:has(#log:empty) { height: auto; min-height: calc(92dvh - var(--head-h) - 48px); }
+  }
   #chat:has(#log:empty) #chat-intro { flex: 1; display: grid; align-content: center; justify-items: center; gap: 12px; padding: 12px 0; }
   #chat:has(#log:empty) #chat-title { gap: 8px; margin: 0; justify-content: center; text-align: center; }
   #chat:has(#log:empty) #chat-title .eyt { --eyt-render-size: clamp(54px, 10vw, 72px); }
@@ -231,6 +235,17 @@
   #chat-examples button { min-height: 44px; padding: 9px 14px; border: 1px solid var(--line);
                           background: var(--panel); color: var(--text); text-align: left; font-size: 14px; font-weight: 400; word-break: keep-all; }
   @media (hover: hover) { #chat-examples button:hover { background: var(--panel-strong); border-color: var(--line-strong); } }
+  @media (max-width: 860px) and (max-height: 620px) {
+    main { --head-h: 44px; }
+    #chat:has(#log:empty) { padding: 12px; }
+    #chat:has(#log:empty) #chat-intro { padding: 0; gap: 6px; }
+    #chat:has(#log:empty) #chat-title .eyt { --eyt-render-size: 34px; }
+  }
+  @media (min-width: 600px) and (max-width: 860px) and (max-height: 500px) {
+    #chat:has(#log:empty) { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: center; }
+    #chat:has(#log:empty) #log { display: none; }
+    #chat:has(#log:empty) :is(#chat-greeting, #chat-word-roll) { font-size: 20px; }
+  }
   /* 넓은 화면: 챗봇 칸이 화면 높이를 채우고 입력창은 맨 아래 (#log 뒤에 와야 60vh 제한을 푼다) */
   /* 로고 줄 높이만큼 위를 비워 챗봇 칸 윗선을 왼쪽 포메이션 칸과 맞춘다 (가이드 링크가 그 자리에 있다) */
   @media (min-width: 861px) { .side { position: sticky; top: 16px; align-self: start; height: calc(100vh - 32px); padding-top: calc(var(--head-h) + 16px); }
