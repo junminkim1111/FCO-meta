@@ -3,10 +3,10 @@
 // 스프링은 원본 tokens.css 값에서 시작 (나오기만 더 빠르게). 원본의 '토스트로 변하기'와 숨쉬기는 뺐다 (고르면 팀 칸이 바로 열린다)
 const OUT = [420, 20], IN = [520, 34], RELEASE = [300, 12]; // 나오기: 원본 230 15보다 빠르게 (출렁임 비율은 그대로) · --goo-in / --goo-release
 const STAGGER = 0.03; // 원본 --goo-stagger 45ms보다 짧게
-const BS = 44, MS = 36; // 방울(터치 44px) · + 버튼(보내기 버튼과 같은 크기)
+const BS = 38, MS = 28; // 방울 · + 버튼 (입력창 왼쪽 위에 작게)
 const OX = 40, OY = 190; // 필터 칸 안에서 + 버튼 가운데 (CSS .goo-layer 위치와 짝)
 // 원본은 반지름 112px 부채꼴. 여기선 이름표를 오른쪽에 붙이므로 + 바로 위로 쌓아 입력창·서로의 이름표를 가리지 않게
-const HOME = [{ x: 0, y: -84 }, { x: 0, y: -136 }];
+const HOME = [{ x: 0, y: -48 }, { x: 0, y: -94 }];
 
 export function mountGooMenu(root, actions) {
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
@@ -98,7 +98,7 @@ export function mountGooMenu(root, actions) {
       const st = 1 + Math.min(Math.hypot(b.x.v, b.y.v) / 2600, 0.32), a = Math.atan2(b.y.v, b.x.v); // 움직이는 방향으로 늘어난다
       b.blob.style.transform = `translate(${x}px,${y}px) rotate(${a}rad) scale(${sc * st},${sc / st})`;
       b.btn.style.transform = `translate(${x}px,${y}px) scale(${sc})`;
-      b.btn.style.opacity = Math.max(0, Math.min(1, (Math.hypot(b.x.x, b.y.x) - 18) / 40));
+      b.btn.style.opacity = Math.max(0, Math.min(1, (Math.hypot(b.x.x, b.y.x) - 14) / 30)); // 원본 (거리 - 18) / 40을 작은 크기에 맞춤
     }
   }
   // 원본은 페이지 전체에 rAF를 계속 돌린다. 여기선 움직이는 동안만 돈다

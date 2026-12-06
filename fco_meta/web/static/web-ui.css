@@ -264,7 +264,6 @@
   .msg.pending canvas { flex: none; }
   .msg.cancelled { color: var(--muted); font-size: 13px; }
   .msg.me + .msg { margin-top: 8px; } /* 질문과 그 답 사이 */
-  .msg.bot.error { color: var(--error); } /* 답이 아니라 실패: 색으로 답과 가른다 (아래 '다시 묻기') */
   /* 채팅에 /admin → 관리자 비밀번호 입력 */
   .admin-row { display: flex; gap: 8px; margin-top: 8px; max-width: 360px; }
   .admin-row input { flex: 1; min-width: 0; font: inherit; color: var(--text); background: var(--field); border: 1px solid var(--line);
@@ -440,20 +439,19 @@
   #chat form { margin-top: 12px; position: relative; } /* 명령어 목록이 입력창 위에 뜨는 기준 (#msg-beam은 빛 때문에 넘침을 자른다) */
   /* 입력창은 칸 끝까지, 보내기 버튼은 입력창 안 오른쪽 아래 (테두리 빛 위에 오도록 z-index) */
   #msg-beam { display: flex; position: relative; }
-  #chat form textarea { flex: 1; padding-left: 56px; padding-right: 60px; }
-  /* 구 메뉴(goo-menu.js): 입력창 왼쪽 끝 + → 위로 @ 내 팀 · # 스쿼드 피드 방울. 방울은 불투명해야 goo 필터가 녹여 붙인다 */
-  .goo { position: absolute; left: 10px; bottom: 10px; z-index: 5; width: 36px; height: 36px; }
-  #chat-form:has(#msg[rows="1"]) .goo { bottom: 6px; }
-  .goo-layer, .goo-ui { position: absolute; left: -22px; top: -172px; width: 260px; height: 230px; pointer-events: none; } /* 18 - OX, 18 - OY */
+  #chat form textarea { flex: 1; padding-right: 60px; text-indent: 30px; }
+  /* 구 메뉴(goo-menu.js): 입력창 왼쪽 위 + → 위로 @ 내 팀 · # 스쿼드 피드 방울. 방울은 불투명해야 goo 필터가 녹여 붙인다 */
+  .goo { position: relative; z-index: 5; height: 0; } /* 입력창 바로 위 높이 0 자리: 여기서 입력창 왼쪽 위로 겹친다 (#msg-beam은 넘침을 잘라 그 안엔 못 둔다) */
+  .goo-layer, .goo-ui { position: absolute; left: -16px; top: -166px; width: 260px; height: 230px; pointer-events: none; } /* + 가운데(24, 24) - (OX, OY) */
   .goo-layer { filter: url(#goo-filter); }
   .goo .blob { position: absolute; left: 0; top: 0; border-radius: 999px; background: var(--bg-2); will-change: transform; }
   .goo .gbtn { position: absolute; left: 0; top: 0; display: grid; place-items: center; padding: 0; border: 0; border-radius: 999px;
                background: none; color: var(--text); cursor: pointer; pointer-events: auto; touch-action: none; }
   .goo .gbtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .goo .main { width: 36px; height: 36px; color: var(--muted); }
+  .goo .main { width: 28px; height: 28px; color: var(--muted); }
   .goo.open .main, .goo .main:hover { color: var(--text); }
-  .goo .main svg { width: 18px; height: 18px; }
-  .goo .bub { width: 44px; height: 44px; font: 700 18px/1 var(--font-display); pointer-events: none; }
+  .goo .main svg { width: 15px; height: 15px; }
+  .goo .bub { width: 38px; height: 38px; font: 700 16px/1 var(--font-display); pointer-events: none; }
   .goo.open .bub { pointer-events: auto; }
   .goo .tip { position: absolute; left: calc(100% + 6px); top: 50%; translate: 0 -50%; padding: 5px 9px; border-radius: 999px; white-space: nowrap;
               background: var(--tip-bg); color: var(--text); font: 500 12px/1.2 var(--font-body); pointer-events: none; }
@@ -483,7 +481,7 @@
   #team-box button svg { width: 15px; height: 15px; }
   #team-box .hint { display: block; margin: 4px 0 0 14px; font-size: 12px; color: var(--muted); }
   #team-box .hint:empty { display: none; } #team-box .hint.err { color: var(--loss); }
-  #team-chip { position: absolute; left: 51px; top: 10px; z-index: 3; display: inline-flex; align-items: center; font-size: 14px; line-height: 1.5;
+  #team-chip { position: absolute; left: 41px; top: 10px; z-index: 3; display: inline-flex; align-items: center; font-size: 14px; line-height: 1.5;
                color: #60a5fa; font-weight: 600; background: rgba(96, 165, 250, .16); border-radius: 10px; padding: 0 8px; }
   #team-chip[hidden] { display: none; }
   #team-off { position: absolute; top: -7px; right: -7px; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 50%;
