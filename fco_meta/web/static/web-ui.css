@@ -221,6 +221,7 @@
   #chat:has(#log:empty) #chat-word-roll, #chat-word-roll.leaving { display: flex; }
   #chat-word-roll { align-items: center; justify-content: center; flex-wrap: wrap; gap: .26em; max-width: 100%;
                    padding: 0; background: none; word-break: keep-all; }
+  #chat-word-roll[aria-disabled="true"] { cursor: default; opacity: 1; transform: none; }
   #chat-word-roll .roll-slot { position: relative; display: block; flex: none; height: 1lh; clip-path: inset(0 -.5em); }
   #chat-word-roll .roll-word { display: flex; width: max-content; white-space: pre; color: var(--roll-color, var(--accent)); }
   #chat-word-roll .roll-word.outgoing { position: absolute; top: 0; left: 0; }

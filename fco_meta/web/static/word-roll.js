@@ -12,6 +12,7 @@ export function mountWordRoll(button, topics) {
   const slot = button.querySelector(".roll-slot");
   const suffix = slot.nextElementSibling.textContent;
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  const lastIndex = topics.length - 1;
   let current = { node: slot.firstElementChild, letters: [] };
   const width = spring(current.node.getBoundingClientRect().width);
   let outgoing = [], index = 0, timer, frame = 0, last, elapsed;
@@ -78,12 +79,20 @@ export function mountWordRoll(button, topics) {
 
   function schedule() {
     clearTimeout(timer);
-    if (!reduced.matches) timer = setTimeout(next, 3000);
+    if (!reduced.matches && index < lastIndex) timer = setTimeout(next, 3000);
   }
 
   function next() {
-    index = (index + 1) % topics.length;
-    button.setAttribute("aria-label", `${topics[index].text} ${suffix} 다음 주제 보기`);
+    index++;
+    const label = `${topics[index].text} ${suffix}`;
+    if (index === lastIndex) {
+      button.setAttribute("aria-label", label);
+      button.setAttribute("aria-disabled", "true");
+      button.tabIndex = -1;
+      button.removeEventListener("click", next);
+    } else {
+      button.setAttribute("aria-label", `${label} 다음 주제 보기`);
+    }
     if (reduced.matches) {
       settle();
     } else {
