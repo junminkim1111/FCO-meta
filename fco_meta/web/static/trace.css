@@ -4,11 +4,12 @@
 .trace .trace-head { color: var(--text); font-weight: 500; }
 .trace .trace-head { display: flex; align-items: center; gap: 8px; }
 .trace-wait { display: inline-flex; align-items: center; gap: 10px; min-width: 0; color: var(--muted); font-weight: 400; }
+.trace-wait canvas { flex: none; }
 /* 끝나면: 흐린 머리줄 + › + 아래 연한 구분선 */
 .trace-done .trace-head { color: var(--muted); font-weight: 400; padding-bottom: 8px; border-bottom: 1px solid var(--line); border-radius: 0; }
 .trace-done .trace-head::after { content: "›"; content: "›" / ""; transition: transform .2s var(--trace-ease); }
 .trace-done .trace-head[aria-expanded="true"]::after { transform: rotate(90deg); }
-.trace-wait .wait { display: inline-block; }
+.trace-wait .shimmer { display: inline-block; }
 .trace button:disabled { opacity: 1; cursor: default; }
 .trace-fold { display: grid; grid-template-rows: 1fr; opacity: 1; transition: grid-template-rows .25s var(--trace-ease), opacity .25s var(--trace-ease); }
 [aria-expanded="false"] + .trace-fold { grid-template-rows: 0fr; opacity: 0; visibility: hidden; transition: grid-template-rows .25s var(--trace-ease), opacity .25s var(--trace-ease), visibility .25s; }

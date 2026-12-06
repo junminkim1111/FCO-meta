@@ -1,13 +1,13 @@
 
-  /* 게이머 다크: 거의 검은 쿨톤 바탕, 한 칸씩 밝아지는 불투명 칸, 강조색은 네온 그린 하나 (빛 번짐 없음) */
+  /* 에이전트형 다크 테마: 거의 검은 바탕 + 은은한 빛, 반투명 패널, 얇은 테두리 */
   :root {
     --font-body: "Pretendard Variable", -apple-system, BlinkMacSystemFont, "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif;
     --font-display: "Wanted Sans Variable", var(--font-body); /* 패널 제목·큰 숫자 */
     color-scheme: dark;
-    --bg: #141517; --bg-2: #2e3033; --panel: #1c1d1f; --panel-strong: rgba(255, 255, 255, .06);
+    --bg: #101116; --bg-2: #262833; --panel: rgba(255, 255, 255, .035); --panel-strong: rgba(255, 255, 255, .06);
     --line: rgba(255, 255, 255, .08); --line-strong: rgba(255, 255, 255, .16);
-    --text: #dfe2ea; --muted: #9da5b6; --faint: #697183;
-    --accent: #00e693; --neon: #00ffa3; --accent-soft: rgba(0, 230, 147, .14); /* 네온은 보내기 버튼 면에만, 글자·테두리는 한 단계 낮은 --accent */
+    --text: #ededef; --muted: #8e8e98; --faint: #5f5f69;
+    --accent: #a5b4fc; --glow-a: rgba(99, 102, 241, .16); --glow-b: rgba(56, 189, 248, .10);
     --bar: #3987e5; --track: rgba(255, 255, 255, .06);
     --warn-bg: rgba(242, 204, 96, .10); --warn: #f2cc60;
     --win: #3987e5; --draw: #5a5955; --loss: #e66767;  /* 승·무·패: 파랑↔빨강 + 중립 회색 (dataviz 기준 팔레트, 다크) */
@@ -20,8 +20,15 @@
   body { margin: 0; color: var(--text); min-height: 100vh; background: var(--bg);
          font: 15px/1.55 var(--font-body);
          -webkit-font-smoothing: antialiased; }
-  /* 휴대폰 화면에선 칸 테두리를 조금 진하게 */
-  @media (max-width: 860px) { :root { --line: rgba(255, 255, 255, .13); } }
+  /* 바탕: 화면에 고정된 층 (iOS Safari는 background-attachment: fixed를 무시해 긴 페이지 전체로 늘어난다) */
+  body::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+                 background: radial-gradient(1100px 520px at 12% -12%, var(--glow-a), transparent 60%),
+                             radial-gradient(900px 480px at 100% -8%, var(--glow-b), transparent 60%),
+                             linear-gradient(120deg, var(--bg), var(--bg-2)); } /* 왼쪽 위 → 오른쪽 아래로 밝아진다 */
+  /* 휴대폰 화면에선 반투명 칸이 바탕과 잘 구분되지 않아 칸과 테두리를 조금 진하게 */
+  @media (max-width: 860px) { :root { --panel: rgba(255, 255, 255, .06); --line: rgba(255, 255, 255, .13); } }
+  /* '투명도 줄이기'를 켠 사용자: 반투명 칸 대신 불투명 칸 */
+  @media (prefers-reduced-transparency: reduce) { :root { --panel: #191a21; } section { backdrop-filter: none; -webkit-backdrop-filter: none; } }
   /* 로고 줄은 왼쪽 칸 맨 위에 둔다 — 오른쪽 챗봇 칸이 페이지 맨 위부터 화면 높이를 꽉 채우도록 */
   header { display: flex; align-items: center; gap: 14px; height: var(--head-h); padding: 0 2px; }
   header h1 { margin: 0; line-height: 0; }
@@ -42,7 +49,7 @@
   @media (prefers-reduced-motion: no-preference) { .squad-hint:not([hidden]) { animation: fade-in .25s ease-out; } }
   @media (min-width: 861px) { .squad-hint { display: none; } }
   section { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; min-width: 0;
- }
+            backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .04); }
   section h2 { margin: 0 0 16px; font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
   .stat { color: var(--muted); font-size: 13px; font-weight: 400; }
   .notice { background: var(--warn-bg); color: var(--warn); border: 1px solid rgba(242, 204, 96, .2); border-radius: 10px; padding: 8px 10px; font-size: 13px; margin: 6px 0; }
@@ -155,7 +162,7 @@
   :is(.pp, .compare-player) .pw { position: relative; } /* 사진 틀: 강화 표시는 둥근 사진 밖으로 나와도 보이도록 사진 옆에 둔다 */
   .pp .ph { width: 57px; height: 57px; border-radius: 50%; background: var(--ph-bg); overflow: hidden;
             display: flex; align-items: center; justify-content: center; color: #fff; font-weight: 600;
-            border: 1px solid var(--line-strong); }
+            border: 1px solid var(--line-strong); box-shadow: 0 0 18px rgba(99, 102, 241, .25); }
   .pp .ph img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
   /* 강화 표시: 데이터센터와 같은 색 (1강 회색 · 2~4 동 · 5~7 은 · 8~10 금 · 11~ 백금 무늬) */
   :is(.pp, .compare-player) .gr { position: absolute; right: -5px; bottom: -3px; z-index: 1; font-size: 13px; font-weight: 900; border-radius: 3px;
@@ -254,9 +261,10 @@
   .md [align="right"] { text-align: right; } .md [align="center"] { text-align: center; }
   .md th { color: var(--muted); font-weight: 600; border-bottom-color: var(--line-strong); }
   .msg.pending { display: inline-flex; align-items: center; gap: 10px; align-self: flex-start; }
+  .msg.pending canvas { flex: none; }
   .msg.cancelled { color: var(--muted); font-size: 13px; }
-  .msg.bot.error { color: var(--error); } /* 답이 아니라 실패: 색으로 답과 가른다 (아래 '다시 묻기') */
   .msg.me + .msg { margin-top: 8px; } /* 질문과 그 답 사이 */
+  .msg.bot.error { color: var(--error); } /* 답이 아니라 실패: 색으로 답과 가른다 (아래 '다시 묻기') */
   /* 채팅에 /admin → 관리자 비밀번호 입력 */
   .admin-row { display: flex; gap: 8px; margin-top: 8px; max-width: 360px; }
   .admin-row input { flex: 1; min-width: 0; font: inherit; color: var(--text); background: var(--field); border: 1px solid var(--line);
@@ -331,15 +339,17 @@
     @keyframes logo-shine { from { background-position: 100% 0; } to { background-position: 0 0; } }
   }
   #squad-panel { scroll-margin: 16px; transition: border-color .6s ease-out, background-color .6s ease-out, box-shadow .6s ease-out; }
-  /* 평소에도 다른 칸보다 살짝: 옅은 강조색 테두리 (짜는 중에는 아래 .building이 더 진하게) */
-  #squad-panel { border-color: rgba(0, 230, 147, .22); }
-  /* 짜는 중: 강조색 테두리 + 밝아지는 덧칠(흰색 5%). 다 짜면 .6초에 걸쳐 평소 칸으로 돌아간다 */
-  #squad-panel.building { border-color: rgba(0, 230, 147, .55); background-image: linear-gradient(rgba(255, 255, 255, .05), rgba(255, 255, 255, .05)); }
+  /* 평소에도 다른 칸보다 살짝: 옅은 강조색 테두리와 은은한 빛 (짜는 중에는 아래 .building이 더 세게) */
+  #squad-panel { border-color: rgba(165, 180, 252, .28); box-shadow: 0 0 18px rgba(99, 102, 241, .12); }
+  /* 짜는 중: 강조색 테두리 + 은은한 바깥 빛 + 살짝 물든 바탕. 다 짜면 .6초에 걸쳐 평소 칸으로 돌아간다 */
+  #squad-panel.building { border-color: rgba(165, 180, 252, .55); background-color: rgba(99, 102, 241, .07);
+                          box-shadow: 0 0 0 1px rgba(165, 180, 252, .25), 0 0 28px rgba(99, 102, 241, .28); }
   #squad-panel.building h2 { color: var(--accent); }
   @media (prefers-reduced-motion: no-preference) {
     /* 처음 열릴 때 살짝 작고 흐린 데서 자리 잡는다 (튀지 않게 감쇠 곡선) */
-    #squad-panel.building:not([hidden]) { animation: sq-arrive .45s cubic-bezier(.2, .9, .3, 1) both; }
+    #squad-panel.building:not([hidden]) { animation: sq-arrive .45s cubic-bezier(.2, .9, .3, 1) both, sq-breathe 1.8s ease-in-out .45s infinite; }
     @keyframes sq-arrive { from { opacity: 0; transform: scale(.98); } }
+    @keyframes sq-breathe { 50% { box-shadow: 0 0 0 1px rgba(165, 180, 252, .4), 0 0 40px rgba(99, 102, 241, .4); } }
   } /* 칸이 화면보다 크면 가운데 대신 위를 16px 띄워 맞춘다 */
   #squad-panel .pitch { margin-top: 12px; }
   /* 넓은 화면: 스쿼드·선수 비교 칸을 챗봇 칸(100vh - 위 여백 32 - 로고 줄 - 16)과 같은 높이·같은 위치로.
@@ -392,7 +402,7 @@
   :is(#model-dialog, #beta-dialog) h3 { margin: 0 0 12px; font-size: 15px; }
   #model-dialog fieldset { border: 0; margin: 0 0 12px; padding: 0; display: grid; gap: 6px; }
   #model-dialog .opt { position: relative; display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; }
-  #model-dialog .opt:has(:checked) { border-color: var(--accent); background: var(--accent-soft); }
+  #model-dialog .opt:has(:checked) { border-color: var(--accent); background: rgba(165, 180, 252, .08); }
   #model-dialog .opt:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
   #model-dialog .opt input { position: absolute; opacity: 0; pointer-events: none; } /* 동그라미는 숨기고 고른 줄을 테두리로 (키보드·화면 낭독은 그대로) */
   #model-dialog .opt b { font-size: 14px; font-weight: 600; }
@@ -406,25 +416,30 @@
     #chat-sub.out { transform: translateY(-3px); }
     #chat-sub.in { transform: translateY(3px); transition: none; }
   }
-  /* 기다리는 문구: 흐린 글자 한 줄. 도구에 맞춰 문구가 바뀔 때 살짝 떠오르며 나타난다 */
-  .wait { color: var(--muted); }
-  .wait.fresh { animation: status-in .35s ease-out; }
+  /* 기다리는 동안 글자 위로 빛이 지나간다 */
+  .shimmer { background: linear-gradient(90deg, var(--muted) 0%, var(--muted) 40%, var(--strong) 50%, var(--muted) 60%, var(--muted) 100%);
+             background-size: 250% 100%; -webkit-background-clip: text; background-clip: text; color: transparent;
+             animation: shimmer 2.2s linear infinite; }
+  @keyframes shimmer { from { background-position: 100% 0; } to { background-position: -150% 0; } }
+  /* 도구에 맞춰 문구가 바뀔 때 살짝 떠오르며 나타난다 */
+  .shimmer.fresh { animation: shimmer 2.2s linear infinite, status-in .35s ease-out; }
   @keyframes status-in { from { opacity: 0; transform: translateY(4px); } }
-  .pending .wait { display: inline-block; }
+  .pending .shimmer { display: inline-block; }
   /* 이전 문구는 그 자리에서 흐려지며 사라진다 (새 문구와 같은 칸에 겹쳐 둔다) */
   .status { display: inline-grid; } .status > * { grid-area: 1 / 1; }
-  .wait.out { animation: status-out .15s ease-in forwards; }
+  .shimmer.out { animation: shimmer 2.2s linear infinite, status-out .15s ease-in forwards; }
   @keyframes status-out { to { opacity: 0; } }
-  @media (prefers-reduced-motion: reduce) { .wait.fresh { animation: none; } }
+  @media (prefers-reduced-motion: reduce) { .shimmer, .shimmer.fresh { animation: none; color: var(--muted); background: none; }
+                                            .shimmer.out { animation: status-out .15s ease-in forwards; } }
   /* 기다리던 말풍선이 답으로 바뀔 때 툭 끊기지 않게 */
   .msg.arrive { animation: fade-in .2s ease-out; }
   @keyframes fade-in { from { opacity: 0; } }
   /* 다시 불러오는 동안 기존 내용을 흐리게 두어 높이가 출렁이지 않게 (빨리 오면 흐려지지도 않게 잠깐 기다린다) */
   #fchart, #fdetail { transition: opacity .2s ease-out; }
   #fchart[aria-busy="true"], #fdetail[aria-busy="true"] { opacity: .45; transition-delay: .15s; }
-  #chat form { margin-top: 12px; position: relative; } /* 명령어 목록이 입력창 위에 뜨는 기준  */
+  #chat form { margin-top: 12px; position: relative; } /* 명령어 목록이 입력창 위에 뜨는 기준 (#msg-beam은 빛 때문에 넘침을 자른다) */
   /* 입력창은 칸 끝까지, 보내기 버튼은 입력창 안 오른쪽 아래 (테두리 빛 위에 오도록 z-index) */
-  #msg-row { display: flex; position: relative; }
+  #msg-beam { display: flex; position: relative; }
   #chat form textarea { flex: 1; padding-left: 56px; padding-right: 60px; }
   /* 구 메뉴(goo-menu.js): 입력창 왼쪽 끝 + → 위로 @ 내 팀 · # 스쿼드 피드 방울. 방울은 불투명해야 goo 필터가 녹여 붙인다 */
   .goo { position: absolute; left: 10px; bottom: 10px; z-index: 5; width: 36px; height: 36px; }
@@ -444,7 +459,7 @@
               background: var(--tip-bg); color: var(--text); font: 500 12px/1.2 var(--font-body); pointer-events: none; }
   /* 보내기(↑)·정지(■): 흰 원형 버튼, 입력창 안 오른쪽 아래 */
   #send { position: absolute; right: 10px; bottom: 10px; z-index: 4; width: 36px; height: 36px; padding: 0; border-radius: 50%;
-          display: flex; align-items: center; justify-content: center; background: var(--neon); color: #0b0b0d;
+          display: flex; align-items: center; justify-content: center; background: #fff; color: #0b0b0d;
           box-shadow: 0 1px 3px rgba(0, 0, 0, .2); font-size: 14px; line-height: 1; }
   /* 보내기 화살표 ↔ 정지 사각형: 같은 자리에 겹쳐 두고 서로 줄었다 커지며 바뀐다 */
   #send svg { position: absolute; inset: 0; margin: auto; width: 18px; height: 18px;
@@ -460,19 +475,19 @@
   #team-box[hidden] { display: none; }
   #team-box .field { position: relative; }
   #team-box input { width: 100%; box-sizing: border-box; font: inherit; font-size: 14px; color: var(--text); background: var(--field);
-                    border: 1px solid var(--accent); border-radius: 999px; padding: 7px 40px 7px 14px; outline: none; }
-  #team-box input:focus { box-shadow: 0 0 0 3px var(--accent-soft); }
+                    border: 1px solid #60a5fa; border-radius: 999px; padding: 7px 40px 7px 14px; outline: none; }
+  #team-box input:focus { box-shadow: 0 0 0 3px rgba(96, 165, 250, .25); }
   #team-box button { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 28px; height: 28px; padding: 0; border: 0;
-                     border-radius: 50%; background: var(--accent); color: var(--on-text); cursor: pointer; display: flex; align-items: center; justify-content: center; }
+                     border-radius: 50%; background: #3b82f6; color: #fff; cursor: pointer; display: flex; align-items: center; justify-content: center; }
   #team-box button:disabled { opacity: .5; cursor: default; }
   #team-box button svg { width: 15px; height: 15px; }
   #team-box .hint { display: block; margin: 4px 0 0 14px; font-size: 12px; color: var(--muted); }
   #team-box .hint:empty { display: none; } #team-box .hint.err { color: var(--loss); }
   #team-chip { position: absolute; left: 51px; top: 10px; z-index: 3; display: inline-flex; align-items: center; font-size: 14px; line-height: 1.5;
-               color: var(--accent); font-weight: 600; background: var(--accent-soft); border-radius: 10px; padding: 0 8px; }
+               color: #60a5fa; font-weight: 600; background: rgba(96, 165, 250, .16); border-radius: 10px; padding: 0 8px; }
   #team-chip[hidden] { display: none; }
   #team-off { position: absolute; top: -7px; right: -7px; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 50%;
-                      background: var(--accent); color: var(--on-text); font-size: 9px; line-height: 16px; cursor: pointer; opacity: 0; transition: opacity .15s; }
+                      background: #3b82f6; color: #fff; font-size: 9px; line-height: 16px; cursor: pointer; opacity: 0; transition: opacity .15s; }
   #team-chip:hover #team-off, #team-off:focus-visible { opacity: 1; }
   @media (hover: none) { #team-off { opacity: 1; } } /* 터치 화면엔 올리기가 없다 */
   #team-chip-name, .msg.me button.mention { font: inherit; border: 0; background: none; padding: 0; }

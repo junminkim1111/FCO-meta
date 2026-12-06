@@ -77,7 +77,6 @@
       </div>
     </div>
     <div id="log" aria-live="polite"></div>
-    <p id="chat-status" class="sr-only" role="status"></p>
     <dialog id="model-dialog" aria-labelledby="model-title"><form method="dialog"><h3 id="model-title">답할 모델</h3>
       <fieldset id="model-opts" aria-labelledby="model-title"></fieldset>
       <div class="row"><button type="button" id="model-cancel">취소</button><button value="yes" class="yes">적용</button></div></form></dialog>
@@ -94,7 +93,7 @@
         <span class="hint" id="team-hint" role="alert"></span></div>
       <button type="button" id="jump" aria-label="맨 아래로" hidden>…</button>
       <div id="goo" class="goo"></div>
-      <div id="msg-row"><span id="team-chip" hidden><button type="button" id="team-chip-name" disabled></button><button type="button" id="team-off" aria-label="팀 떼기">✕</button></span><textarea id="msg" aria-label="질문" rows="3" maxlength="500"></textarea><button type="submit" id="send" aria-label="보내기"><svg class="i-send" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5"/></svg><svg class="i-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/></svg></button></div>
+      <div id="msg-beam"><span id="team-chip" hidden><button type="button" id="team-chip-name" disabled></button><button type="button" id="team-off" aria-label="팀 떼기">✕</button></span><textarea id="msg" aria-label="질문" rows="3" maxlength="500"></textarea><button type="submit" id="send" aria-label="보내기"><svg class="i-send" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5"/></svg><svg class="i-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/></svg></button></div>
     </form>
   </section>
   </div>
