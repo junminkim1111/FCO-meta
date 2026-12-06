@@ -211,14 +211,20 @@
   #chat-title { font-size: 18px; font-weight: 600; }
   #log { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding: 4px 2px 12px; max-height: 60vh; }
   #log:empty { flex: 0; padding: 0; }
-  #chat-greeting, #chat-examples { display: none; }
-  #chat:has(#log:empty) #chat-intro { flex: 1; display: grid; align-content: center; justify-items: center; gap: 20px; padding: 12px 0; }
-  #chat:has(#log:empty) #chat-title { gap: 12px; margin: 0; }
+  #chat-greeting, #chat-word-roll, #chat-examples { display: none; }
+  #chat:has(#log:empty) #chat-intro { flex: 1; display: grid; align-content: center; justify-items: center; gap: 12px; padding: 12px 0; }
+  #chat:has(#log:empty) #chat-title { gap: 8px; margin: 0; justify-content: center; text-align: center; }
   #chat:has(#log:empty) #chat-title .eyt { --eyt-render-size: clamp(54px, 10vw, 72px); }
   #chat:has(#log:empty) #chat-sub { display: none; }
-  #chat:has(#log:empty) #chat-greeting, #chat-greeting.leaving { display: block; word-break: keep-all;
-                                                              font-size: clamp(22px, 6vw, 34px); line-height: 1.2; font-weight: 800; }
-  #chat:has(#log:empty) #chat-examples { display: grid; gap: 8px; width: min(100%, 360px); }
+  #chat-greeting, #chat-word-roll { color: var(--text); font: 800 clamp(20px, 4.8vw, 32px)/1.2 var(--font-display); }
+  #chat:has(#log:empty) #chat-greeting, #chat-greeting.leaving { display: block; word-break: keep-all; }
+  #chat:has(#log:empty) #chat-word-roll, #chat-word-roll.leaving { display: flex; }
+  #chat-word-roll { align-items: center; justify-content: center; flex-wrap: wrap; gap: .26em; max-width: 100%;
+                   padding: 0; background: none; word-break: keep-all; }
+  #chat-word-roll .roll-slot { position: relative; display: block; flex: none; height: 1lh; clip-path: inset(0 -.5em); }
+  #chat-word-roll .roll-word { display: flex; width: max-content; white-space: pre; color: var(--roll-color, var(--accent)); }
+  #chat-word-roll .roll-word.outgoing { position: absolute; top: 0; left: 0; }
+  #chat:has(#log:empty) #chat-examples { display: grid; gap: 8px; width: min(100%, 360px); margin-top: 6px; }
   #chat-intro .leaving { position: absolute; pointer-events: none; z-index: 1; }
   #chat-examples.leaving { display: grid; gap: 8px; }
   #chat-examples button { min-height: 44px; padding: 9px 14px; border: 1px solid var(--line);
@@ -439,22 +445,27 @@
   #chat form { margin-top: 12px; position: relative; } /* 명령어 목록이 입력창 위에 뜨는 기준 (#msg-beam은 빛 때문에 넘침을 자른다) */
   /* 입력창은 칸 끝까지, 보내기 버튼은 입력창 안 오른쪽 아래 (테두리 빛 위에 오도록 z-index) */
   #msg-beam { display: flex; position: relative; }
-  #chat form textarea { flex: 1; padding-right: 60px; text-indent: 30px; }
-  /* 구 메뉴(goo-menu.js): 입력창 왼쪽 위 + → 위로 @ 내 팀 · # 스쿼드 피드 방울. 방울은 불투명해야 goo 필터가 녹여 붙인다 */
+  #chat form textarea { flex: 1; padding-right: 60px; text-indent: calc(30px + var(--team-chip-indent, 0px)); }
+  #chat:has(#log:empty) #msg { padding: 12px 16px 48px; text-indent: var(--team-chip-indent, 0px); }
+  #chat:has(#log:empty) #team-chip { left: 16px; }
+  #chat:has(#log:empty) .goo { position: absolute; left: 0; bottom: 50px; }
+  /* 구 메뉴(goo-menu.js): + 오른쪽에 @ 내 팀, 오른쪽 위에 # 스쿼드 피드. 방울은 불투명해야 goo 필터가 녹여 붙인다 */
   .goo { position: relative; z-index: 5; height: 0; } /* 입력창 바로 위 높이 0 자리: 여기서 입력창 왼쪽 위로 겹친다 (#msg-beam은 넘침을 잘라 그 안엔 못 둔다) */
   .goo-layer, .goo-ui { position: absolute; left: -16px; top: -166px; width: 260px; height: 230px; pointer-events: none; } /* + 가운데(24, 24) - (OX, OY) */
   .goo-layer { filter: url(#goo-filter); }
+  .goo :is(.blob, .gbtn) { width: 28px; height: 28px; }
   .goo .blob { position: absolute; left: 0; top: 0; border-radius: 999px; background: var(--bg-2); will-change: transform; }
   .goo .gbtn { position: absolute; left: 0; top: 0; display: grid; place-items: center; padding: 0; border: 0; border-radius: 999px;
                background: none; color: var(--text); cursor: pointer; pointer-events: auto; touch-action: none; }
   .goo .gbtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .goo .main { width: 28px; height: 28px; color: var(--muted); }
+  .goo .main { color: var(--muted); }
   .goo.open .main, .goo .main:hover { color: var(--text); }
   .goo .main svg { width: 15px; height: 15px; }
-  .goo .bub { width: 38px; height: 38px; font: 700 16px/1 var(--font-display); pointer-events: none; }
+  .goo .bub { font: 700 16px/1 var(--font-display); pointer-events: none; }
   .goo.open .bub { pointer-events: auto; }
   .goo .tip { position: absolute; left: calc(100% + 6px); top: 50%; translate: 0 -50%; padding: 5px 9px; border-radius: 999px; white-space: nowrap;
               background: var(--tip-bg); color: var(--text); font: 500 12px/1.2 var(--font-body); pointer-events: none; }
+  #chat:has(#log:empty) .goo .tip { padding-inline: 6px; }
   /* 보내기(↑)·정지(■): 흰 원형 버튼, 입력창 안 오른쪽 아래 */
   #send { position: absolute; right: 10px; bottom: 10px; z-index: 4; width: 36px; height: 36px; padding: 0; border-radius: 50%;
           display: flex; align-items: center; justify-content: center; background: #fff; color: #0b0b0d;

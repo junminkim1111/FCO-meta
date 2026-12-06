@@ -5,6 +5,7 @@ import { mountOrb } from "/static/orb.js"; // 생각 중 오브
 import { eyeTracker } from "/static/eye-tracker.js"; // 챗봇 칸 제목의 봇 아바타 (Bencho, MIT)
 import { renderMarkdown } from "/static/md.js"; // 답의 마크다운 표시
 import { mountGooMenu } from "/static/goo-menu.js"; // 입력창 + → @ 내 팀 · # 스쿼드 피드
+import { mountWordRoll } from "/static/word-roll.js";
 // 답 끝의 "다음 질문: …" 줄은 답에서 빼고 입력창에 흐리게 채운다 (Tab으로 그대로 보낸다) → [본문, 다음 질문 또는 null]
 const NEXT_Q = /(?:\n|[ \t])[ \t>*_#-]*다음 질문\s*[:：][ \t*_]*([^\n]*?)[ \t*_]*$/;
 const CHOICES = /(?:^|\n)[ \t>*_#-]*선택지\s*[:：][ \t*_]*([^\n]*?)[ \t*_]*(?=\n|$)/;
@@ -418,6 +419,9 @@ function appendChatMessage(node) {
     return;
   }
   const sub = $("chat-sub");
+  stopWordRoll();
+  gooMenu.close();
+  startChatNotices();
   if (matchMedia("(prefers-reduced-motion: reduce)").matches || !chatAvatar?.animate) {
     log.append(node);
     sub.animate?.([{ opacity: 0 }, { opacity: 1 }], 150);
@@ -425,7 +429,7 @@ function appendChatMessage(node) {
   }
 
   const start = chatAvatar.getBoundingClientRect();
-  const outgoing = [$("chat-greeting"), $("chat-examples")].map((element) => {
+  const outgoing = [$("chat-greeting"), $("chat-word-roll"), $("chat-examples")].map((element) => {
     const { fontSize, lineHeight } = getComputedStyle(element);
     return { element, rect: element.getBoundingClientRect(), fontSize, lineHeight };
   });
@@ -1112,7 +1116,7 @@ function showTeam(pending = null) {
   $("team-chip-name").ariaLabel = team?.view && !pending ? text + " 스쿼드 보기" : text;
   $("team-off").hidden = !!pending;
   $("team-chip").title = !pending && team ? team.label : "";
-  $("msg").style.textIndent = text ? `${$("team-chip").offsetWidth + 36}px` : ""; // 첫 줄 앞 + (30px) 자리까지
+  $("msg").style.setProperty("--team-chip-indent", text ? `${$("team-chip").offsetWidth + 6}px` : "");
 }
 $("team-chip-name").addEventListener("click", () => { if (team?.view) openSquad(team.view); });
 async function loadTeam() {
@@ -1154,7 +1158,7 @@ function dropTeam() {
 }
 $("msg").addEventListener("input", () => { const v = $("msg").value; if (v === "@" || v === "#") { $("msg").value = ""; openTeamBox(v); } });
 // 입력창의 + (구 메뉴): @·#를 몰라도 팀 불러오기를 찾을 수 있게
-mountGooMenu($("goo"), [
+const gooMenu = mountGooMenu($("goo"), [
   { mark: "@", label: "구단주명으로 내 팀", run: () => openTeamBox("@") },
   { mark: "#", label: "스쿼드 피드 ID로", run: () => openTeamBox("#") },
 ]);
@@ -1277,6 +1281,13 @@ $("chat-form").addEventListener("submit", (ev) => {
 // 봇 아바타는 챗봇 칸 안에서 포인터를 따라 보고, 누르면 표정으로 반응한다.
 chatAvatar = eyeTracker({ size: 36, shape: "Hex flat", eyeScale: 1.35, follow: 25, within: "#chat", label: "FCLM" });
 $("chat-avatar").replaceWith(chatAvatar);
+const stopWordRoll = mountWordRoll($("chat-word-roll"), [
+  { text: "스쿼드", color: "var(--accent)" },
+  { text: "신규 특성", color: "#fbbf24" },
+  { text: "선수", color: "#f9a8d4" },
+  { text: "포메이션", color: "#7dd3fc" },
+  { text: "경기력", color: "#86efac" },
+]);
 $("msg").addEventListener("input", () => chatAvatar.peek($("msg"))); // 질문을 입력하는 동안 입력창을 내려다본다
 for (const button of $("chat-examples").querySelectorAll("button")) {
   button.addEventListener("click", () => {
@@ -1287,20 +1298,38 @@ for (const button of $("chat-examples").querySelectorAll("button")) {
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
 }
-{ // 제목 옆 안내 문구: 10초마다 다음 문구로
+const pickLine = (lines) => lines[Math.floor(Math.random() * lines.length)];
+const loadLines = (url) => fetch(url).then((r) => r.ok ? r.text() : "").then(
+  (text) => text.split("\n").map((line) => line.trim()).filter(Boolean),
+);
+loadLines("/static/examples.txt").then((examples) => {
+  if (examples.length) $("chat-random-example").textContent = pickLine(examples);
+}).catch(() => {});
+
+let chatGuides = [];
+loadLines("/static/hints.txt").then((lines) => {
+  const start = lines.indexOf("# 가이드");
+  if (start < 0) return;
+  const end = lines.findIndex((line, index) => index > start && line.startsWith("# "));
+  chatGuides = lines.slice(start + 1, end < 0 ? undefined : end);
+}).catch(() => {});
+
+function startChatNotices() {
   const sub = $("chat-sub");
-  const lines = [sub.textContent, "시세와 게임 데이터는 수집한 시각 기준이라 이적시장에 따라 조금 다를 수 있어요.",
-    "FCLM도 틀릴 수 있어요. 중요한 정보는 한 번 더 확인해 주세요."];
-  let i = 0;
+  const lines = ["시세와 게임 데이터는 수집한 시각 기준이라 이적시장에 따라 조금 다를 수 있어요.",
+    "FCLM도 틀릴 수 있어요. 중요한 정보는 한 번 더 확인해 주세요.", null];
+  let i = -1;
   setInterval(() => { // 흐려지며 살짝 위로 빠지고, 다음 문구가 아래에서 떠오른다 (CSS #chat-sub)
+    i = (i + 1) % lines.length;
+    if (i === 2 && !chatGuides.length) i = 0;
     sub.classList.add("out");
     setTimeout(() => {
-      sub.textContent = lines[i = (i + 1) % lines.length];
+      sub.textContent = lines[i] ?? pickLine(chatGuides);
       sub.classList.replace("out", "in");
       void sub.offsetWidth; // 'in' 자리에서 시작해 제자리로 돌아오게
       sub.classList.remove("in");
     }, 300);
-  }, 10000);
+  }, 20000);
 }
 
 mountPills($("dist-mode"), [{ value: "formation", label: "포메이션 분포" }, { value: "team", label: "팀컬러 분포" }], {

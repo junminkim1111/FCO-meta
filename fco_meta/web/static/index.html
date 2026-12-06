@@ -70,10 +70,14 @@
   <a class="guide-link" href="/guide">FCLM이 처음이라면?<span class="guide-bubble" aria-hidden="true" hidden><b>FCLM이 처음인가요?</b><br>가이드에서 사용법을 확인해 보세요.<span class="gb-x" title="닫기">✕</span></span></a>
   <section id="chat" aria-labelledby="chat-title">
     <div id="chat-intro">
-      <h2 id="chat-title"><span id="chat-avatar">FCLM</span><span id="chat-greeting">안녕하세요, 구단주님!</span><span class="stat" id="chat-sub">AI가 데이터로 선수와 스쿼드를 추천해요</span></h2>
+      <h2 id="chat-title"><span id="chat-avatar">FCLM</span><span id="chat-greeting">구단주님, 안녕하세요!</span><span class="stat" id="chat-sub">AI가 데이터로 선수와 스쿼드를 추천해요</span></h2>
+      <button type="button" id="chat-word-roll" aria-label="스쿼드 고민, 제가 해결해드릴게요. 다음 주제 보기">
+        <span class="roll-slot" aria-hidden="true"><span class="roll-word">스쿼드</span></span>
+        <span aria-hidden="true">고민, 제가 해결해드릴게요.</span>
+      </button>
       <div id="chat-examples" role="group" aria-label="예시 질문">
         <button type="button" id="chat-context-example">요즘 랭커들은 어떤 포메이션을 많이 써?</button>
-        <button type="button">가성비 좋은 볼란치를 추천해 줘.</button>
+        <button type="button" id="chat-random-example">가성비 좋은 볼란치를 추천해 줘.</button>
       </div>
     </div>
     <div id="log" aria-live="polite"></div>
