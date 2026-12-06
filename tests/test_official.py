@@ -2,7 +2,7 @@ import sqlite3
 from datetime import datetime
 
 from fco_meta.config import KST
-from fco_meta.official import collect, lookup
+from fco_meta.official import collect, lookup, source_url
 
 NOW = datetime(2026, 12, 5, 1, tzinfo=KST)
 EVENTS = """<div class="list_wrap"><div class="tbody">
@@ -94,3 +94,9 @@ def test_inven_reviews_drop_ads_links_and_one_liners():
     out = inven_reviews(877041236, xml=xml)
     assert out["source"] == "https://fifaonline4.inven.co.kr/dataninfo/player/?code=877041236"
     assert [r["text"] for r in out["reviews"]] == ["spt,uc 둘다 10카 써보고 느낀점 체감은 uc가 압살", "9카 후기 > 빠따 좋고 아크로 잘 터짐"]
+
+
+
+def test_notice_identity_survives_pagination():
+    path = "/news/notice/view?n4ArticleSN=6390"
+    assert source_url(path + "&n4PageNo=2&emSearchType=Title") == source_url(path)

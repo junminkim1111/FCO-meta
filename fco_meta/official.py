@@ -42,6 +42,8 @@ def source_url(href):
         return ""
     args = [(k.lower() if k.lower() == "n4articlesn" else k, v)
             for k, v in parse_qsl(url.query) if not k.lower().startswith("utm_")]
+    if url.path.lower().startswith("/news/") and any(k == "n4articlesn" for k, _ in args):
+        args = [(k, v) for k, v in args if k == "n4articlesn"]
     return urlunsplit(("https", url.netloc.lower(), url.path, urlencode(args), ""))
 
 
