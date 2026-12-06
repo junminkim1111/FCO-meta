@@ -1,7 +1,6 @@
 
 import { mountSpringInput } from "/static/spring-input.js";
 import { traceBox } from "/static/trace.js";
-import { mountOrb } from "/static/orb.js"; // 생각 중 오브
 import { eyeTracker } from "/static/eye-tracker.js"; // 챗봇 칸 제목의 봇 아바타 (Bencho, MIT)
 import { renderMarkdown } from "/static/md.js"; // 답의 마크다운 표시
 import { mountGooMenu } from "/static/goo-menu.js"; // 입력창 + → @ 내 팀 · # 스쿼드 피드
@@ -10,9 +9,7 @@ const NEXT_Q = /(?:\n|[ \t])[ \t>*_#-]*다음 질문\s*[:：][ \t*_]*([^\n]*?)[ 
 const CHOICES = /(?:^|\n)[ \t>*_#-]*선택지\s*[:：][ \t*_]*([^\n]*?)[ \t*_]*(?=\n|$)/;
 const splitChoices = (text) => { const m = text.match(CHOICES); if (!m) return [text, null]; const c = m[1].split("|").map((x) => x.replace(/^[ "“'*_]+|[ "”'*_]+$/g, "")).filter(Boolean); return [text.slice(0, m.index) + text.slice(m.index + m[0].length), c.length ? c : null]; };
 const splitNext = (text) => { const m = text.match(NEXT_Q); return m ? [text.slice(0, m.index), m[1].replace(/^["“]|["”]$/g, "").trim() || null] : [text, null]; };
-import { mountBeam } from "/static/beam.js"; // 답을 기다리는 동안 입력창 테두리를 도는 빛
 const $ = (id) => document.getElementById(id);
-const beam = mountBeam($("msg-beam"));
 
 const el = (tag, props = {}, ...children) => {
   const node = document.createElement(tag);
@@ -572,7 +569,6 @@ function setBusy(ctrl) {
   inflight = ctrl;
   chatAvatar?.setWorking(!!ctrl);
   setHint("");
-  beam.set(!!ctrl);
   $("send").type = ctrl ? "button" : "submit";
   $("send").toggleAttribute("data-busy", !!ctrl); // 위쪽 화살표 ↔ 정지 사각형
   $("send").setAttribute("aria-label", ctrl ? "답 멈추기" : "보내기");
@@ -582,22 +578,20 @@ $("send").addEventListener("click", (ev) => {
   ev.preventDefault(); // 취소하면 버튼이 곧바로 '보내기'로 돌아오므로, 이 클릭이 폼 제출까지 되지 않게 막는다
   inflight.abort();
 });
-// 반짝이는 문구. 새로 만들어도 빛이 지나가는 위치가 처음으로 튀지 않게 같은 시계에 맞춘다
-const shimmer = (text, cls = "") => {
-  const node = el("span", { class: ("shimmer " + cls).trim(), text });
-  node.style.animationDelay = `${-(performance.now() % 2200)}ms, 0s`;
-  return node;
-};
-// 답을 기다리는 말풍선: 오브 + "랭커 데이터를 살펴보고 있어요…". 멈추는 함수를 돌려준다
+// 기다리는 문구 한 줄 (도구가 바뀌면 새 줄이 떠오르고 이전 줄은 흐려진다)
+const waitText = (text, cls = "") => el("span", { class: ("wait " + cls).trim(), text });
+// 화면 낭독기용 상태 한 줄: 답 칸(#log)은 답을 쓰는 동안 aria-busy라 읽지 않고, 이 줄만 읽는다
+const say_status = (text) => { $("chat-status").textContent = text; };
+// 답을 기다리는 말풍선: "랭커 데이터를 살펴보고 있어요…". 멈추는 함수를 돌려준다
 function thinking(bubble) {
   bubble.className = "msg bot pending";
   bubble.title = "답을 만드는 동안 왼쪽 포메이션을 둘러보세요";
-  return orbStatus(bubble);
+  return waitStatus(bubble);
 }
-function orbStatus(box) {
-  const canvas = el("canvas", { ariaHidden: "true" });
-  box.replaceChildren(canvas, el("span", { class: "status" }, shimmer(THINKING)));
-  return mountOrb(canvas, "connecting", 20);
+function waitStatus(box) {
+  box.replaceChildren(el("span", { class: "status" }, waitText(THINKING)));
+  say_status(THINKING);
+  return () => {};
 }
 // 서버는 답을 몇 단어씩 묶어 보낸다(/api/chat, 한 줄에 JSON 이벤트 하나). 받은 글은 프레임마다 몇 글자씩 풀어 그린다
 async function send(text) {
@@ -613,12 +607,14 @@ async function send(text) {
   const bubble = el("div");
   $("log").append(bubble);
   pinQuestion(question, trace?.element, bubble);
-  // /trace를 켜면 오브와 기다리는 문구는 말풍선 대신 trace 머리줄에 (답이 다 써질 때까지)
-  const head = trace?.head, stopHead = head && orbStatus(head);
+  // /trace를 켜면 기다리는 문구는 말풍선 대신 trace 머리줄에 (답이 다 써질 때까지)
+  const head = trace?.head, stopHead = head && waitStatus(head);
   const wait = () => head ? (bubble.className = "", bubble.replaceChildren(), () => {}) : thinking(bubble);
   let traceOutcome = "error", failed = null;
-  const finishTrace = () => { stopHead?.(); trace?.finish(ctrl.signal.aborted ? "cancelled" : traceOutcome); };
-  let stopOrb = wait(), answer = "", shown = 0, frame = 0, answerId = null, squad = false, built = null, mine = null;
+  const idle = () => { $("log").ariaBusy = "false"; say_status(""); }; // 답이 다 써졌거나 실패: 답 칸을 다시 읽게
+  const finishTrace = () => { stopHead?.(); trace?.finish(ctrl.signal.aborted ? "cancelled" : traceOutcome); idle(); };
+  $("log").ariaBusy = "true";
+  let stopWait = wait(), answer = "", shown = 0, frame = 0, answerId = null, squad = false, built = null, mine = null;
   const views = new Map();
   let comparison = null;
   const links = new Set(); // 도구 결과에 있던 주소 (서버 links 이벤트)
@@ -643,14 +639,15 @@ async function send(text) {
     const text = line === RECHECK ? line : waited >= 90 ? ALMOST : waited >= 60 ? longWait : line;
     const box = (head || bubble).querySelector(".status"), node = box?.lastElementChild; // 답이 나오기 시작했으면 없다
     if (!node || node.textContent === text) return;
-    node.className = "shimmer out"; // 이전 문구는 흐려지며 사라지고 새 문구가 떠오른다
+    node.className = "wait out"; // 이전 문구는 흐려지며 사라지고 새 문구가 떠오른다
     node.ariaHidden = "true";
     node.addEventListener("animationend", (e) => e.animationName === "status-out" && node.remove());
-    box.append(shimmer(text, "fresh"));
+    box.append(waitText(text, "fresh"));
+    say_status(text);
   };
   const timers = [60, 90].map((sec) => setTimeout(() => status(waitLine), sec * 1000));
   const grow = (piece) => {
-    if (stopOrb) { stopOrb(); stopOrb = null; bubble.className = "msg bot arrive"; bubble.removeAttribute("title"); bubble.replaceChildren(); }
+    if (stopWait) { stopWait(); stopWait = null; bubble.className = "msg bot arrive"; bubble.removeAttribute("title"); bubble.replaceChildren(); }
     answer += piece;
     if (!frame) frame = requestAnimationFrame(draw);
   };
@@ -705,11 +702,11 @@ async function send(text) {
         if (ev.type === "start") sessionId = ev.session_id ?? sessionId;
         else if (ev.type === "done") { answerId = ev.id || null; squad = !!ev.squad; traceOutcome = ev.error ? "error" : "done"; } // 끝까지 받은 답에만 온다 (좋아요·아쉬워요가 이 id로 간다)
         else if (ev.type === "delta") { trace?.writing(); grow(ev.text); }
-        else if (ev.type === "tool" && stopOrb) status(TOOL_STATUS[ev.name]?.(ev.args || {}) || THINKING); // 기다리는 중이면 문구를 그 도구에 맞게
-        else if (ev.type === "reset" && !stopOrb) { // 도구를 부르기 전에 쓴 글 → 지우고 다시 기다린다
+        else if (ev.type === "tool" && stopWait) status(TOOL_STATUS[ev.name]?.(ev.args || {}) || THINKING); // 기다리는 중이면 문구를 그 도구에 맞게
+        else if (ev.type === "reset" && !stopWait) { // 도구를 부르기 전에 쓴 글 → 지우고 다시 기다린다
           cancelAnimationFrame(frame);
           answer = "", shown = 0, frame = 0;
-          stopOrb = wait();
+          stopWait = wait();
           status(THINKING); // 1분이 넘었으면 오래 걸린다는 안내로
         }
       }
@@ -728,7 +725,7 @@ async function send(text) {
   if (!frame) $("jump").hidden = true;
   if (mine && shownSquad === mine) built || mine.players.length ? squadStatus(null) : showSquad(null); // 다 짰거나 원래 있던 스쿼드면 진행 문구만 떼고, 빈 칸이면 닫는다
   if (ctrl.signal.aborted && !answer) {
-    stopOrb();
+    stopWait();
     bubble.removeAttribute("title");
     bubble.className = "msg bot cancelled";
     bubble.textContent = "답을 멈췄어요.";
@@ -737,8 +734,9 @@ async function send(text) {
   }
   if (ctrl.signal.aborted) grow("\n\n*(여기서 멈췄어요)*");
   else if (!answer) { // 답 없이 끝남: 답과 다른 모양의 오류 말풍선 (화면 낭독기에도 바로 알린다)
-    stopOrb?.(); stopOrb = null;
+    stopWait?.(); stopWait = null;
     bubble.removeAttribute("title");
+    idle(); // 경고가 aria-busy에 묻히지 않게 먼저 푼다
     bubble.className = "msg bot error";
     bubble.role = "alert";
     bubble.textContent = failed ? failText(failed) : "답을 받지 못했어요.";
