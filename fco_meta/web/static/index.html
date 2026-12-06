@@ -77,7 +77,8 @@
       </button>
       <div id="chat-examples" role="group" aria-label="예시 질문">
         <button type="button" id="chat-context-example">요즘 랭커들은 어떤 포메이션을 많이 써?</button>
-        <button type="button" id="chat-random-example">가성비 좋은 볼란치를 추천해 줘.</button>
+        <button type="button" data-random-example>가성비 좋은 볼란치를 추천해 줘.</button>
+        <button type="button" data-random-example>대한민국 팀컬러로 100억 스쿼드를 짜 줘.</button>
       </div>
     </div>
     <div id="log" aria-live="polite"></div>
@@ -100,7 +101,7 @@
         <div id="goo" class="goo"></div>
         <div id="msg-beam">
           <span id="team-chip" hidden><button type="button" id="team-chip-name" disabled></button><button type="button" id="team-off" aria-label="팀 떼기">✕</button></span>
-          <input type="text" id="msg" aria-label="질문" enterkeyhint="send" maxlength="500">
+          <input type="text" id="msg" aria-label="질문" placeholder="무엇이든 물어보세요" enterkeyhint="send" maxlength="500">
           <button type="submit" id="send" aria-label="보내기" disabled><svg class="i-send" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5"/></svg><svg class="i-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/></svg></button>
         </div>
       </div>

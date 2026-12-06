@@ -79,7 +79,7 @@ export function mountWordRoll(button, topics) {
 
   function schedule() {
     clearTimeout(timer);
-    if (!reduced.matches && index < lastIndex) timer = setTimeout(next, 3000);
+    if (!reduced.matches && index < lastIndex) timer = setTimeout(next, 2000);
   }
 
   function next() {

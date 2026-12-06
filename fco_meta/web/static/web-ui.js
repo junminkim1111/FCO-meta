@@ -26,14 +26,15 @@ const el = (tag, props = {}, ...children) => {
 const pct = (x) => (x * 100).toFixed(1) + "%";
 const season = (s) => (s || "?").split(" (")[0];
 // "194억 7,800만" → "195억", "1조 2,345억 6,000만" → "1조 2,346억" (억 단위로 반올림). 1억이 안 되거나 못 읽으면 그대로
-const toEok = (s) => {
+const toEok = (s, minEok = 1) => {
   const m = String(s ?? "").replace(/,/g, "").match(/^(?:(\d+)조)?\s*(?:(\d+)억)?\s*(?:(\d+)만)?/);
   const man = m ? (+m[1] || 0) * 1e8 + (+m[2] || 0) * 1e4 + (+m[3] || 0) : 0;
-  if (man < 1e4) return s;
+  if (man < minEok * 1e4) return s;
   const eok = Math.round(man / 1e4), jo = Math.floor(eok / 1e4), rest = eok % 1e4;
   return jo ? `${jo}조${rest ? ` ${rest.toLocaleString()}억` : ""}` : `${eok.toLocaleString()}억`;
 };
 const toMan = (s) => (s == null ? s : String(s).replace(/([조억만])\s+[\d,]+$/, "$1")); // "15억 4,123만 3,000" → "15억 4,123만", "15억 3,000" → "15억" (만 단위 미만은 버린다)
+const squadPrice = (sq) => toMan(sq?.recommended ? toEok(sq.price, 100) : sq?.price);
 
 async function failure(res) {
   const d = (await res.json().catch(() => ({}))).detail;
@@ -1020,12 +1021,13 @@ function showSquad(sq, { status = null, prev = null } = {}) {
   }
   const [firstColor] = (sq.team_color || "").split(" · ");
   const mainColor = / 케미 \d+명$/.test(firstColor) ? "" : plain(firstColor.replace(/(?: 단일팀)? \d+명$/, ""));
+  const price = squadPrice(sq);
   const tiles = el("div", { class: "tiles" }, tile("팀컬러", mainColor || (sq.players.length ? "없음" : "-"), ""),
-                  tile("포메이션", sq.formation || "-", ""), tile("총 금액", toMan(sq.price) || "-", ""),
+                  tile("포메이션", sq.formation || "-", ""), tile("총 금액", price || "-", ""),
                   tile("총 급여", sq.salary != null ? String(sq.salary) : "-", ""));
   // 짜는 중에 값이 바뀌면 금액·급여 숫자를 굴린다 (다시 열 때나 움직임 줄이기 설정이면 그냥 보인다)
   if (status && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
-    [[2, toMan(sq.price), toMan(prev?.price)], [3, sq.salary, prev?.salary]].forEach(([i, now, was]) => {
+    [[2, price, squadPrice(prev)], [3, sq.salary, prev?.salary]].forEach(([i, now, was]) => {
       if (now == null || String(now) === String(was ?? "")) return;
       tiles.children[i].querySelector(".val").replaceChildren(roll(String(now), String(was ?? "")));
     });
@@ -1291,7 +1293,7 @@ const stopWordRoll = mountWordRoll($("chat-word-roll"), [
   { text: "선수", color: "#f9a8d4" },
   { text: "포메이션", color: "#7dd3fc" },
   { text: "경기력", color: "#86efac" },
-  { text: "FC온라인", color: "var(--accent)" },
+  { text: "FC온라인", color: "#fdba74" },
 ]);
 $("msg").addEventListener("input", () => chatAvatar.peek($("msg"))); // 질문을 입력하는 동안 입력창을 내려다본다
 for (const button of $("chat-examples").querySelectorAll("button")) {
@@ -1308,7 +1310,14 @@ const loadLines = (url) => fetch(url).then((r) => r.ok ? r.text() : "").then(
   (text) => text.split("\n").map((line) => line.trim()).filter(Boolean),
 );
 loadLines("/static/examples.txt").then((examples) => {
-  if (examples.length) $("chat-random-example").textContent = pickLine(examples);
+  const buttons = $("chat-examples").querySelectorAll("[data-random-example]");
+  const pool = [...new Set(examples)];
+  if (pool.length < buttons.length) return;
+  for (const button of buttons) {
+    const question = pickLine(pool);
+    button.textContent = question;
+    pool.splice(pool.indexOf(question), 1);
+  }
 }).catch(() => {});
 
 let chatGuides = [];

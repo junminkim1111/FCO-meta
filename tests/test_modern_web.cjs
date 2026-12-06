@@ -83,6 +83,12 @@ const tooltip = source.split('// --- tooltip ---')[1].split('// --- 분포:')[0]
       assert.equal(await page.locator('#markdown-test strong').textContent(), '64.3%');
       assert.equal(await page.locator('#markdown-test table').count(), 1);
       assert.equal(await page.locator('#markdown-test img, #markdown-test script, #markdown-test [onerror], #markdown-test [href^="javascript:"]').count(), 0);
+      await page.evaluate(async () => {
+        const { renderMarkdown } = await import('/static/md.js');
+        renderMarkdown(document.getElementById('markdown-test'), '1~2000위 · 2001~4000위 · ~~이전 순위~~');
+      });
+      assert.equal((await page.locator('#markdown-test').textContent()).trim(), '1~2000위 · 2001~4000위 · 이전 순위');
+      assert.deepEqual(await page.locator('#markdown-test del').allTextContents(), ['이전 순위']);
       assert.equal(await page.evaluate(() => window.xss), undefined);
       assert.deepEqual(errors, []);
       // Native and fallback backdrop dismissal, without loading any logs.

@@ -6,6 +6,12 @@ marked.setOptions({ gfm: true, breaks: true }); // 줄바꿈 한 번도 그대�
 // 한국어 굵게: 표준 규칙은 "**64.3%**로"처럼 닫는 ** 앞이 문장부호이고 뒤에 글자(조사)가 붙으면 굵게 보지 않는다.
 // ** 사이 글만 보고 굵게 만든다 (안쪽 글은 평소처럼 해석).
 marked.use({
+  tokenizer: {
+    del(src) {
+      // 순위 범위의 물결표는 그대로 두고, ~~로 시작할 때만 기본 취소선 규칙을 쓴다.
+      if (src.startsWith("~~")) return false;
+    },
+  },
   extensions: [{
     name: "strongKo",
     level: "inline",
