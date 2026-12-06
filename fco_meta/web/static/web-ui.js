@@ -98,6 +98,12 @@ let selected = null;
 
 function markSelected() {
   for (const b of $("fchart").querySelectorAll(".row")) b.classList.toggle("sel", b.dataset.key === selected);
+  const example = $("chat-context-example");
+  if (mode === "formation") {
+    example.textContent = selected ? `${selected} 포메이션 어때?` : "요즘 랭커들은 어떤 포메이션을 많이 써?";
+  } else {
+    example.textContent = selected ? `${plain(selected)} 스쿼드 짜줘.` : "랭커들이 많이 쓰는 팀컬러를 알려 줘.";
+  }
 }
 
 // 팀컬러 엠블럼·국기 (넥슨 CDN). 모르거나 못 불러오면 같은 크기 빈 자리로 둬서 이름 줄을 맞춘다
@@ -130,7 +136,7 @@ async function loadChart() {
         el("span", { class: "track" }, el("span", { style: `width:${(r.share / max) * 100}%` })),
         el("span", { class: "v", text: pct(r.share) }));
       row.dataset.key = key;
-      row.addEventListener("click", () => showDetail(key));
+      row.addEventListener("click", () => { if (mode === want) showDetail(key); });
       rows.push(row);
     }
     if (shown.length > MAX_BARS) {
@@ -404,9 +410,58 @@ async function showDetail(name) {
 
 // --- chat ---
 let sessionId = null;
+function appendChatMessage(node) {
+  const log = $("log");
+  if (log.childElementCount) {
+    log.append(node);
+    return;
+  }
+  const sub = $("chat-sub");
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches || !chatAvatar?.animate) {
+    log.append(node);
+    sub.animate?.([{ opacity: 0 }, { opacity: 1 }], 150);
+    return;
+  }
+
+  const start = chatAvatar.getBoundingClientRect();
+  const outgoing = [$("chat-greeting"), $("chat-examples")].map((element) => {
+    const { fontSize, lineHeight } = getComputedStyle(element);
+    return { element, rect: element.getBoundingClientRect(), fontSize, lineHeight };
+  });
+  log.append(node);
+
+  // 대화 레이아웃은 바로 적용하고, 아바타만 이전 위치와 크기에서 이동시킨다.
+  const end = chatAvatar.getBoundingClientRect();
+  chatAvatar.animate([
+    { transform: `translate(${start.left - end.left}px, ${start.top - end.top}px) scale(${start.width / end.width})`, transformOrigin: "top left" },
+    { transform: "none", transformOrigin: "top left" },
+  ], { duration: 420, easing: "cubic-bezier(.25, .8, .25, 1)" });
+
+  const chat = $("chat"), frame = chat.getBoundingClientRect();
+  for (const { element, rect, fontSize, lineHeight } of outgoing) {
+    element.inert = true;
+    element.classList.add("leaving");
+    Object.assign(element.style, {
+      left: `${rect.left - frame.left - chat.clientLeft}px`,
+      top: `${rect.top - frame.top - chat.clientTop}px`,
+      width: `${rect.width}px`, fontSize, lineHeight,
+    });
+    const fade = element.animate([{ opacity: 1 }, { opacity: 0, translate: "0 6px" }],
+                                 { duration: 180, easing: "ease-out", fill: "forwards" });
+    const cleanup = () => {
+      element.classList.remove("leaving");
+      element.removeAttribute("style");
+      element.inert = false;
+      fade.cancel();
+    };
+    fade.finished.then(cleanup, cleanup);
+  }
+  sub.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 220, delay: 145, fill: "backwards" });
+  log.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 160, delay: 155, fill: "backwards" });
+}
 const say = (who, text) => {
   const node = el("div", { class: "msg " + who, text });
-  $("log").append(node);
+  appendChatMessage(node);
   $("log").scrollTop = $("log").scrollHeight;
   return node;
 };
@@ -514,7 +569,7 @@ let chatAvatar = null; // 제목의 봇 아바타: 답을 만드는 동안 '작�
 function setBusy(ctrl) {
   inflight = ctrl;
   chatAvatar?.setWorking(!!ctrl);
-  setHint(ctrl ? "" : DEFAULT_HINT); // 답을 만드는 동안엔 비우고, 끝나면 기본 안내 (send가 답의 다음 질문으로 덮어쓴다). 무작위 예시는 대화 전 첫 화면만
+  setHint("");
   beam.set(!!ctrl);
   $("send").type = ctrl ? "button" : "submit";
   $("send").toggleAttribute("data-busy", !!ctrl); // 위쪽 화살표 ↔ 정지 사각형
@@ -545,11 +600,11 @@ function orbStatus(box) {
 // 서버는 답을 몇 단어씩 묶어 보낸다(/api/chat, 한 줄에 JSON 이벤트 하나). 받은 글은 프레임마다 몇 글자씩 풀어 그린다
 async function send(text) {
   if (inflight) return;
-  $("msg").rows = 1; // 질문을 보내면 입력창은 한 줄로
   const ctrl = new AbortController();
   setBusy(ctrl);
   document.querySelector("#log .quiz:not(.leaving)")?.remove(); // 카드에서 보낸 것이면 카드가 스스로 접히며 사라진다
   const question = mention(say("me", text));
+  $("msg").rows = 1; // 첫 화면의 위치를 읽은 뒤 입력창을 한 줄로 줄인다
   const used = model, mode = modeOf(used); // 답 도중에 모델을 바꿔도 이 답의 표시는 그대로
   const trace = traceOn ? traceBox() : null;
   if (trace) $("log").append(trace.element);
@@ -681,7 +736,7 @@ async function send(text) {
   else if (!answer) grow("답을 받지 못했어요. 다시 물어봐 주세요.");
   const [body, choices] = splitChoices(answer);
   const next = !ctrl.signal.aborted && splitNext(body)[1];
-  if (next) setHint(next, true); // 다음 질문이 없으면 기본 안내 그대로 (대화와 상관없는 예시를 띄우지 않는다)
+  if (next) setHint(next, true);
   if (used) bubble.after(el("div", { class: "applied", text: modelText(used) }));
   if (answerId && !ctrl.signal.aborted && Math.random() < RATE_CHANCE) bubble.after(rateRow(answerId));
   if (answerId && !ctrl.signal.aborted && (squad || views.size)) {
@@ -1030,19 +1085,8 @@ $("msg").addEventListener("keydown", (ev) => { // Enter는 보내기, Shift+Ente
     $("msg").dispatchEvent(new Event("input"));
   }
 });
-// 입력창 안내: 20% 가이드, 10% 홍보(static/hints.txt의 '# 가이드'·'# 홍보' 아래 줄), 70% 예시 질문(static/examples.txt) 중 하나.
-// 칸이 비어 있으면 예시 질문으로. Tab으로 채우는 건 예시 질문만
-const DEFAULT_HINT = $("msg").placeholder; // 예시를 못 불러왔을 때 ("무엇이든 물어보세요")
-let examples = [], hints = { 가이드: [], 홍보: [] }, tabFill = "";
-const pick = (list) => list[Math.floor(Math.random() * list.length)];
+let tabFill = "";
 function setHint(text, fill = false) { $("msg").placeholder = text; tabFill = fill ? text : ""; }
-function randomHint() {
-  const r = Math.random();
-  const own = r < 0.2 ? hints.가이드 : r < 0.3 ? hints.홍보 : [];
-  if (own.length) return setHint(pick(own));
-  if (!examples.length) return setHint(DEFAULT_HINT);
-  setHint(pick(examples), true);
-}
 // @닉네임: 빈 입력창에 @를 치면 위에 작은 칸이 뜨고, 그 유저의 최근 경기 선발 11명을 불러와 다음 질문에 붙인다 (멘션처럼 그 질문 한 번)
 // #피드ID: 같은 칸으로 스쿼드메이커 피드의 선발 11명을 붙인다
 let team = null; // 붙인 팀 { nickname, mention, label }
@@ -1141,7 +1185,7 @@ function adminPrompt() {
     if (res && res.status === 403) for (const c of form.querySelectorAll("input, button")) c.disabled = true;
     else input.select();
   });
-  $("log").append(form);
+  appendChatMessage(form);
   $("log").scrollTop = $("log").scrollHeight;
   input.focus();
 }
@@ -1202,7 +1246,7 @@ function command(text) {
   invalidCommand();
 }
 function invalidCommand() {
-  $("log").append(el("div", { class: "msg bot note" }, el("em", { text: "invalid command." })));
+  appendChatMessage(el("div", { class: "msg bot note" }, el("em", { text: "invalid command." })));
   $("log").scrollTop = $("log").scrollHeight;
 }
 
@@ -1224,20 +1268,19 @@ $("chat-form").addEventListener("submit", (ev) => {
   if (text.startsWith("/")) return command(text);
   send(text);
 });
-const lines = (url) => fetch(url).then((r) => r.text()).then((t) => t.split("\n").map((q) => q.trim()).filter(Boolean));
-Promise.all([lines("/static/examples.txt"), lines("/static/hints.txt").catch(() => [])]).then(([ex, hs]) => {
-  examples = ex;
-  let section = null;
-  for (const line of hs) {
-    if (line.startsWith("#")) section = hints[line.slice(1).trim()]; // '# 가이드' / '# 홍보'
-    else section?.push(line);
-  }
-  if (!inflight) randomHint();
-}).catch(() => {});
-// 'FCLM' 글자 자리에 봇 아바타: 챗봇 칸 안에서 포인터를 따라 보고, 누르면 말풍선 (스크립트가 안 돌면 글자 그대로)
+// 봇 아바타는 챗봇 칸 안에서 포인터를 따라 보고, 누르면 표정으로 반응한다.
 chatAvatar = eyeTracker({ size: 36, shape: "Hex flat", eyeScale: 1.35, follow: 25, within: "#chat", label: "FCLM" });
 $("chat-avatar").replaceWith(chatAvatar);
 $("msg").addEventListener("input", () => chatAvatar.peek($("msg"))); // 질문을 입력하는 동안 입력창을 내려다본다
+for (const button of $("chat-examples").querySelectorAll("button")) {
+  button.addEventListener("click", () => {
+    const input = $("msg");
+    input.value = button.textContent;
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
 { // 제목 옆 안내 문구: 10초마다 다음 문구로
   const sub = $("chat-sub");
   const lines = [sub.textContent, "시세와 게임 데이터는 수집한 시각 기준이라 이적시장에 따라 조금 다를 수 있어요.",
@@ -1256,7 +1299,7 @@ $("msg").addEventListener("input", () => chatAvatar.peek($("msg"))); // 질문�
 
 mountPills($("dist-mode"), [{ value: "formation", label: "포메이션 분포" }, { value: "team", label: "팀컬러 분포" }], {
   ariaLabel: "분포 보기 전환",
-  onChange: (v) => { mode = v; selected = null; loadChart(); },
+  onChange: (v) => { mode = v; selected = null; markSelected(); loadChart(); },
 });
 loadChart();
 

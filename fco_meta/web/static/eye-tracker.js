@@ -80,27 +80,6 @@ const TILT = 64;
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
-/* ── it talks back when you poke it ─────────────────────────
-   A press on the toy (never on the mark) opens a little chat
-   bubble off its lower right — the pet's bubble, same shape and
-   tints — types one short line into it a letter at a time,
-   holds it to be read, and folds it away. Never the same line
-   twice running. */
-// FCLM: 사이트가 한국어라 말풍선 문구도 한국어로
-const LINES = [
-  "안녕하세요!",
-  "콕.",
-  "간지러워요.",
-  "보고 있어요.",
-  "그만 찌르세요.",
-  "또요? 좋아요.",
-  "찾았다!",
-  "무엇이든 물어보세요.",
-];
-const TINTS = ["#3b5bff", "#179c52", "#e0307f"];
-const KEY_MS = 38;
-const HOLD_MS = 1500;
-
 /* ── the body, in three shapes ──────────────────────────────
    The eyes are worked out on a sphere whatever the body is, so
    the turn reads the same on all three; the body is only the
@@ -161,10 +140,11 @@ export function eyeTracker({
   const s = clamp(size, 16, 180);
   const clip = `eyt-clip-${++clips}`;
 
-  const root = document.createElement("div");
+  const root = document.createElement(idle ? "div" : "button");
   root.className = "eyt";
   root.style.setProperty("--eyt-size", `${s}px`);
-  root.setAttribute("role", "img");
+  if (idle) root.setAttribute("role", "img");
+  else root.type = "button";
   root.setAttribute("aria-label", label);
   const svg = document.createElementNS(NS, "svg");
   svg.setAttribute("class", "eyt-ball");
@@ -194,38 +174,19 @@ export function eyeTracker({
   const pokes = []; // FCLM: 최근 찌른 시각 — 1.2초 안에 세 번이면 어지러워한다
 
   if (!idle) {
-    svg.dataset.poke = "";
-    const say = document.createElement("span");
-    say.className = "eyt-say";
-    say.setAttribute("aria-live", "polite");
-    const typed = document.createElement("span");
-    const caret = document.createElement("span");
-    caret.className = "eyt-caret";
-    say.append(typed, caret);
-    root.append(say);
-    let turn = 0, lastLine = -1;
-    svg.addEventListener("click", async () => {
-      const mine = ++turn;
-      const pool = LINES.map((_, i) => i).filter((i) => i !== lastLine);
-      const i = pool[Math.floor(Math.random() * pool.length)];
-      lastLine = i;
-      let line = LINES[i];
+    root.addEventListener("click", () => {
+      wake();
       const at = performance.now();
       pokes.push(at);
       while (pokes.length && at - pokes[0] > 1200) pokes.shift();
-      if (pokes.length >= 3) { pokes.length = 0; dizzyUntil = at + 1800; line = "어지러워요…"; resume(); }
-      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-      say.style.setProperty("--tint", TINTS[Math.floor(Math.random() * TINTS.length)]);
-      typed.textContent = "";
-      say.dataset.on = "";
-      for (let k = 1; k <= line.length; k++) {
-        await wait(KEY_MS + Math.random() * 30);
-        if (mine !== turn) return;
-        typed.textContent = line.slice(0, k);
+      if (pokes.length >= 3) {
+        pokes.length = 0;
+        happyUntil = 0;
+        dizzyUntil = at + 1800;
+        resume();
+      } else if (at >= dizzyUntil) {
+        root.smile();
       }
-      await wait(HOLD_MS);
-      if (mine !== turn) return;
-      delete say.dataset.on;
     });
   }
 
