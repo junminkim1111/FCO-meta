@@ -203,8 +203,8 @@ export function eyeTracker({
   let sadUntil = 0; // 답변 중 오류: 눈꼬리가 처지고 아래를 본다
   let peekUntil = 0, peekEl = null; // 질문을 입력하는 동안 입력창을 내려다본다
   let shy = false; // 포인터를 올리면: 눈을 피하고 살짝 작아진다
-  let lastActive = performance.now(); // 30초 동안 아무 입력이 없으면 존다
-  const SLEEP_MS = 30000;
+  let lastActive = performance.now(); // 1분 동안 아무 입력이 없으면 존다
+  const SLEEP_MS = 60000;
   let wink = -1; // 이번 깜빡임에서 감는 눈 (-1 = 둘 다). 가끔 한쪽만 감아 윙크
   let mode = "";
   let raf = 0;

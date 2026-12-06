@@ -533,8 +533,8 @@ const TOOL_STATUS = {
   check_numbers: () => RECHECK, // 답에 조회 결과에 없는 수치가 있어 고쳐 쓰는 중
 };
 // 명령어 상태 (새로고침하면 처음으로): model = 모델 선택창에서 고른 것 (새로고침 전까지), /trace = 사고과정 표시 (한 번 더 치면 끔)
-let model = null, traceOn = true; // { key: "gpt" }, null이면 기본 (DeepSeek V4.1 Flash Eco). /trace는 기본으로 켬 (한 번 더 치면 끔, 새로고침하면 다시 켬)
-// 선택창의 모델: key → [서버 mode, 보이는 이름]. 이름은 모델명 대신 Standard(DeepSeek V4.1 Flash Eco) · Preview(GPT-6 Luna). 둘 다 생각 켬
+let model = null, traceOn = true; // { key: "gpt" }, null이면 기본 (Standard). /trace는 기본으로 켬 (한 번 더 치면 끔, 새로고침하면 다시 켬)
+// 선택창의 모델: key → [서버 mode, 보이는 이름]. 이름은 모델명 대신 Standard · Preview. 둘 다 생각 켬
 const MODELS = { deepseek: ["deep_r", "Standard"], gpt: ["luna_r", "Preview"] }; // 선택창 순서
 const DEFAULT_MODEL = "deepseek"; // 서버 mode auto가 답하는 모델 (선택창에 '기본' 표시)
 const modelText = (m) => `model: ${MODELS[m.key][1]}`;
@@ -571,6 +571,9 @@ fetch("/api/beta").then((r) => r.json()).then((b) => { beta = b.beta; betaClosed
 // 답을 기다리는 동안 보내기 버튼은 정지 버튼이 되고, 누르면 그 요청을 취소한다
 let inflight = null;
 let chatAvatar = null; // 제목의 봇 아바타: 답을 만드는 동안 '작업 중' 동작
+function updateSendButton() {
+  $("send").disabled = !inflight && !$("msg").value.trim();
+}
 function setBusy(ctrl) {
   inflight = ctrl;
   chatAvatar?.setWorking(!!ctrl);
@@ -579,6 +582,7 @@ function setBusy(ctrl) {
   $("send").type = ctrl ? "button" : "submit";
   $("send").toggleAttribute("data-busy", !!ctrl); // 위쪽 화살표 ↔ 정지 사각형
   $("send").setAttribute("aria-label", ctrl ? "답 멈추기" : "보내기");
+  updateSendButton();
 }
 $("send").addEventListener("click", (ev) => {
   if (!inflight) return;
@@ -609,7 +613,6 @@ async function send(text) {
   setBusy(ctrl);
   document.querySelector("#log .quiz:not(.leaving)")?.remove(); // 카드에서 보낸 것이면 카드가 스스로 접히며 사라진다
   const question = mention(say("me", text));
-  $("msg").rows = 1; // 첫 화면의 위치를 읽은 뒤 입력창을 한 줄로 줄인다
   const used = model, mode = modeOf(used); // 답 도중에 모델을 바꿔도 이 답의 표시는 그대로
   const trace = traceOn ? traceBox() : null;
   if (trace) $("log").append(trace.element);
@@ -1080,10 +1083,10 @@ function rateRow(id) {
   }
   return row;
 }
-$("msg").addEventListener("keydown", (ev) => { // Enter는 보내기, Shift+Enter는 줄바꿈 (한글 조합 중인 Enter는 무시)
-  if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
+$("msg").addEventListener("keydown", (ev) => { // Enter는 보내기 (한글 조합 중인 Enter는 무시)
+  if (ev.key === "Enter" && !ev.isComposing) {
     ev.preventDefault();
-    $("chat-form").requestSubmit();
+    if (!ev.shiftKey) $("chat-form").requestSubmit();
   } else if (ev.key === "Tab" && !ev.shiftKey && !$("msg").value && tabFill) {
     ev.preventDefault(); // 빈 입력창에서 Tab = 흐리게 보이는 예시 질문을 그대로 채운다 (Shift+Tab은 원래대로 이동)
     $("msg").value = tabFill;
@@ -1107,7 +1110,7 @@ function openTeamBox(mark = "@") {
   showTeam(mark); // 닉네임을 넣는 동안 입력창에는 같은 모양의 @(#)만
 }
 function closeTeamBox() { if (!$("team-box").hidden) { $("team-box").hidden = true; showTeam(); $("msg").focus(); } }
-// 입력창 첫 줄을 표시만큼 들여 써서 "@닉네임 질문…"처럼 보이게. pending = 닉네임을 넣는 중의 "@" (✕ 없음)
+// 입력창 앞에 "@닉네임"을 표시한다. pending = 닉네임을 넣는 중의 "@" (✕ 없음)
 function showTeam(pending = null) {
   const text = pending || (team ? team.mention : "");
   $("team-chip").hidden = !text;
@@ -1116,7 +1119,6 @@ function showTeam(pending = null) {
   $("team-chip-name").ariaLabel = team?.view && !pending ? text + " 스쿼드 보기" : text;
   $("team-off").hidden = !!pending;
   $("team-chip").title = !pending && team ? team.label : "";
-  $("msg").style.setProperty("--team-chip-indent", text ? `${$("team-chip").offsetWidth + 6}px` : "");
 }
 $("team-chip-name").addEventListener("click", () => { if (team?.view) openSquad(team.view); });
 async function loadTeam() {
@@ -1157,10 +1159,11 @@ function dropTeam() {
   team = null; showTeam(); $("msg").focus();
 }
 $("msg").addEventListener("input", () => { const v = $("msg").value; if (v === "@" || v === "#") { $("msg").value = ""; openTeamBox(v); } });
+$("msg").addEventListener("input", updateSendButton);
 // 입력창의 + (구 메뉴): @·#를 몰라도 팀 불러오기를 찾을 수 있게
 const gooMenu = mountGooMenu($("goo"), [
-  { mark: "@", label: "구단주명으로 내 팀", run: () => openTeamBox("@") },
-  { mark: "#", label: "스쿼드 피드 ID로", run: () => openTeamBox("#") },
+  { mark: "@", label: "구단주명으로 스쿼드 가져오기", run: () => openTeamBox("@") },
+  { mark: "#", label: "스쿼드 피드 ID로 스쿼드 가져오기", run: () => openTeamBox("#") },
 ]);
 $("msg").addEventListener("keydown", (ev) => { // 빈 입력창에서 지우기 = 팀 떼기
   if (ev.key === "Backspace" && team && !$("msg").value) dropTeam();
@@ -1203,7 +1206,7 @@ const note = (text) => say("bot note done", text); // 명령어가 적용됐다�
 $("model-cancel").addEventListener("click", () => $("model-dialog").close("no")); // 제출 버튼이 아니어야 창 안의 Enter가 '적용'이 된다
 // /model이나 명령어 목록에서 /model을 고르면 뜨는 선택창. 지금 설정이 골라져 있다
 async function pickModel() {
-  const dialog = $("model-dialog"), now = model || { key: DEFAULT_MODEL }; // 고르지 않았으면 기본 DeepSeek V4.1 Flash Eco
+  const dialog = $("model-dialog"), now = model || { key: DEFAULT_MODEL }; // 고르지 않았으면 기본 Standard
   $("model-opts").replaceChildren(...Object.entries(MODELS).map(([key, [, name]]) => el("label", { class: "opt" },
     el("input", { type: "radio", name: "model", value: key, checked: key === now.key }), el("b", { text: name }),
     key === DEFAULT_MODEL ? el("span", { class: "tag", text: "기본" }) : null)));
@@ -1275,6 +1278,7 @@ $("chat-form").addEventListener("submit", (ev) => {
   const text = $("msg").value.trim();
   if (!text || inflight) return; // 답을 기다리는 중에는 입력한 글을 그대로 둔다
   $("msg").value = "";
+  updateSendButton();
   if (text.startsWith("/")) return command(text);
   send(text);
 });

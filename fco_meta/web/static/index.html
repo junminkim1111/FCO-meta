@@ -67,7 +67,7 @@
 
   <div class="side">
   <div id="split" role="separator" aria-orientation="vertical" aria-label="채팅창 폭 조절" tabindex="0" aria-valuemin="0" aria-valuemax="45" aria-valuenow="45"></div>
-  <a class="guide-link" href="/guide">FCLM이 처음이라면?<span class="guide-bubble" aria-hidden="true" hidden><b>FCLM이 처음인가요?</b><br>가이드에서 사용법을 확인해 보세요.<span class="gb-x" title="닫기">✕</span></span></a>
+  <a class="guide-link" href="/guide">FCLM이 처음이라면?<span class="guide-bubble" aria-hidden="true" hidden>가이드에서 사용법을 확인해 보세요.<span class="gb-x" title="닫기">✕</span></span></a>
   <section id="chat" aria-labelledby="chat-title">
     <div id="chat-intro">
       <h2 id="chat-title"><span id="chat-avatar">FCLM</span><span id="chat-greeting">구단주님, 안녕하세요!</span><span class="stat" id="chat-sub">AI가 데이터로 선수와 스쿼드를 추천해요</span></h2>
@@ -96,8 +96,14 @@
         <button type="button" id="team-ok" aria-label="팀 불러오기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button></div>
         <span class="hint" id="team-hint" role="alert"></span></div>
       <button type="button" id="jump" aria-label="맨 아래로" hidden>…</button>
-      <div id="goo" class="goo"></div>
-      <div id="msg-beam"><span id="team-chip" hidden><button type="button" id="team-chip-name" disabled></button><button type="button" id="team-off" aria-label="팀 떼기">✕</button></span><textarea id="msg" aria-label="질문" rows="3" maxlength="500"></textarea><button type="submit" id="send" aria-label="보내기"><svg class="i-send" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5"/></svg><svg class="i-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/></svg></button></div>
+      <div class="chat-composer">
+        <div id="goo" class="goo"></div>
+        <div id="msg-beam">
+          <span id="team-chip" hidden><button type="button" id="team-chip-name" disabled></button><button type="button" id="team-off" aria-label="팀 떼기">✕</button></span>
+          <input type="text" id="msg" aria-label="질문" enterkeyhint="send" maxlength="500">
+          <button type="submit" id="send" aria-label="보내기" disabled><svg class="i-send" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5"/></svg><svg class="i-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/></svg></button>
+        </div>
+      </div>
     </form>
   </section>
   </div>

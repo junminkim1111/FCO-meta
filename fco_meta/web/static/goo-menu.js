@@ -3,10 +3,10 @@
 // 스프링은 원본 tokens.css 값에서 시작 (나오기만 더 빠르게). 원본의 '토스트로 변하기'와 숨쉬기는 뺐다 (고르면 팀 칸이 바로 열린다)
 const OUT = [420, 20], IN = [520, 34], RELEASE = [300, 12]; // 나오기: 원본 230 15보다 빠르게 (출렁임 비율은 그대로) · --goo-in / --goo-release
 const STAGGER = 0.03; // 원본 --goo-stagger 45ms보다 짧게
-const SIZE = 28; // CSS .goo의 방울과 버튼 지름
+const SIZE = 28; // CSS .goo의 보조 방울 지름
 const OX = 40, OY = 190; // 필터 칸 안에서 + 버튼 가운데 (CSS .goo-layer 위치와 짝)
-// +를 기준으로 @는 오른쪽, #은 수평선에서 약 70° 위.
-const HOME = [{ x: 44, y: 0 }, { x: 18, y: -50 }];
+// + 바로 위에 @, 그 위에 #.
+const HOME = [{ x: 0, y: -44 }, { x: 0, y: -88 }];
 
 export function mountGooMenu(root, actions) {
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
@@ -20,11 +20,12 @@ export function mountGooMenu(root, actions) {
   const bubs = actions.map(({ mark, label }) => {
     const blob = make("blob", layer);
     const btn = make("gbtn bub", ui, "button");
+    ui.prepend(btn);
     btn.type = "button"; btn.tabIndex = -1; btn.ariaLabel = label; btn.ariaHidden = "true";
-    btn.innerHTML = `<span aria-hidden="true">${mark}</span><span class="tip" aria-hidden="true">${label}</span>`;
+    btn.innerHTML = `<span class="bub-icon" aria-hidden="true">${mark}</span><span class="tip" aria-hidden="true">${label}</span>`;
     return { blob, btn, x: S(0), y: S(0), s: S(0.5, 420, 22), pending: null, drag: null };
   });
-  const mainBlob = make("blob", layer);
+  const mainBlob = make("blob main-blob", layer);
   const mainBtn = make("gbtn main", ui, "button");
   ui.prepend(mainBtn);
   mainBtn.type = "button"; mainBtn.ariaLabel = "팀 불러오기 메뉴"; mainBtn.ariaExpanded = "false";
@@ -46,21 +47,21 @@ export function mountGooMenu(root, actions) {
       b.btn.tabIndex = v ? 0 : -1;
       b.btn.ariaHidden = String(!v);
       if (v) { b.pending = { t: i * STAGGER, pos: HOME[i], spring: OUT }; b.s.t = 1; tune(b.s, 300, 14); }
-      else { b.pending = { t: (bubs.length - 1 - i) * STAGGER * 0.66, pos: { x: 0, y: 0 }, spring: IN }; b.s.t = 0.5; tune(b.s, 420, 30); b.btn.classList.remove("hover"); }
+      else { b.pending = { t: (bubs.length - 1 - i) * STAGGER * 0.66, pos: { x: 0, y: 0 }, spring: IN }; b.s.t = 0.5; tune(b.s, 420, 30); }
     });
     kick();
   }
   const run = (i) => { setOpen(false); actions[i].run(); };
 
   mainBtn.addEventListener("click", (e) => { e.stopPropagation(); setOpen(!open); });
-  // 방울: 올리면 커지고, 끌면 고무줄처럼 늘어났다 놓으면 출렁이며 돌아온다. 그냥 누르면 실행
+  // 방울을 끌면 원래 위치로 돌아오고, 클릭하면 항목을 연다.
   const band = (r, d = 70) => d * (1 - 1 / (r * 0.55 / d + 1));
   bubs.forEach((b, i) => {
     const btn = b.btn;
-    btn.addEventListener("pointerenter", () => { if (!open) return; btn.classList.add("hover"); b.s.t = 1.14; tune(b.s, 500, 18); kick(); });
-    btn.addEventListener("pointerleave", () => { btn.classList.remove("hover"); if (open && !b.drag) { b.s.t = 1; kick(); } });
+    let suppressPointerClick = false;
     btn.addEventListener("pointerdown", (e) => {
-      if (!open) return;
+      if (!open || !e.isPrimary || e.button !== 0) return;
+      suppressPointerClick = false;
       b.drag = { id: e.pointerId, x0: e.clientX, y0: e.clientY, live: false };
       try { btn.setPointerCapture(e.pointerId); } catch {}
       b.s.t = 0.92; kick();
@@ -68,7 +69,7 @@ export function mountGooMenu(root, actions) {
     btn.addEventListener("pointermove", (e) => {
       const d = b.drag; if (!d || d.id !== e.pointerId) return;
       const dx = e.clientX - d.x0, dy = e.clientY - d.y0, r = Math.hypot(dx, dy);
-      if (!d.live && r > 4) { d.live = true; b.s.t = 1.08; btn.classList.remove("hover"); }
+      if (!d.live && r > 4) { d.live = true; b.s.t = 1.08; }
       if (!d.live) return;
       const k = band(r) / (r || 1);
       b.pending = null; tune(b.x, 900, 50); tune(b.y, 900, 50); // --spring-follow
@@ -77,26 +78,30 @@ export function mountGooMenu(root, actions) {
     const up = (e) => {
       const d = b.drag; if (!d || d.id !== e.pointerId) return;
       b.drag = null;
-      if (d.live) { tune(b.x, ...RELEASE); tune(b.y, ...RELEASE); b.x.t = HOME[i].x; b.y.t = HOME[i].y; b.s.t = 1; kick(); }
-      else if (e.type === "pointerup") run(i);
+      suppressPointerClick = d.live;
+      if (d.live) { tune(b.x, ...RELEASE); tune(b.y, ...RELEASE); b.x.t = HOME[i].x; b.y.t = HOME[i].y; }
+      b.s.t = open ? 1 : 0.5;
+      kick();
     };
     btn.addEventListener("pointerup", up);
     btn.addEventListener("pointercancel", up);
-    btn.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); run(i); } });
-    btn.addEventListener("click", (e) => e.stopPropagation());
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (open && (!suppressPointerClick || e.detail === 0)) run(i);
+    });
   });
   document.addEventListener("click", (e) => { if (open && !root.contains(e.target)) setOpen(false); });
   root.addEventListener("keydown", (e) => { if (e.key === "Escape" && open) { e.stopPropagation(); setOpen(false); mainBtn.focus(); } });
 
   function render() {
-    const mt = `translate(${OX - SIZE / 2}px,${OY - SIZE / 2}px) scale(${main.sc.x})`;
+    const mt = `translate(${OX}px,${OY}px) translate(-50%, -50%) scale(${main.sc.x})`;
     mainBlob.style.transform = mainBtn.style.transform = mt;
     plus.style.transform = `rotate(${main.rot.x}deg)`;
     for (const b of bubs) {
       const x = OX + b.x.x - SIZE / 2, y = OY + b.y.x - SIZE / 2, sc = b.s.x;
       const st = 1 + Math.min(Math.hypot(b.x.v, b.y.v) / 2600, 0.32), a = Math.atan2(b.y.v, b.x.v); // 움직이는 방향으로 늘어난다
       b.blob.style.transform = `translate(${x}px,${y}px) rotate(${a}rad) scale(${sc * st},${sc / st})`;
-      b.btn.style.transform = `translate(${x}px,${y}px) scale(${sc})`;
+      b.btn.style.transform = `translate(${x}px,${y + SIZE / 2}px) translateY(-50%) scale(${sc})`;
       b.btn.style.opacity = Math.max(0, Math.min(1, (Math.hypot(b.x.x, b.y.x) - 14) / 30)); // 원본 (거리 - 18) / 40을 작은 크기에 맞춤
     }
   }

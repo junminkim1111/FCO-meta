@@ -1,11 +1,11 @@
 // 테두리를 도는 빛 (border-beam 1.4.1, MIT — static/vendor/border-beam)을 React 없이 붙인다.
-// wrapper의 첫 자식 테두리를 따라 돈다 (회전형 md, 무지개색, 어두운 테마). set(true/false)로 켜고 끈다.
+// wrapper의 테두리를 따라 돈다 (회전형 md, 무지개색, 어두운 테마). set(true/false)로 켜고 끈다.
 import { beamCss, sizePresets, sizeThemePresets } from "./vendor/border-beam/border-beam.core.js";
 
 export function mountBeam(wrapper) {
   const id = "chat";
   const preset = sizeThemePresets.md.dark;
-  const radius = parseFloat(getComputedStyle(wrapper.firstElementChild).borderTopLeftRadius) || sizePresets.md.borderRadius;
+  const radius = parseFloat(getComputedStyle(wrapper).borderTopLeftRadius) || sizePresets.md.borderRadius;
   const style = document.createElement("style");
   style.textContent = beamCss({
     id, size: "md", colorVariant: "colorful", theme: "dark",

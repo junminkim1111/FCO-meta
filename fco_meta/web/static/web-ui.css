@@ -54,7 +54,7 @@
   .stat { color: var(--muted); font-size: 13px; font-weight: 400; }
   .notice { background: var(--warn-bg); color: var(--warn); border: 1px solid rgba(242, 204, 96, .2); border-radius: 10px; padding: 8px 10px; font-size: 13px; margin: 6px 0; }
   .error { color: var(--error); font-size: 14px; margin-top: 12px; }
-  .foot { color: var(--faint); font-size: 12px; margin-top: 12px; }
+  .foot { color: var(--muted); font-size: 12px; margin-top: 12px; }
   footer.foot p { margin: 0 0 4px; line-height: 1.5; }
   /* 저작권·안내: 두 칸 아래에 구분선을 긋고 그 밑에, 칸들과 같은 폭으로 */
   footer.foot { width: min(1608px, 100% - 32px); margin: 24px auto 0; padding: 16px 4px 32px; border-top: 1px solid var(--line);
@@ -74,7 +74,6 @@
                   background: var(--bg-2); border: 1px solid var(--line-strong); color: var(--text);
                   font-size: 13px; line-height: 1.45; box-shadow: 0 8px 24px rgba(0, 0, 0, .35); }
   .guide-bubble[hidden] { display: none; }
-  .guide-bubble b { font-weight: 600; }
   .guide-bubble { padding-right: 30px; } /* 오른쪽 위 ✕ 자리 */
   .guide-bubble .gb-x { position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; display: grid; place-items: center;
                         border-radius: 6px; color: var(--muted); font-size: 11px; line-height: 1; cursor: pointer; }
@@ -104,11 +103,7 @@
   /* 누르는 순간 살짝 눌린다 (막대 줄은 제외) */
   @media (prefers-reduced-motion: no-preference) { button:not(.row, :disabled):active { transform: scale(.96); } }
   button:disabled { opacity: .5; cursor: wait; }
-  button:focus-visible, textarea:focus-visible, [aria-describedby="tip"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  textarea { font: inherit; color: var(--text); background: var(--field); border: 1px solid var(--line); border-radius: 16px;
-             padding: 12px 16px; min-width: 0; transition: border-color .15s; resize: none; line-height: 1.5; }
-  textarea::placeholder { color: var(--faint); }
-  textarea:focus { border-color: var(--line-strong); }
+  button:focus-visible, [aria-describedby="tip"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
   /* formation distribution */
   .dist-head { margin-bottom: 12px; } /* 전환 버튼과 막대 사이 */
@@ -206,8 +201,8 @@
 
   /* chat */
   .side { display: flex; flex-direction: column; min-width: 0; }
-  #chat { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 480px;
-          background: #17181d; border-color: var(--line-strong); box-shadow: none; }
+  #chat { --chat-padding: 20px; position: relative; display: flex; flex-direction: column; height: 100%; min-height: 480px;
+          padding: var(--chat-padding); background: #17181d; border-color: var(--line-strong); box-shadow: none; }
   #chat-title { font-size: 18px; font-weight: 600; }
   #log { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding: 4px 2px 12px; max-height: 60vh; }
   #log:empty { flex: 0; padding: 0; }
@@ -229,15 +224,16 @@
   #chat-word-roll .roll-slot { position: relative; display: block; flex: none; height: 1lh; clip-path: inset(0 -.5em); }
   #chat-word-roll .roll-word { display: flex; width: max-content; white-space: pre; color: var(--roll-color, var(--accent)); }
   #chat-word-roll .roll-word.outgoing { position: absolute; top: 0; left: 0; }
-  #chat:has(#log:empty) #chat-examples { display: grid; gap: 8px; width: min(100%, 360px); margin-top: 6px; }
+  #chat-examples { gap: 12px; }
+  #chat:has(#log:empty) #chat-examples { display: grid; width: min(100%, 360px); margin-top: 20px; }
   #chat-intro .leaving { position: absolute; pointer-events: none; z-index: 1; }
-  #chat-examples.leaving { display: grid; gap: 8px; }
+  #chat-examples.leaving { display: grid; }
   #chat-examples button { min-height: 44px; padding: 9px 14px; border: 1px solid var(--line);
                           background: var(--panel); color: var(--text); text-align: left; font-size: 14px; font-weight: 400; word-break: keep-all; }
   @media (hover: hover) { #chat-examples button:hover { background: var(--panel-strong); border-color: var(--line-strong); } }
   @media (max-width: 860px) and (max-height: 620px) {
     main { --head-h: 44px; }
-    #chat:has(#log:empty) { padding: 12px; }
+    #chat:has(#log:empty) { --chat-padding: 12px; }
     #chat:has(#log:empty) #chat-intro { padding: 0; gap: 6px; }
     #chat:has(#log:empty) #chat-title .eyt { --eyt-render-size: 34px; }
   }
@@ -265,11 +261,12 @@
   .msg.me { align-self: flex-end; max-width: 80%; background: var(--text); color: var(--on-text); border-bottom-right-radius: 4px; }
   .msg.bot { align-self: stretch; max-width: 100%; padding: 2px; border-radius: 0; line-height: 1.6; }
   /* 마크다운으로 그린 답 (static/md.js) */
-  .msg.md { white-space: normal; line-height: 1.55; }
+  .msg.bot.md { white-space: normal; font-size: 1rem; line-height: 1.5; }
   .md > :first-child { margin-top: 0; } .md > :last-child { margin-bottom: 0; }
   .md p, .md ul, .md ol, .md pre, .md blockquote, .md table { margin: 0 0 8px; }
   .md ul, .md ol { padding-left: 20px; } .md li + li { margin-top: 2px; }
-  .md h1, .md h2, .md h3, .md h4 { font-size: 16px; font-weight: 600; color: var(--text); margin: 12px 0 6px; }
+  .msg.md :is(h1, h2, h3, h4) { display: block; font: 700 1rem/1.375rem var(--font-body); color: var(--text); margin: 12px 0 6px; }
+  .msg.md :is(h1, h2) { font-size: 1.125rem; line-height: 1.5rem; }
   .md strong { color: var(--strong); font-weight: 600; }
   .md a { color: var(--accent); }
   .md code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; background: var(--panel-strong);
@@ -459,37 +456,40 @@
   #fchart, #fdetail { transition: opacity .2s ease-out; }
   #fchart[aria-busy="true"], #fdetail[aria-busy="true"] { opacity: .45; transition-delay: .15s; }
   #chat form { margin-top: 12px; position: relative; } /* 명령어 목록이 입력창 위에 뜨는 기준 (#msg-beam은 빛 때문에 넘침을 자른다) */
-  /* 입력창은 칸 끝까지, 보내기 버튼은 입력창 안 오른쪽 아래 (테두리 빛 위에 오도록 z-index) */
-  #msg-beam { display: flex; position: relative; }
-  #chat form textarea { flex: 1; padding-right: 60px; text-indent: calc(30px + var(--team-chip-indent, 0px)); }
-  #chat:has(#log:empty) #msg { padding: 12px 16px 48px; text-indent: var(--team-chip-indent, 0px); }
-  #chat:has(#log:empty) #team-chip { left: 16px; }
-  #chat:has(#log:empty) .goo { position: absolute; left: 0; bottom: 50px; }
-  /* 구 메뉴(goo-menu.js): + 오른쪽에 @ 내 팀, 오른쪽 위에 # 스쿼드 피드. 방울은 불투명해야 goo 필터가 녹여 붙인다 */
-  .goo { position: relative; z-index: 5; height: 0; } /* 입력창 바로 위 높이 0 자리: 여기서 입력창 왼쪽 위로 겹친다 (#msg-beam은 넘침을 잘라 그 안엔 못 둔다) */
-  .goo-layer, .goo-ui { position: absolute; left: -16px; top: -166px; width: 260px; height: 230px; pointer-events: none; } /* + 가운데(24, 24) - (OX, OY) */
+  .chat-composer { --chat-button-size: 36px; position: relative; margin-inline: calc(8px - var(--chat-padding)); }
+  #msg-beam { display: flex; position: relative; align-items: center; gap: 6px; padding: 5px 9px 5px 51px;
+              background: var(--field); border: 1px solid var(--line); border-radius: 16px; transition: border-color .15s; }
+  #msg-beam:focus-within { border-color: var(--line-strong); }
+  #msg-beam:has(#msg:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #msg { flex: 1; min-width: 0; padding: 0; border: 0; outline: 0; font: inherit; font-size: 16px; color: var(--text); background: none; }
+  #msg::placeholder { color: var(--muted); }
+  /* 구 메뉴(goo-menu.js): + 바로 위에 @ 내 팀과 # 스쿼드 피드가 세로로 펼쳐진다 */
+  .goo { position: absolute; z-index: 5; left: 0; top: 50%; } /* 메뉴가 입력창 테두리 밖으로 펼쳐진다 */
+  .goo-layer, .goo-ui { position: absolute; left: -12px; top: -190px; width: 260px; height: 230px; pointer-events: none; } /* + 가운데(28, 0) - (OX, OY) */
   .goo-layer { filter: url(#goo-filter); }
-  .goo :is(.blob, .gbtn) { width: 28px; height: 28px; }
+  .goo .blob { width: 28px; height: 28px; }
+  .goo :is(.main-blob, .main), #send { width: var(--chat-button-size); height: var(--chat-button-size); }
   .goo .blob { position: absolute; left: 0; top: 0; border-radius: 999px; background: var(--bg-2); will-change: transform; }
   .goo .gbtn { position: absolute; left: 0; top: 0; display: grid; place-items: center; padding: 0; border: 0; border-radius: 999px;
                background: none; color: var(--text); cursor: pointer; pointer-events: auto; touch-action: none; }
   .goo .gbtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .goo .main { color: var(--muted); }
+  .goo .main { color: var(--muted); background: var(--bg-2); }
   .goo.open .main, .goo .main:hover { color: var(--text); }
-  .goo .main svg { width: 15px; height: 15px; }
-  .goo .bub { font: 700 16px/1 var(--font-display); pointer-events: none; }
+  .goo .main svg { width: 18px; height: 18px; }
+  .goo .bub { display: flex; align-items: center; gap: 6px; width: max-content; height: 36px; transform-origin: 14px center;
+              font: 700 16px/1 var(--font-display); pointer-events: none; }
   .goo.open .bub { pointer-events: auto; }
-  .goo .tip { position: absolute; left: calc(100% + 6px); top: 50%; translate: 0 -50%; padding: 5px 9px; border-radius: 999px; white-space: nowrap;
-              background: var(--tip-bg); color: var(--text); font: 500 12px/1.2 var(--font-body); pointer-events: none; }
-  #chat:has(#log:empty) .goo .tip { padding-inline: 6px; }
-  /* 보내기(↑)·정지(■): 흰 원형 버튼, 입력창 안 오른쪽 아래 */
-  #send { position: absolute; right: 10px; bottom: 10px; z-index: 4; width: 36px; height: 36px; padding: 0; border-radius: 50%;
+  .goo .bub-icon { width: 28px; text-align: center; }
+  .goo .tip { padding: 5px 9px; border-radius: 999px; white-space: nowrap;
+              background: var(--tip-bg); color: var(--text); font: 500 12px/1.2 var(--font-body); }
+  /* 보내기(↑)·정지(■): 입력창 오른쪽의 흰 원형 버튼 */
+  #send { position: relative; z-index: 4; flex: none; padding: 0; border-radius: 50%;
           display: flex; align-items: center; justify-content: center; background: #fff; color: #0b0b0d;
           box-shadow: 0 1px 3px rgba(0, 0, 0, .2); font-size: 14px; line-height: 1; }
+  #send:disabled { opacity: .4; cursor: default; }
   /* 보내기 화살표 ↔ 정지 사각형: 같은 자리에 겹쳐 두고 서로 줄었다 커지며 바뀐다 */
   #send svg { position: absolute; inset: 0; margin: auto; width: 18px; height: 18px;
               transition: opacity .15s ease-out, transform .25s cubic-bezier(.23, 1, .32, 1); }
-  #msg[rows="1"] + #send { bottom: 6px; } /* 한 줄 입력창: 버튼을 세로 가운데로 */
   #send .i-stop, #send[data-busy] .i-send { opacity: 0; transform: scale(.5); }
   #send[data-busy] .i-stop { opacity: 1; transform: none; }
   @media (prefers-reduced-motion: reduce) { #send svg { transform: none !important; } }
@@ -508,7 +508,7 @@
   #team-box button svg { width: 15px; height: 15px; }
   #team-box .hint { display: block; margin: 4px 0 0 14px; font-size: 12px; color: var(--muted); }
   #team-box .hint:empty { display: none; } #team-box .hint.err { color: var(--loss); }
-  #team-chip { position: absolute; left: 41px; top: 10px; z-index: 3; display: inline-flex; align-items: center; font-size: 14px; line-height: 1.5;
+  #team-chip { position: relative; z-index: 3; display: inline-flex; align-items: center; max-width: 40%; font-size: 14px; line-height: 1.5;
                color: #60a5fa; font-weight: 600; background: rgba(96, 165, 250, .16); border-radius: 10px; padding: 0 8px; }
   #team-chip[hidden] { display: none; }
   #team-off { position: absolute; top: -7px; right: -7px; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 50%;
@@ -516,7 +516,7 @@
   #team-chip:hover #team-off, #team-off:focus-visible { opacity: 1; }
   @media (hover: none) { #team-off { opacity: 1; } } /* 터치 화면엔 올리기가 없다 */
   #team-chip-name, .msg.me button.mention { font: inherit; border: 0; background: none; padding: 0; }
-  #team-chip-name { color: inherit; }
+  #team-chip-name { color: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #team-chip-name:enabled, .msg.me button.mention { cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
   .msg.me .mention { color: #2563eb; font-weight: 600; }
   /* /를 치면 입력창 위에 펼쳐지는 명령어 목록 (↑↓ 고르기, Enter·클릭 실행, Tab 채우기, Esc 닫기).

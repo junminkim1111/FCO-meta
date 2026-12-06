@@ -1419,8 +1419,9 @@ def test_search_result_look(client):
 def test_first_visit_guide_hint_is_hidden_until_js(client):
     """처음 온 사람: 가이드 링크 옆 말풍선은 숨겨서 내려보내고, web-ui.js가 이 기기 첫 방문에만 띄운다"""
     home = client.get("/").text
-    assert 'class="guide-link" href="/guide"' in home
-    assert '<span class="guide-bubble" aria-hidden="true" hidden><b>FCLM이 처음인가요?</b>' in home and 'class="gb-x"' in home  # ✕로 닫는다
+    assert 'class="guide-link" href="/guide">FCLM이 처음이라면?' in home
+    assert '<span class="guide-bubble" aria-hidden="true" hidden>가이드에서 사용법을 확인해 보세요.' in home
+    assert 'class="gb-x"' in home  # ✕로 닫는다
     js = client.get("/static/web-ui.js").text
     assert 'localStorage.getItem("fclm-guide-hint")' in js and 'setItem("fclm-guide-hint", "1")' in js
 
