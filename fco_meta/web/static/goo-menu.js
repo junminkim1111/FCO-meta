@@ -59,6 +59,17 @@ export function mountGooMenu(root, actions) {
   bubs.forEach((b, i) => {
     const btn = b.btn;
     let suppressPointerClick = false;
+    btn.addEventListener("pointerenter", (e) => {
+      if (!open || b.drag || e.pointerType === "touch") return;
+      b.s.t = 1.14;
+      tune(b.s, 500, 18);
+      kick();
+    });
+    btn.addEventListener("pointerleave", () => {
+      if (!open || b.drag) return;
+      b.s.t = 1;
+      kick();
+    });
     btn.addEventListener("pointerdown", (e) => {
       if (!open || !e.isPrimary || e.button !== 0) return;
       suppressPointerClick = false;

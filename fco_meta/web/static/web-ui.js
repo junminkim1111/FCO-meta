@@ -1293,7 +1293,7 @@ const stopWordRoll = mountWordRoll($("chat-word-roll"), [
   { text: "선수", color: "#f9a8d4" },
   { text: "포메이션", color: "#7dd3fc" },
   { text: "경기력", color: "#86efac" },
-  { text: "FC온라인", color: "#fdba74" },
+  { text: "모든 FC온라인", color: "#fdba74" },
 ]);
 $("msg").addEventListener("input", () => chatAvatar.peek($("msg"))); // 질문을 입력하는 동안 입력창을 내려다본다
 for (const button of $("chat-examples").querySelectorAll("button")) {
