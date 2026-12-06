@@ -4,6 +4,7 @@ import { traceBox } from "/static/trace.js";
 import { mountOrb } from "/static/orb.js"; // 생각 중 오브
 import { eyeTracker } from "/static/eye-tracker.js"; // 챗봇 칸 제목의 봇 아바타 (Bencho, MIT)
 import { renderMarkdown } from "/static/md.js"; // 답의 마크다운 표시
+import { mountGooMenu } from "/static/goo-menu.js"; // 입력창 + → @ 내 팀 · # 스쿼드 피드
 // 답 끝의 "다음 질문: …" 줄은 답에서 빼고 입력창에 흐리게 채운다 (Tab으로 그대로 보낸다) → [본문, 다음 질문 또는 null]
 const NEXT_Q = /(?:\n|[ \t])[ \t>*_#-]*다음 질문\s*[:：][ \t*_]*([^\n]*?)[ \t*_]*$/;
 const CHOICES = /(?:^|\n)[ \t>*_#-]*선택지\s*[:：][ \t*_]*([^\n]*?)[ \t*_]*(?=\n|$)/;
@@ -40,6 +41,7 @@ async function failure(res) {
   err.status = res.status;
   return err;
 }
+const failText = (e) => e.status ? e.message : "연결이 끊겨 답을 받지 못했어요.";
 async function api(path, options) {
   const res = await fetch(path, options);
   if (!res.ok) throw await failure(res);
@@ -614,7 +616,7 @@ async function send(text) {
   // /trace를 켜면 오브와 기다리는 문구는 말풍선 대신 trace 머리줄에 (답이 다 써질 때까지)
   const head = trace?.head, stopHead = head && orbStatus(head);
   const wait = () => head ? (bubble.className = "", bubble.replaceChildren(), () => {}) : thinking(bubble);
-  let traceOutcome = "error";
+  let traceOutcome = "error", failed = null;
   const finishTrace = () => { stopHead?.(); trace?.finish(ctrl.signal.aborted ? "cancelled" : traceOutcome); };
   let stopOrb = wait(), answer = "", shown = 0, frame = 0, answerId = null, squad = false, built = null, mine = null;
   const views = new Map();
@@ -714,8 +716,9 @@ async function send(text) {
     }
   } catch (e) {
     traceOutcome = "error";
-    // 질문 수 제한(429)은 안내 문구 그대로, 그 밖의 실패는 "오류:"를 붙여 보여 준다
-    if (!ctrl.signal.aborted) grow((answer ? "\n\n" : "") + (e.status ? e.message : "연결이 끊겨 답을 받지 못했어요. 잠깐 뒤에 다시 물어봐 주세요.")); // 서버 실패는 failure()의 안내문 그대로
+    if (!ctrl.signal.aborted) failed = e;
+    // 서버 실패는 failure()의 안내문 그대로. 쓰던 답이 있으면 그 아래에 잇고, 없으면 아래에서 오류 말풍선으로
+    if (failed && answer) grow("\n\n" + failText(e));
     if (e.status === 401 && beta) { if (!$("msg").value) $("msg").value = text; rejectedKey(e.message); } // 거절당한 질문 글은 입력창에 되돌려 둔다
   }
   timers.forEach(clearTimeout);
@@ -733,7 +736,20 @@ async function send(text) {
     return;
   }
   if (ctrl.signal.aborted) grow("\n\n*(여기서 멈췄어요)*");
-  else if (!answer) grow("답을 받지 못했어요. 다시 물어봐 주세요.");
+  else if (!answer) { // 답 없이 끝남: 답과 다른 모양의 오류 말풍선 (화면 낭독기에도 바로 알린다)
+    stopOrb?.(); stopOrb = null;
+    bubble.removeAttribute("title");
+    bubble.className = "msg bot error";
+    bubble.role = "alert";
+    bubble.textContent = failed ? failText(failed) : "답을 받지 못했어요.";
+  }
+  // 연결이 끊겼거나 서버 오류면 같은 질문을 한 번에 다시 보낸다 (질문 수 제한·키 거절은 다시 물어도 같으니 빼고)
+  if (!ctrl.signal.aborted && (failed || !answer) && !(failed?.status < 500)) {
+    const again = el("button", { type: "button", text: "다시 묻기" });
+    const row = el("div", { class: "rate feed retry" }, again);
+    again.onclick = () => { if (inflight) return; row.remove(); send(text); };
+    bubble.after(row);
+  }
   const [body, choices] = splitChoices(answer);
   const next = !ctrl.signal.aborted && splitNext(body)[1];
   if (next) setHint(next, true);
@@ -1152,6 +1168,11 @@ function dropTeam() {
   team = null; showTeam(); $("msg").focus();
 }
 $("msg").addEventListener("input", () => { const v = $("msg").value; if (v === "@" || v === "#") { $("msg").value = ""; openTeamBox(v); } });
+// 입력창의 + (구 메뉴): @·#를 몰라도 팀 불러오기를 찾을 수 있게
+mountGooMenu($("goo"), [
+  { mark: "@", label: "구단주명으로 내 팀", run: () => openTeamBox("@") },
+  { mark: "#", label: "스쿼드 피드 ID로", run: () => openTeamBox("#") },
+]);
 $("msg").addEventListener("keydown", (ev) => { // 빈 입력창에서 지우기 = 팀 떼기
   if (ev.key === "Backspace" && team && !$("msg").value) dropTeam();
 });
