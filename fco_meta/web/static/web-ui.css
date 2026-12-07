@@ -463,11 +463,11 @@
   #msg-beam:has(#msg:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
   #msg { flex: 1; min-width: 0; padding: 0; border: 0; outline: 0; font: inherit; font-size: 16px; color: var(--text); background: none; }
   #msg::placeholder { color: var(--muted); }
-  /* 비교용: PC에서 입력칸만 위아래로 키운다 (글자는 위, + · 보내기는 아래 줄) */
+  /* PC 첫 화면(질문 전)만 입력칸을 위아래로 키운다 (글자는 위, + · 보내기는 아래 줄). 질문을 보내면 한 줄로 돌아간다 */
   @media (min-width: 861px) {
-    #msg-beam { min-height: 104px; align-items: flex-end; padding: 5px 9px 9px 16px; }
-    #msg, #team-chip { align-self: flex-start; margin-top: 8px; }
-    .chat-composer .goo { top: calc(100% - 9px - var(--chat-button-size) / 2); }
+    #chat:has(#log:empty) #msg-beam { min-height: 104px; align-items: flex-end; padding: 5px 9px 9px 16px; }
+    #chat:has(#log:empty) :is(#msg, #team-chip) { align-self: flex-start; margin-top: 8px; }
+    #chat:has(#log:empty) .chat-composer .goo { top: calc(100% - 9px - var(--chat-button-size) / 2); }
     #chat:has(#log:empty) #chat-examples { margin-top: 40px; gap: 16px; } /* 인사와 예시 사이 28→40, 예시끼리 12→16 */
   }
   /* 구 메뉴(goo-menu.js): + 바로 위에 @ 내 팀과 # 스쿼드 피드가 세로로 펼쳐진다 */
