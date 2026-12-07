@@ -21,7 +21,7 @@
 .trace-steps > li:not(:last-child)::after { background: var(--muted); transform: scaleY(0); transform-origin: top; transition: transform .5s var(--trace-ease); }
 .trace-steps > li[data-status="done"]::after { transform: scaleY(1); }
 .trace-icon { width: 16px; height: 16px; flex-shrink: 0; display: grid; place-items: center; color: var(--muted); margin-top: 2px; }
-[data-status="running"] > .trace-icon { border: 1.5px solid var(--line-strong); border-top-color: var(--accent); border-radius: 50%; animation: trace-spin .8s linear infinite; }
+[data-status="running"] > .trace-icon { border: 1.5px solid var(--line); border-top-color: var(--muted); border-radius: 50%; scale: .875; animation: trace-spin .9s linear infinite; } /* 완료 체크 아이콘처럼 회색 얇은 선 */
 .trace-icon svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; animation: trace-icon-in .3s var(--trace-ease); }
 .trace-icon path { stroke-dasharray: 1; stroke-dashoffset: 1; animation: trace-check .5s .05s var(--trace-ease) forwards; }
 .trace-body { flex: 1; min-width: 0; }
