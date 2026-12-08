@@ -430,6 +430,7 @@ function appendChatMessage(node) {
   }
 
   const start = chatAvatar.getBoundingClientRect();
+  const form = $("chat-form"), formStart = form.getBoundingClientRect().top;
   const outgoing = [$("chat-greeting"), $("chat-word-roll"), $("chat-examples")].map((element) => {
     const { fontSize, lineHeight } = getComputedStyle(element);
     return { element, rect: element.getBoundingClientRect(), fontSize, lineHeight };
@@ -442,6 +443,9 @@ function appendChatMessage(node) {
     { transform: `translate(${start.left - end.left}px, ${start.top - end.top}px) scale(${start.width / end.width})`, transformOrigin: "top left" },
     { transform: "none", transformOrigin: "top left" },
   ], { duration: 420, easing: "cubic-bezier(.25, .8, .25, 1)" });
+  // 첫 화면처럼 입력창이 가운데에 있었으면 그 자리에서 아래로 내려온다
+  const drop = formStart - form.getBoundingClientRect().top;
+  if (Math.abs(drop) > 1) form.animate([{ translate: `0 ${drop}px` }, { translate: "0 0" }], { duration: 420, easing: "cubic-bezier(.25, .8, .25, 1)" });
 
   const chat = $("chat"), frame = chat.getBoundingClientRect();
   for (const { element, rect, fontSize, lineHeight } of outgoing) {
@@ -1312,6 +1316,7 @@ const loadLines = (url) => fetch(url).then((r) => r.ok ? r.text() : "").then(
 loadLines("/static/examples.txt").then((examples) => {
   const buttons = $("chat-examples").querySelectorAll("[data-random-example]");
   const pool = [...new Set(examples)];
+  if (pool.length && !$("log").childElementCount) setHint(pickLine(pool), true); // 첫 화면 예시는 입력창 회색 글씨 (Tab으로 채움)
   if (pool.length < buttons.length) return;
   for (const button of buttons) {
     const question = pickLine(pool);

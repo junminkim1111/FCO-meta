@@ -211,7 +211,10 @@
     /* 첫 화면의 마지막 8%에 랭커 분포가 보이도록 헤더와 여백을 뺀다. */
     #chat:has(#log:empty) { height: auto; min-height: calc(92dvh - var(--head-h) - 48px); }
   }
-  #chat:has(#log:empty) #chat-intro { flex: 1; display: grid; align-content: center; justify-items: center; gap: 12px; padding: 12px 0; }
+  /* 첫 화면: 인사와 입력창이 한 덩어리로 가운데에 뜨고, 첫 질문을 보내면 입력창이 아래로 내려간다 */
+  #chat:has(#log:empty) { justify-content: center; padding-bottom: calc(var(--chat-padding) + 10dvh); } /* 아래를 10dvh 더 비워 가운데 덩어리를 화면 높이 5%만큼 올린다 */
+  #chat:has(#log:empty) #chat-intro { display: grid; justify-items: center; gap: 12px; padding: 12px 0 40px; }
+  #chat #chat-examples { display: none !important; } /* 예시 질문은 입력창 회색 글씨로 (첫 화면·.leaving 규칙보다 우선) */
   #chat:has(#log:empty) #chat-title { gap: 8px; margin: 0; justify-content: center; text-align: center; }
   #chat:has(#log:empty) #chat-title .eyt { --eyt-render-size: clamp(54px, 10vw, 72px); }
   #chat:has(#log:empty) #chat-sub { display: none; }
@@ -463,13 +466,14 @@
   #msg-beam:has(#msg:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
   #msg { flex: 1; min-width: 0; padding: 0; border: 0; outline: 0; font: inherit; font-size: 16px; color: var(--text); background: none; }
   #msg::placeholder { color: var(--muted); }
-  /* PC 첫 화면(질문 전)만 입력칸을 위아래로 키운다 (글자는 위, + · 보내기는 아래 줄). 질문을 보내면 한 줄로 돌아간다 */
-  @media (min-width: 861px) {
-    #chat:has(#log:empty) #msg-beam { min-height: 104px; align-items: flex-end; padding: 5px 9px 9px 16px; }
-    #chat:has(#log:empty) :is(#msg, #team-chip) { align-self: flex-start; margin-top: 8px; }
-    #chat:has(#log:empty) .chat-composer .goo { top: calc(100% - 9px - var(--chat-button-size) / 2); }
-    #chat:has(#log:empty) #chat-examples { margin-top: 40px; gap: 16px; } /* 인사와 예시 사이 28→40, 예시끼리 12→16 */
-  }
+  /* 첫 화면 입력창: 칩 줄 · 입력 줄 · 아래 도구 줄(+ … 보내기)의 카드 (React Bits Pro Prompt Input 6 모양) */
+  #chat:has(#log:empty) .chat-composer { --chat-button-size: 32px; width: 85%; margin-inline: auto; }
+  #chat:has(#log:empty) #msg-beam { display: grid; grid-template-columns: 1fr auto; grid-template-areas: "chip chip" "msg msg" ". send";
+                                                    gap: 0; padding: 12px 10px 10px 16px; border-radius: 12px; background: #1c1d22; }
+  #chat:has(#log:empty) #team-chip { grid-area: chip; justify-self: start; margin-bottom: 8px; }
+  #chat:has(#log:empty) #msg { grid-area: msg; padding: 4px 0 18px; }
+  #chat:has(#log:empty) #send { grid-area: send; border-radius: 8px; }
+  #chat:has(#log:empty) .goo { --goo-dir: 1; top: calc(100% - 26px); left: 4px; } /* + 가운데를 보내기 버튼 줄에 맞추고, 메뉴는 아래로 펼친다 */
   /* 구 메뉴(goo-menu.js): + 바로 위에 @ 내 팀과 # 스쿼드 피드가 세로로 펼쳐진다 */
   .goo { position: absolute; z-index: 5; left: 0; top: 50%; } /* 메뉴가 입력창 테두리 밖으로 펼쳐진다 */
   .goo-layer, .goo-ui { position: absolute; left: -12px; top: -190px; width: 260px; height: 230px; pointer-events: none; } /* + 가운데(28, 0) - (OX, OY) */
