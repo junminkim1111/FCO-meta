@@ -468,9 +468,10 @@
   #msg::placeholder { color: var(--muted); }
   /* 첫 화면 입력창: 칩 줄 · 입력 줄 · 아래 도구 줄(+ … 보내기)의 카드 (React Bits Pro Prompt Input 6 모양) */
   #chat:has(#log:empty) .chat-composer { --chat-button-size: 32px; width: 85%; margin-inline: auto; }
-  #chat:has(#log:empty) #msg-beam { display: grid; grid-template-columns: 1fr auto; grid-template-areas: "chip chip" "msg msg" ". send";
+  #chat:has(#log:empty) #team-box { margin-left: calc(7.5% - 3px); } /* 가운데 85% 입력창의 왼쪽 끝에 맞춘다 */
+  #chat:has(#log:empty) #msg-beam { display: grid; grid-template-columns: auto 1fr auto; grid-template-areas: "chip msg msg" ". . send"; /* @·# 칩 바로 옆에 입력(예시 글씨) */
                                                     gap: 0; padding: 12px 10px 10px 16px; border-radius: 12px; background: #1c1d22; }
-  #chat:has(#log:empty) #team-chip { grid-area: chip; justify-self: start; margin-bottom: 8px; }
+  #chat:has(#log:empty) #team-chip { grid-area: chip; align-self: start; max-width: none; margin: 5px 8px 0 0; }
   #chat:has(#log:empty) #msg { grid-area: msg; padding: 4px 0 18px; }
   #chat:has(#log:empty) #send { grid-area: send; border-radius: 8px; }
   #chat:has(#log:empty) .goo { --goo-dir: 1; top: calc(100% - 26px); left: 4px; } /* + 가운데를 보내기 버튼 줄에 맞추고, 메뉴는 아래로 펼친다 */
