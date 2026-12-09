@@ -148,7 +148,7 @@ async function loadChart() {
       rows.push(more);
     }
     box.replaceChildren(...rows);
-    showDetail(m.key(shown[0]));
+    return showDetail(m.key(shown[0])); // 첫 화면 스켈레톤이 상세까지 기다리게 (finally는 바로 돈다)
   } catch (e) {
     box.replaceChildren(el("p", { class: "error", text: e.message }));
   } finally {
@@ -1316,12 +1316,13 @@ const loadLines = (url) => fetch(url).then((r) => r.ok ? r.text() : "").then(
 loadLines("/static/examples.txt").then((examples) => {
   const buttons = $("chat-examples").querySelectorAll("[data-random-example]");
   const pool = [...new Set(examples)];
-  if (pool.length && !$("log").childElementCount) setHint(pickLine(pool), true); // 첫 화면 예시는 입력창 회색 글씨 (Tab으로 채움)
+  const desktop = matchMedia("(min-width: 861px)").matches; // 모바일은 예시 질문 버튼을 그대로 쓴다
+  if (desktop && pool.length && !$("log").childElementCount) setHint(pickLine(pool), true); // PC 첫 화면 예시는 입력창 회색 글씨 (Tab으로 채움)
   // 인사 단어가 다 굴러가고(10초) 조금 뒤인 15초부터 9초마다 예시를 바꾼다. 두 번째는 @ 도움말 (Tab으로 채우지 않음). 첫 질문을 보내면 멈춘다
   // 바꿀 때는 지금 글씨를 지우고 새 글씨를 한 글자씩 친다 (타자기)
   let turn = 0;
   const rotate = () => {
-    if (!pool.length || $("log").childElementCount) return;
+    if (!desktop || !pool.length || $("log").childElementCount) return;
     const help = ++turn === 2 && chatGuides.find((line) => line.startsWith("@"));
     const text = help || pickLine(pool), msg = $("msg");
     let shown = [...msg.placeholder], typed = 0;
@@ -1375,7 +1376,9 @@ mountPills($("dist-mode"), [{ value: "formation", label: "포메이션 분포" }
   ariaLabel: "분포 보기 전환",
   onChange: (v) => { mode = v; selected = null; markSelected(); loadChart(); },
 });
-loadChart();
+// 첫 화면: 분포·상세 데이터와 글꼴이 다 오면 스켈레톤을 걷고 한 번에 보여 준다 (늦어도 8초 뒤에는 걷는다)
+Promise.race([Promise.allSettled([loadChart(), document.fonts.ready]), new Promise((r) => setTimeout(r, 8000))])
+  .then(() => document.documentElement.classList.remove("loading"));
 
 // 처음 온 사람: 가이드 링크 옆에 말풍선을 잠깐 띄운다. 한 번 보면 이 기기에서는 다시 뜨지 않는다 (localStorage)
 const guideBubble = document.querySelector(".guide-bubble");
