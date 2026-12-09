@@ -1320,18 +1320,21 @@ loadLines("/static/examples.txt").then((examples) => {
   if (desktop && pool.length && !$("log").childElementCount) setHint(pickLine(pool), true); // PC 첫 화면 예시는 입력창 회색 글씨 (Tab으로 채움)
   // 인사 단어가 다 굴러가고(10초) 조금 뒤인 15초부터 9초마다 예시를 바꾼다. 두 번째는 @ 도움말 (Tab으로 채우지 않음). 첫 질문을 보내면 멈춘다
   // 바꿀 때는 지금 글씨를 지우고 새 글씨를 한 글자씩 친다 (타자기)
-  let turn = 0;
+  // 창이 가려져 있는 동안은 건너뛴다: 브라우저가 숨은 탭의 타이머를 몰아 두었다가 돌아올 때 한꺼번에 돌려 예시가 수십 번 휙휙 바뀌었다
+  let turn = 0, typing = 0;
   const rotate = () => {
     if (!desktop || !pool.length || $("log").childElementCount) return;
+    if (document.hidden) return setTimeout(rotate, 9000);
+    clearTimeout(typing); // 앞 문장을 아직 치는 중이면 그만둔다
     const help = ++turn === 2 && chatGuides.find((line) => line.startsWith("@"));
     const text = help || pickLine(pool), msg = $("msg");
     let shown = [...msg.placeholder], typed = 0;
     tabFill = ""; // 치는 동안은 Tab으로 채우지 않는다
     const tick = () => {
       if ($("log").childElementCount) return;
-      if (shown.length) { shown.pop(); msg.placeholder = shown.join(""); return setTimeout(tick, 18); }
+      if (shown.length) { shown.pop(); msg.placeholder = shown.join(""); typing = setTimeout(tick, 18); return; }
       msg.placeholder = [...text].slice(0, ++typed).join("");
-      if (typed < [...text].length) return setTimeout(tick, 45);
+      if (typed < [...text].length) { typing = setTimeout(tick, 45); return; }
       setHint(text, !help);
     };
     tick();
