@@ -13,9 +13,30 @@ from typing import Any
 from ..storage import latest_unfiltered_snapshot, unfiltered_coverage
 from .usage import ALL_RANKERS
 
-RANKER_GROUP_BY = ("team_color", "formation", "rank_band", "controller")
+RANKER_GROUP_BY = ("team_color", "formation", "rank_band", "controller", "squad_value_band")
 CONTROLLERS = ("gamepad", "keyboard")  # 넥슨 match-detail controller 값 (랭커마다 기준 경기 1경기)
 RANKER_SORT_BY = ("rankers", "season_win_rate", "avg_elo", "avg_squad_value")
+
+SQUAD_VALUE_BANDS: tuple[tuple[str, str, int | None, int | None], ...] = (
+    ("u10", "10억 미만", None, 1_000_000_000),
+    ("10_30", "10~30억", 1_000_000_000, 3_000_000_000),
+    ("30_60", "30~60억", 3_000_000_000, 6_000_000_000),
+    ("60_100", "60~100억", 6_000_000_000, 10_000_000_000),
+    ("100p", "100억 이상", 10_000_000_000, None),
+)
+SQUAD_VALUE_BAND_MAP: dict[str, tuple[str, int | None, int | None]] = {
+    code: (label, lo, hi) for code, label, lo, hi in SQUAD_VALUE_BANDS
+}
+SQUAD_VALUE_BAND_ORDER: dict[str, int] = {label: i for i, (_, label, _, _) in enumerate(SQUAD_VALUE_BANDS)}
+
+
+def squad_value_band_of(value: int | None) -> str | None:
+    if value is None:
+        return None
+    for _, label, lo, hi in SQUAD_VALUE_BANDS:
+        if (lo is None or value >= lo) and (hi is None or value < hi):
+            return label
+    return None
 
 
 def query_rankers(
@@ -27,6 +48,8 @@ def query_rankers(
     rank_min: int | None = None,
     rank_max: int | None = None,
     elo_min: float | None = None,
+    squad_value_min: int | None = None,
+    squad_value_max: int | None = None,
     band: int = 1000,
     sort_by: str = "rankers",
     min_rankers: int = 1,
@@ -49,6 +72,7 @@ def query_rankers(
     params = {
         "as_of": as_of, "mode": mode, "covered": covered, "tc": team_color_id, "formation": formation,
         "rank_min": rank_min, "rank_max": rank_max, "elo_min": elo_min,
+        "sv_min": squad_value_min, "sv_max": squad_value_max,
     }  # fmt: skip
     rows = conn.execute(
         "SELECT s.rank, s.elo, s.wins, s.draws, s.losses, s.squad_value, s.formation, t.controller"
@@ -61,7 +85,9 @@ def query_rankers(
         "      AND m.mode = s.mode AND m.rank = s.rank AND m.team_color_id = :tc))"
         " AND (:formation IS NULL OR s.formation = :formation)"
         " AND (:rank_min IS NULL OR s.rank >= :rank_min) AND (:rank_max IS NULL OR s.rank <= :rank_max)"
-        " AND (:elo_min IS NULL OR s.elo >= :elo_min)",
+        " AND (:elo_min IS NULL OR s.elo >= :elo_min)"
+        " AND (:sv_min IS NULL OR (s.squad_value IS NOT NULL AND s.squad_value >= :sv_min))"
+        " AND (:sv_max IS NULL OR (s.squad_value IS NOT NULL AND s.squad_value < :sv_max))",
         params,
     ).fetchall()
     teams: dict[int, set[int]] = defaultdict(set)
@@ -81,6 +107,8 @@ def query_rankers(
             keys = [r[6]]
         elif group_by == "controller":
             keys = [r[7] or "unknown"]
+        elif group_by == "squad_value_band":
+            keys = [squad_value_band_of(r[5])]
         else:
             keys = [(rank - 1) // band * band + 1]
         for key in keys:
@@ -113,6 +141,8 @@ def query_rankers(
     out_rows = [r for r in out_rows if r["rankers"] >= min_rankers]
     if group_by == "rank_band" and sort_by == "rankers":
         out_rows.sort(key=lambda r: r["key"])  # 순위 구간은 위에서부터
+    elif group_by == "squad_value_band" and sort_by == "rankers":
+        out_rows.sort(key=lambda r: SQUAD_VALUE_BAND_ORDER.get(r["key"], 99))
     else:
         out_rows.sort(key=lambda r: (r[sort_by] is None, -(r[sort_by] or 0), -r["rankers"]))
     return {"data_as_of": as_of, "covered": covered, "rankers": len(rows), "controller_known": scope_known,

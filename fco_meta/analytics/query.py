@@ -15,9 +15,10 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..storage import unfiltered_coverage
+from .rankers import SQUAD_VALUE_BAND_ORDER, squad_value_band_of
 from .usage import _POSITION_ROLE, ALL_RANKERS, UsageStore
 
-GROUP_BY = ("player", "card", "season", "grade", "team_color", "formation", "role", "controller")
+GROUP_BY = ("player", "card", "season", "grade", "team_color", "formation", "role", "controller", "squad_value_band")
 SORT_BY = (
     "rankers", "avg_rating", "season_win_rate", "win_rate", "avg_grade", "avg_elo", "avg_price", "avg_salary", "price", "stat",
     "match_stat",
@@ -70,7 +71,7 @@ PRICED_GROUPS = ("player", "card")
 
 _STARTERS = """
 WITH base AS (
-  SELECT q.rank, q.ouid, q.match_id, s.elo, s.formation, s.wins, s.draws, s.losses, t.match_result, t.controller
+  SELECT q.rank, q.ouid, q.match_id, s.elo, s.formation, s.wins, s.draws, s.losses, s.squad_value, t.match_result, t.controller
   FROM ranker_squad q
   JOIN ranker_snapshot s USING (data_as_of, mode, rank)
   LEFT JOIN match_team t ON t.match_id = q.match_id AND t.ouid = q.ouid
@@ -82,9 +83,11 @@ WITH base AS (
     AND (:rank_min IS NULL OR s.rank >= :rank_min)
     AND (:rank_max IS NULL OR s.rank <= :rank_max)
     AND (:elo_min IS NULL OR s.elo >= :elo_min)
+    AND (:sv_min IS NULL OR (s.squad_value IS NOT NULL AND s.squad_value >= :sv_min))
+    AND (:sv_max IS NULL OR (s.squad_value IS NOT NULL AND s.squad_value < :sv_max))
     AND (:strict = 0 OR q.formation_match = 1)
 )
-SELECT b.rank, b.elo, b.formation, b.wins, b.draws, b.losses, b.match_result, b.controller,
+SELECT b.rank, b.elo, b.formation, b.wins, b.draws, b.losses, b.squad_value, b.match_result, b.controller,
        p.sp_id, p.pid, p.season_id, p.sp_position, p.sp_grade, p.sp_rating,
        CASE WHEN :need_stats THEN p.stats END AS stats  -- 경기 스탯 JSON은 우리 랭커 경기 스탯을 물을 때만 (10,000명이면 수십 MB)
 FROM base b
@@ -99,6 +102,8 @@ class SquadQuery:
     rank_min: int | None = None
     rank_max: int | None = None
     elo_min: float | None = None
+    squad_value_min: int | None = None
+    squad_value_max: int | None = None
     strict: bool = False
     with_pid: int | None = None  # 이 선수를 선발로 쓴 랭커만
     stat: str | None = None  # 카드 상세 값 (STAT_NAMES): 행마다 평균을 내고, stat_min이 있으면 그 이상인 출전만 센다
@@ -168,7 +173,8 @@ def query_squads(
     covered = unfiltered_coverage(conn, as_of, q.mode) if q.team_color_id == ALL_RANKERS else 0
     params = {
         "as_of": as_of, "mode": q.mode, "tc": q.team_color_id, "covered": covered, "formation": q.formation,
-        "rank_min": q.rank_min, "rank_max": q.rank_max, "elo_min": q.elo_min, "strict": int(q.strict),
+        "rank_min": q.rank_min, "rank_max": q.rank_max, "elo_min": q.elo_min,
+        "sv_min": q.squad_value_min, "sv_max": q.squad_value_max, "strict": int(q.strict),
         "need_stats": int(q.match_stat is not None and q.match_stat_source == "rankers"),
     }  # fmt: skip
     # 랭커 10,000명이면 선발 11만 행이라 한꺼번에 올리지 않고 스쿼드 하나씩 흘려 보내며 센다 (Render 무료 512MB)
@@ -215,6 +221,7 @@ def query_squads(
                 "player": [r["pid"]], "card": [r["sp_id"]], "season": [r["season_id"]], "grade": [r["sp_grade"]],
                 "role": [role], "formation": [r["formation"]], "team_color": sorted(teams.get(rank, ())),
                 "controller": [r["controller"] or "unknown"],
+                "squad_value_band": [squad_value_band_of(r["squad_value"])],
             }[group_by]  # fmt: skip
             for key in keys:
                 if key is None:
@@ -284,6 +291,8 @@ def query_squads(
     rows_out = [r for r in rows_out if r["rankers"] >= min_rankers]
     if sort_by == "price":
         rows_out = sorted((r for r in rows_out if r["price_bp"] is not None), key=lambda r: (r["price_bp"], -r["rankers"]))
+    elif group_by == "squad_value_band" and sort_by == "rankers":
+        rows_out.sort(key=lambda r: SQUAD_VALUE_BAND_ORDER.get(r["key"], 99))
     else:
         # 값이 없는 행은 뒤로, 같으면 사용 랭커 수가 많은 순
         rows_out.sort(key=lambda r: (r[sort_by] is None, -(r[sort_by] or 0), -r["rankers"], r["key"]))

@@ -1468,6 +1468,95 @@ def test_playstyle_tool_summarizes_the_attached_teams_recent_matches(db, monkeyp
     calls = FakeApi.calls
     assert tools.run("analyze_playstyle", {})[0] == content and FakeApi.calls == calls  # 1시간 캐시
 
+    # 감독모드 팀은 matchtype 52만 조회하고, 캐시 키가 공식경기와 분리되며 오류·승부차기를 집계한다
+    err_detail = copy.deepcopy(detail)
+    for info in err_detail["matchInfo"]:
+        if info["ouid"] == me:
+            info["matchDetail"]["matchResult"] = ""
+            info["matchDetail"]["matchEndType"] = 3
+            info["shoot"]["shootOutScore"] = 4
+
+    class ManagerApi:
+        calls = []
+
+        def user_matches(self, ouid, matchtype=50, offset=0, limit=10):
+            ManagerApi.calls.append(matchtype)
+            return ["mm1", "mm2"] if matchtype == 52 else []
+
+        def match_detail(self, match_id):
+            return copy.deepcopy(detail if match_id == "mm1" else err_detail)
+
+    monkeypatch.setattr(web_app, "_nexon", ManagerApi)
+    session.attached = Team("랭커1", "감독모드", None, "4-1-2-3", [], ouid=me, mode="manager")
+    m_content, m_err = tools.run("analyze_playstyle", {})
+    mr = json.loads(m_content)
+    assert not m_err and ManagerApi.calls == [52]  # 공식경기(50)·친선(60/30)은 부르지 않음
+    assert mr["mode"] == "감독모드" and mr["match_types"] == {"감독모드": 2}
+    assert mr["record"]["오류"] == 1 and mr["record"]["승부차기"] == 1
+    assert mr["record"]["승률"] == "100%"  # 오류 경기 1건은 승률 분모에서 제외
+
+
+def test_web_mode_and_squad_value_endpoints_and_team_cache(tmp_path, fixture_html, monkeypatch):
+    from datetime import datetime, timezone
+    from test_top_rankers import setup
+
+    import fco_meta.web.app as web_app
+    from fco_meta.web.team import Team
+
+    storage, as_of, _ = setup(tmp_path, fixture_html, top=5)
+    # 공식경기 20명 중 일부 구단가치를 조정하고, 감독모드 스냅샷을 별도 포메이션(4-1-2-3)으로 추가
+    storage.conn.execute("UPDATE ranker_snapshot SET squad_value = 4_000_000_000 WHERE mode = '1vs1' AND rank <= 5")
+    storage.conn.execute("UPDATE ranker_snapshot SET squad_value = 15_000_000_000 WHERE mode = '1vs1' AND rank > 5")
+    storage.conn.execute(
+        "INSERT INTO crawl_run (started_at, finished_at, mode, query_json, data_as_of, total_count, pages_fetched, rows_saved, status)"
+        " SELECT started_at, finished_at, 'manager', REPLACE(query_json, '\"1vs1\"', '\"manager\"'), data_as_of, total_count,"
+        " pages_fetched, rows_saved, status FROM crawl_run WHERE mode = '1vs1'"
+    )
+    cols = [r[1] for r in storage.conn.execute("PRAGMA table_info(ranker_snapshot)")]
+    picked = ["'manager'" if c == "mode" else ("'4-1-2-3'" if c == "formation" else ("500000000" if c == "squad_value" else c)) for c in cols]
+    storage.conn.execute(f"INSERT INTO ranker_snapshot ({', '.join(cols)}) SELECT {', '.join(picked)} FROM ranker_snapshot WHERE mode = '1vs1'")
+    tc_cols = [r[1] for r in storage.conn.execute("PRAGMA table_info(ranker_team_color)")]
+    tc_picked = ["'manager'" if c == "mode" else c for c in tc_cols]
+    storage.conn.execute(f"INSERT INTO ranker_team_color ({', '.join(tc_cols)}) SELECT {', '.join(tc_picked)} FROM ranker_team_color WHERE mode = '1vs1'")
+    storage.conn.commit()
+    storage.close()
+
+    c = TestClient(create_app(tmp_path / "db.sqlite"))
+    f_mgr = c.get("/api/formations", params={"mode": "manager"}).json()
+    assert [x["formation"] for x in f_mgr["formations"]] == ["4-1-2-3"]
+    f_sv = c.get("/api/formations", params={"mode": "official", "squad_value": "30_60"}).json()
+    assert f_sv["rankers"] == 5 and f_sv["squad_value"] == "30~60억"
+    ov_mgr = c.get("/api/formation", params={"name": "4-1-2-3", "mode": "manager", "squad_value": "u10"}).json()
+    assert ov_mgr["ranking"]["rankers"] == 20 and ov_mgr["squad_value"] == "10억 미만"
+    tc_sv = c.get("/api/teamcolors", params={"mode": "official", "squad_value": "30_60"}).json()
+    assert tc_sv["rankers"] == 5
+    # 임의 억 단위 구단가치 범위(sv_min / sv_max)
+    assert c.get("/api/formations", params={"mode": "official", "sv_min": 30, "sv_max": 60}).json()["rankers"] == 5
+    assert c.get("/api/formations", params={"mode": "official", "sv_min": 100}).json()["rankers"] == 15
+    unfiltered = c.get("/api/formations", params={"mode": "official", "sv_min": 0}).json()
+    assert "squad_value" not in unfiltered and sum(x["rankers"] for x in unfiltered["formations"]) == 20
+    assert c.get("/api/formation", params={"name": "4-1-2-3", "mode": "manager", "sv_max": 10}).json()["ranking"]["rankers"] == 20
+    assert c.get("/api/teamcolors", params={"mode": "official", "sv_min": 30, "sv_max": 60}).json()["rankers"] == 5
+    tc_row = tc_sv["rows"][0]
+    assert c.get("/api/teamcolor", params={"name": tc_row["team_color"], "mode": "official", "sv_min": 30, "sv_max": 60}).json()["ranking"]["rankers"] == tc_row["rankers"]
+    assert c.get("/api/formations", params={"sv_min": 60, "sv_max": 60}).status_code == 400
+    assert c.get("/api/formations", params={"sv_min": 100, "sv_max": 30}).status_code == 400
+
+    # /api/team 캐시는 mode별로 분리된다
+    seen_modes = []
+    def fake_fetch(api, conn, nickname, *, mode="official", **_):
+        seen_modes.append(mode)
+        return Team(nickname, "감독모드" if mode == "manager" else "공식경기", datetime(2026, 12, 9, tzinfo=timezone.utc),
+                    "4-1-2-3" if mode == "manager" else "4-2-3-1", [], totals={"salary": 300, "price": "5억", "price_bp": 5, "unpriced": 0}, mode=mode)
+
+    monkeypatch.setenv("NEXON_API_KEY", "test")
+    monkeypatch.setattr(web_app, "_nexon", lambda: None)
+    monkeypatch.setattr(web_app, "fetch_team", fake_fetch)
+    off = c.post("/api/team", json={"nickname": "레몬", "mode": "official"}).json()
+    mgr = c.post("/api/team", json={"nickname": "레몬", "mode": "manager"}).json()
+    c.post("/api/team", json={"nickname": "레몬", "mode": "manager"}).json()  # 캐시 적중
+    assert off["mode"] == "official" and mgr["mode"] == "manager" and seen_modes == ["official", "manager"]
+
 
 def test_adsense_on_public_pages_only(client):
     # 공개 페이지 head에만 애드센스 스크립트, 관리자·404에는 없음. ads.txt는 같은 게시자 ID

@@ -86,7 +86,8 @@ def recorded_view(title: str, lineup: list[dict[str, Any]], formation: str | Non
 
 
 def attached_view(team: Team) -> dict[str, Any] | None:
-    return recorded_view(team.mark + team.nickname, team.lineup, team.formation, " · ".join(team.colors),
+    title = f"{team.mark}{team.nickname} (감독모드)" if team.mode == "manager" else team.mark + team.nickname
+    return recorded_view(title, team.lineup, team.formation, " · ".join(team.colors),
                          salary=team.totals.get("salary") if all(p.get("salary") is not None for p in team.lineup) else None,
                          price=team.totals.get("price") if team.totals.get("unpriced") == 0 else None)
 

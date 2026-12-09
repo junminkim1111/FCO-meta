@@ -32,6 +32,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field
 
+from ..analytics.rankers import SQUAD_VALUE_BAND_MAP
 from ..beta_keys import key_hash
 from ..chatbot.llm import LUNA_MODEL, RESET, Cancelled, Recheck, ResearchStep, Thought, ToolCall, ToolResult, describe_error
 from ..chatbot.router import REFUSAL, Route, classify, jev_ready
@@ -549,6 +550,35 @@ class Feedback(BaseModel):
     vote: Literal["up", "down"]
 
 
+RankingMode = Literal["official", "manager"]
+ValueBand = Literal["", "u10", "10_30", "30_60", "60_100", "100p"]
+
+
+def _panel_args(
+    mode: str,
+    squad_value: str = "",
+    sv_min: int | None = None,
+    sv_max: int | None = None,
+) -> dict[str, Any]:
+    args: dict[str, Any] = {}
+    if mode == "manager":
+        args["mode"] = "manager"
+    if sv_min is not None or sv_max is not None:
+        if sv_min is not None and sv_max is not None and sv_min >= sv_max:
+            raise HTTPException(status_code=400, detail="최소 구단가치는 최대 구단가치보다 작아야 해요.")
+        if sv_min is not None and sv_min > 0:
+            args["squad_value_min"] = sv_min * 100_000_000
+        if sv_max is not None:
+            args["squad_value_max"] = sv_max * 100_000_000
+    elif squad_value:
+        _, lo, hi = SQUAD_VALUE_BAND_MAP[squad_value]
+        if lo is not None:
+            args["squad_value_min"] = lo
+        if hi is not None:
+            args["squad_value_max"] = hi
+    return args
+
+
 class FeedRequest(BaseModel):
     id: str = Field(pattern=r"^[0-9a-f]{12}$")  # 스쿼드를 답한 질문의 기록 id
 
@@ -556,6 +586,7 @@ class FeedRequest(BaseModel):
 class TeamRequest(BaseModel):
     nickname: str = Field(min_length=1, max_length=30)
     session_id: str | None = Field(default=None, max_length=64)
+    mode: RankingMode = "official"
 
 
 class BetaCheck(BaseModel):
@@ -725,6 +756,12 @@ def create_app(
                 tool("get_formation_overview", {"formation": f["formation"]})
             for c in colors[:WARM_TEAM_COLORS]:
                 tool("get_team_color_overview", {"team_color": c["team_color"]})
+            manager_formations = tool("list_formations", {"team_color": None, "mode": "manager"})["formations"]
+            manager_colors = tool("query_rankers", {"group_by": "team_color", "limit": 30, "mode": "manager"})["rows"]
+            for f in manager_formations[:5]:
+                tool("get_formation_overview", {"formation": f["formation"], "mode": "manager"})
+            for c in manager_colors[:5]:
+                tool("get_team_color_overview", {"team_color": c["team_color"], "mode": "manager"})
         except Exception:
             log.exception("warming the page cache failed")
 
@@ -770,19 +807,36 @@ def create_app(
         return Response(status_code=204)
 
     @app.get("/api/formations")
-    def formations(team_color: str | None = Query(default=None, max_length=40)) -> dict[str, Any]:
-        return tool("list_formations", {"team_color": team_color or None})
+    def formations(
+        team_color: str | None = Query(default=None, max_length=40),
+        mode: RankingMode = Query(default="official"),
+        squad_value: ValueBand = Query(default=""),
+        sv_min: int | None = Query(default=None, ge=0, le=100_000),
+        sv_max: int | None = Query(default=None, ge=1, le=100_000),
+    ) -> dict[str, Any]:
+        return tool("list_formations", {"team_color": team_color or None, **_panel_args(mode, squad_value, sv_min, sv_max)})
 
     @app.get("/api/formation")
-    def formation(name: str = Query(min_length=1, max_length=20)) -> dict[str, Any]:
+    def formation(
+        name: str = Query(min_length=1, max_length=20),
+        mode: RankingMode = Query(default="official"),
+        squad_value: ValueBand = Query(default=""),
+        sv_min: int | None = Query(default=None, ge=0, le=100_000),
+        sv_max: int | None = Query(default=None, ge=1, le=100_000),
+    ) -> dict[str, Any]:
         """포메이션 하나의 종합 정보 (사용률·승률·팀컬러·순위 구간·최상위 랭커 스쿼드·베스트 11·상대 전적)."""
-        return tool("get_formation_overview", {"formation": name})
+        return tool("get_formation_overview", {"formation": name, **_panel_args(mode, squad_value, sv_min, sv_max)})
 
     @app.get("/api/teamcolors")
-    def teamcolors() -> dict[str, Any]:
+    def teamcolors(
+        mode: RankingMode = Query(default="official"),
+        squad_value: ValueBand = Query(default=""),
+        sv_min: int | None = Query(default=None, ge=0, le=100_000),
+        sv_max: int | None = Query(default=None, ge=1, le=100_000),
+    ) -> dict[str, Any]:
         """팀컬러 분포 (랭킹 상위 10,000명, 랭커 많은 순 30개; groups = 전체 팀컬러 수).
         icon = 랭킹 화면의 엠블럼·국기·특수 아이콘 (넥슨 CDN externalAssets/common 아래 경로, 모르면 없음)."""
-        out = tool("query_rankers", {"group_by": "team_color", "limit": 30})
+        out = tool("query_rankers", {"group_by": "team_color", "limit": 30, **_panel_args(mode, squad_value, sv_min, sv_max)})
         if (icons := pages.get("team_color_icons")) is None:
             with lock:
                 icons = json.dumps(toolbox.team_color_icons(), ensure_ascii=False)
@@ -793,9 +847,15 @@ def create_app(
         return out
 
     @app.get("/api/teamcolor")
-    def teamcolor(name: str = Query(min_length=1, max_length=40)) -> dict[str, Any]:
+    def teamcolor(
+        name: str = Query(min_length=1, max_length=40),
+        mode: RankingMode = Query(default="official"),
+        squad_value: ValueBand = Query(default=""),
+        sv_min: int | None = Query(default=None, ge=0, le=100_000),
+        sv_max: int | None = Query(default=None, ge=1, le=100_000),
+    ) -> dict[str, Any]:
         """팀컬러 하나의 종합 정보 (사용률·승률·포메이션·순위 구간·최상위 랭커 스쿼드·베스트 11)."""
-        return tool("get_team_color_overview", {"team_color": name})
+        return tool("get_team_color_overview", {"team_color": name, **_panel_args(mode, squad_value, sv_min, sv_max)})
 
     def session_for(session_id: str) -> _Session:
         with lock:
@@ -1059,7 +1119,8 @@ def create_app(
         feed = nickname.startswith("#")
         if not feed and not os.environ.get("NEXON_API_KEY"):
             raise HTTPException(status_code=503, detail="지금은 팀을 불러올 수 없어요. 잠시 후 다시 해 주세요.")
-        cached = teams.get(nickname)
+        cache_key = nickname if feed else f"{req.mode}:{nickname}"
+        cached = teams.get(cache_key)
         if cached and time.time() - cached[0] < TEAM_CACHE_SECONDS:
             team = cached[1]
         else:
@@ -1068,13 +1129,13 @@ def create_app(
             try:
                 with team_lock, closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as team_db:
                     args = {"catalog": toolbox.catalog, "team_color_info": toolbox.team_color_info}
-                    team = fetch_feed(team_db, nickname[1:], **args) if feed else fetch_team(_nexon(), team_db, nickname, **args)
+                    team = fetch_feed(team_db, nickname[1:], **args) if feed else fetch_team(_nexon(), team_db, nickname, mode=req.mode, **args)
             except TeamNotFound as exc:
                 raise HTTPException(status_code=404, detail=str(exc)) from None
             except Exception as exc:  # 넥슨 API 혼잡·점검·하루 호출 예산
                 log.warning("team lookup failed: %s", exc)
                 raise HTTPException(status_code=503, detail="넥슨 서버에서 팀을 가져오지 못했어요. 잠시 후 다시 해 주세요.") from None
-            teams[nickname] = (time.time(), team)
+            teams[cache_key] = (time.time(), team)
         session_id = req.session_id or uuid.uuid4().hex
         session = session_for(session_id)
         session.team = session.attached = team
@@ -1265,7 +1326,7 @@ class _SessionTools(_LockedTools):
         if team is None or not team.ouid:
             why = "스쿼드 피드(#)로 붙인 팀은 경기 기록이 없음" if team else "대화에 붙은 @팀이 없음"
             return json.dumps({"error": f"{why} — 사용자에게 @구단주명으로 팀을 불러오라고 할 것"}, ensure_ascii=False), True
-        hit = _PLAYSTYLE.get(team.ouid)
+        hit = _PLAYSTYLE.get((team.ouid, team.mode))
         if hit and time.time() - hit[0] < PLAYSTYLE_CACHE_SECONDS:
             return hit[1], False
         if not os.environ.get("NEXON_API_KEY"):
@@ -1273,17 +1334,17 @@ class _SessionTools(_LockedTools):
         try:
             with _NEXON_LOCK:  # 넥슨 클라이언트는 한 번에 하나씩 (@팀 불러오기와 같이)
                 api = _nexon()
-                details = [(kind, api.match_detail(m)) for m, kind in recent_matches(api, team.ouid)]
+                details = [(kind, api.match_detail(m)) for m, kind in recent_matches(api, team.ouid, mode=team.mode)]
         except Exception as e:  # 예산 초과·넥슨 오류: 모델이 사용자에게 알린다
             log.warning("playstyle analysis failed: %s", e)
             return json.dumps({"error": "넥슨 경기 기록을 가져오지 못함 (잠시 후 다시)"}, ensure_ascii=False), True
         sp_ids = {int(p["spId"]) for _, d in details for i in d.get("matchInfo") or [] if i.get("ouid") == team.ouid for p in i.get("player") or []}
         with self._db_lock():
             names = player_names(self.toolbox.conn, sorted(sp_ids))
-        result = {"owner": team.mark + team.nickname, **summarize(team.ouid, details, names),
+        result = {"owner": team.mark + team.nickname, **summarize(team.ouid, details, names, mode=team.mode),
                   "note": "넥슨 기록은 약 2시간 전 경기까지. 답에 분석한 경기 수·종류·기간을 밝힐 것"}  # fmt: skip
         content = json.dumps(result, ensure_ascii=False)
-        _PLAYSTYLE[team.ouid] = (time.time(), content)
+        _PLAYSTYLE[(team.ouid, team.mode)] = (time.time(), content)
         while len(_PLAYSTYLE) > MAX_SESSIONS:
             _PLAYSTYLE.pop(next(iter(_PLAYSTYLE)))
         return content, False
@@ -1340,7 +1401,7 @@ _NEXON: Any = None
 
 _NEXON_LOCK = threading.Lock()  # 넥슨 Open API 클라이언트를 한 번에 하나씩 (@팀 불러오기·플레이스타일 분석)
 PLAYSTYLE_CACHE_SECONDS = 3600  # 같은 구단주의 플레이스타일 분석은 이 동안 다시 부르지 않는다 (분석 1번 ≈ 넥슨 API 21회)
-_PLAYSTYLE: dict[str, tuple[float, str]] = {}  # ouid → (분석한 시각, 결과 JSON)
+_PLAYSTYLE: dict[tuple[str, str], tuple[float, str]] = {}  # (ouid, mode) → (분석한 시각, 결과 JSON)
 
 
 def _nexon() -> Any:

@@ -42,6 +42,7 @@ eval/*
 .env.example
 docs/BACKLOG.md
 docs/TROUBLESHOOTING.md
+docs/DESIGN_REFERENCES.md
 
 # ORCA local render artifacts
 .orca/

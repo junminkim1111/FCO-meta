@@ -6,6 +6,8 @@ import { eyeTracker } from "/static/eye-tracker.js"; // 챗봇 칸 제목의 봇
 import { renderMarkdown } from "/static/md.js"; // 답의 마크다운 표시
 import { mountGooMenu } from "/static/goo-menu.js"; // 입력창 + → @ 내 팀 · # 스쿼드 피드
 import { mountWordRoll } from "/static/word-roll.js";
+import { mountModeFlip } from "/static/mode-flip.js";
+import { mountSquadValueFilter, formatSvRange } from "/static/range-slider.js";
 // 답 끝의 "다음 질문: …" 줄은 답에서 빼고 입력창에 흐리게 채운다 (Tab으로 그대로 보낸다) → [본문, 다음 질문 또는 null]
 const NEXT_Q = /(?:\n|[ \t])[ \t>*_#-]*다음 질문\s*[:：][ \t*_]*([^\n]*?)[ \t*_]*$/;
 const CHOICES = /(?:^|\n)[ \t>*_#-]*선택지\s*[:：][ \t*_]*([^\n]*?)[ \t*_]*(?=\n|$)/;
@@ -80,32 +82,51 @@ const hover = (node, text) => {
   return node;
 };
 
-// --- 분포: 포메이션 / 팀컬러 (위 전환 버튼) ---
+// --- 분포: 공식경기 / 감독모드 · 포메이션 / 팀컬러 · 구단가치 범위 ---
 const MAX_BARS = 5;  // 더보기를 누르기 전에 보이는 순위
+let rankMode = "official";
+const modeState = {
+  official: { mode: "formation", svMin: null, svMax: null, selected: null, loaded: false, inFlightKey: null },
+  manager: { mode: "formation", svMin: null, svMax: null, selected: null, loaded: false, inFlightKey: null },
+};
+const FACES = {
+  official: { distMode: "dist-mode", sv: "sv-filter", chart: "fchart", detail: "fdetail" },
+  manager: { distMode: "dist-mode-manager", sv: "sv-filter-manager", chart: "fchart-manager", detail: "fdetail-manager" },
+};
+const distKey = (rm = rankMode) => `${rm}|${modeState[rm].mode}|${modeState[rm].svMin ?? ""}-${modeState[rm].svMax ?? ""}`;
+const distParams = (rm = rankMode, extra = {}) => {
+  const q = new URLSearchParams(extra);
+  if (rm !== "official") q.set("mode", rm);
+  if (modeState[rm].svMin != null) q.set("sv_min", String(modeState[rm].svMin));
+  if (modeState[rm].svMax != null) q.set("sv_max", String(modeState[rm].svMax));
+  const s = q.toString();
+  return s ? "?" + s : "";
+};
 const MODES = {
   formation: {
-    list: "/api/formations", rows: (d) => d.formations || [], key: (r) => r.formation,
+    list: (rm) => "/api/formations" + distParams(rm), rows: (d) => d.formations || [], key: (r) => r.formation,
     more: 15,  // 더보기를 누르면 이 순위까지
-    detail: (name) => "/api/formation?" + new URLSearchParams({ name }),
+    detail: (name, rm) => "/api/formation" + distParams(rm, { name }),
   },
   team: {
-    list: "/api/teamcolors", rows: (d) => d.rows || [], key: (r) => r.team_color, icon: (r) => r.icon,
+    list: (rm) => "/api/teamcolors" + distParams(rm), rows: (d) => d.rows || [], key: (r) => r.team_color, icon: (r) => r.icon,
     more: 20,
-    detail: (name) => "/api/teamcolor?" + new URLSearchParams({ name }),
+    detail: (name, rm) => "/api/teamcolor" + distParams(rm, { name }),
   },
 };
-let mode = "formation";
 // 국가 팀컬러는 "브라질(국가)"로 오지만 화면에는 이름만 (조회할 때는 클럽과 구분되도록 원래 이름을 쓴다)
 const plain = (name) => name.replace(/\(국가\)$/, "");
-let selected = null;
 
-function markSelected() {
-  for (const b of $("fchart").querySelectorAll(".row")) b.classList.toggle("sel", b.dataset.key === selected);
+function markSelected(rm = rankMode) {
+  const st = modeState[rm], f = FACES[rm];
+  for (const b of $(f.chart).querySelectorAll(".row")) b.classList.toggle("sel", b.dataset.key === st.selected);
+  if (rm !== rankMode) return;
   const example = $("chat-context-example");
-  if (mode === "formation") {
-    example.textContent = selected ? `${selected} 포메이션 어때?` : "요즘 랭커들은 어떤 포메이션을 많이 써?";
+  const prefix = rm === "manager" ? "감독모드 " : "";
+  if (st.mode === "formation") {
+    example.textContent = st.selected ? `${prefix}${st.selected} 포메이션 어때?` : `요즘 ${prefix}랭커들은 어떤 포메이션을 많이 써?`;
   } else {
-    example.textContent = selected ? `${plain(selected)} 스쿼드 짜줘.` : "랭커들이 많이 쓰는 팀컬러를 알려 줘.";
+    example.textContent = st.selected ? `${prefix}${plain(st.selected)} 스쿼드 짜줘.` : `${prefix}랭커들이 많이 쓰는 팀컬러를 알려 줘.`;
   }
 }
 
@@ -117,15 +138,22 @@ function logo(path) {
   return img;
 }
 
-async function loadChart() {
-  const m = MODES[mode], want = mode, box = $("fchart");
+async function loadChart(rm = rankMode, { closePanels = false } = {}) {
+  const st = modeState[rm], f = FACES[rm];
+  const m = MODES[st.mode], want = distKey(rm), box = $(f.chart);
+  st.inFlightKey = want;
   box.ariaBusy = "true";
   try {
-    const d = await api(m.list);
-    if (mode !== want) return;  // 그사이 전환했으면 버린다
+    const d = await api(m.list(rm));
+    if (distKey(rm) !== want) return;  // 그사이 전환했으면 버린다
+    st.loaded = true;
     const all = m.rows(d);
     if (!all.length) {
+      st.selected = null;
+      markSelected(rm);
       box.replaceChildren(el("p", { class: "stat", text: d.note || "아직 랭킹 데이터가 없어요. 내일 다시 확인해 주세요." }));
+      const svText = formatSvRange(st.svMin, st.svMax);
+      $(f.detail).replaceChildren(el("p", { class: "stat", text: svText ? `${svText} 구간에 해당하는 데이터가 없어요.` : "표시할 상세 정보가 없어요." }));
       return;
     }
     const shown = all.slice(0, m.more);
@@ -139,7 +167,7 @@ async function loadChart() {
         el("span", { class: "track" }, el("span", { style: `width:${(r.share / max) * 100}%` })),
         el("span", { class: "v", text: pct(r.share) }));
       row.dataset.key = key;
-      row.addEventListener("click", () => { if (mode === want) showDetail(key); });
+      row.addEventListener("click", () => { if (distKey(rm) === want) showDetail(key, rm, { closePanels: true }); });
       rows.push(row);
     }
     if (shown.length > MAX_BARS) {
@@ -148,11 +176,12 @@ async function loadChart() {
       rows.push(more);
     }
     box.replaceChildren(...rows);
-    return showDetail(m.key(shown[0])); // 첫 화면 스켈레톤이 상세까지 기다리게 (finally는 바로 돈다)
+    return showDetail(m.key(shown[0]), rm, { closePanels }); // 첫 화면 스켈레톤이 상세까지 기다리게 (finally는 바로 돈다)
   } catch (e) {
     box.replaceChildren(el("p", { class: "error", text: e.message }));
   } finally {
-    if (mode === want) box.ariaBusy = "false";
+    if (st.inFlightKey === want) st.inFlightKey = null;
+    if (distKey(rm) === want) box.ariaBusy = "false";
   }
 }
 
@@ -175,6 +204,7 @@ function mountPills(container, items, { value = items[0].value, onChange, ariaLa
   seg.append(...buttons);
   container.replaceChildren(seg);
   set(value);
+  return { set };
 }
 
 // --- formation detail ---
@@ -364,20 +394,26 @@ function renderMatchups(m) {
   ];
 }
 
-async function showDetail(name) {
-  showSquad(null); // 위에서 항목을 고르면 열려 있던 스쿼드는 접힌다
-  selected = name;
-  markSelected();
-  const want = mode, isForm = mode === "formation";
-  const box = $("fdetail");
+async function showDetail(name, rm = rankMode, { closePanels = true } = {}) {
+  if (closePanels) showSquad(null); // 위에서 항목을 고르면 열려 있던 스쿼드는 접힌다
+  const st = modeState[rm], f = FACES[rm];
+  st.selected = name;
+  markSelected(rm);
+  const want = distKey(rm), isForm = st.mode === "formation";
+  const box = $(f.detail);
   if (box.childElementCount) box.ariaBusy = "true"; // 이미 보이는 내용은 흐리게만 두고 그 자리를 지킨다
   else box.replaceChildren(el("p", { class: "stat", text: `${plain(name)} 불러오는 중…` }));
   try {
-    const d = await api(MODES[mode].detail(name));
-    if (selected !== name || mode !== want) return;  // 그사이 다른 막대를 눌렀거나 전환했으면 버린다
+    const d = await api(MODES[st.mode].detail(name, rm));
+    if (st.selected !== name || distKey(rm) !== want) return;  // 그사이 다른 막대를 눌렀거나 전환했으면 버린다
     const r = d.ranking;
+    const svText = formatSvRange(st.svMin, st.svMax);
+    const statText = r
+      ? (svText ? `${svText} · 사용률 ${r.usage_rank}위 · ${pct(r.share)} (${r.rankers.toLocaleString()}명)`
+                : `사용률 ${r.usage_rank}위 · ${pct(r.share)}`)
+      : (d.note || "");
     const out = [el("div", { class: "fd-head" }, el("h2", { text: isForm ? name : plain(d.team_color) }),
-      el("span", { class: "stat", text: r ? `사용률 ${r.usage_rank}위 · ${pct(r.share)}` : (d.note || "") }))];
+      el("span", { class: "stat", text: statText }))];
     if (r) {
       out.push(el("div", { class: "tiles" },
         tile("시즌 승률", pct(r.season_win_rate), ""),
@@ -407,7 +443,7 @@ async function showDetail(name) {
   } catch (e) {
     box.replaceChildren(el("p", { class: "error", text: e.message }));
   } finally {
-    if (selected === name && mode === want) box.ariaBusy = "false";
+    if (st.selected === name && distKey(rm) === want) box.ariaBusy = "false";
   }
 }
 
@@ -535,6 +571,7 @@ const TOOL_STATUS = {
   get_team_color_overview: (a) => `${a.team_color || "팀컬러"} 랭커들을 살펴보고 있어요…`,
   get_team_color_info: (a) => `${a.team_color || a.player || a.effect || ""} 팀컬러 정보를 찾고 있어요…`,
   get_meta_trends: () => "요즘 메타 흐름을 비교하고 있어요…",
+  get_daily_chart: (a) => `${a.mode === "manager" ? "감독모드 " : ""}데일리 차트를 확인하고 있어요…`,
   check_numbers: () => RECHECK, // 답에 조회 결과에 없는 수치가 있어 고쳐 쓰는 중
 };
 // 명령어 상태 (새로고침하면 처음으로): model = 모델 선택창에서 고른 것 (새로고침 전까지), /trace = 사고과정 표시 (한 번 더 치면 끔)
@@ -901,7 +938,7 @@ function showComparison(comparison, scroll = !NARROW.matches) {
   shownComparison = comparison;
   syncComparisonButtons(...document.querySelectorAll(".comparison-toggle"));
   $("squad-panel").hidden = !!comparison || !shownSquad;
-  $("fdetail").hidden = !NARROW.matches && !!(comparison || shownSquad);
+  $("detail-stage").hidden = !NARROW.matches && !!(comparison || shownSquad);
   syncSquadButtons(...document.querySelectorAll(".squad-toggle"));
   if (!comparison) return;
   squadHint.hidden = true;
@@ -994,7 +1031,7 @@ function showSquad(sq, { status = null, prev = null } = {}) {
   if (sq && !$("comparison-panel").hidden) showComparison(null);
   shownSquad = sq;
   panel.hidden = !sq;
-  $("fdetail").hidden = !NARROW.matches && (!!sq || !$("comparison-panel").hidden);
+  $("detail-stage").hidden = !NARROW.matches && (!!sq || !$("comparison-panel").hidden);
   if (!sq) squadHint.hidden = true;
   else if (opening) requestAnimationFrame(showSquadHint);
   syncSquadButtons(...document.querySelectorAll(".squad-toggle"));
@@ -1105,10 +1142,22 @@ function setHint(text, fill = false) { $("msg").placeholder = text; tabFill = fi
 // #피드ID: 같은 칸으로 스쿼드메이커 피드의 선발 11명을 붙인다
 let team = null; // 붙인 팀 { nickname, mention, label }
 let teamMark = "@";
+let teamMode = "official";
+const teamModePills = mountPills($("team-mode"), [{ value: "official", label: "공식경기" }, { value: "manager", label: "감독모드" }], {
+  ariaLabel: "불러올 팀 모드",
+  onChange: (v) => { teamMode = v; $("team-hint").className = "hint"; $("team-hint").textContent = ""; $("team-name").focus(); },
+});
 const teamInput = mountSpringInput($("team-name"));
 function openTeamBox(mark = "@") {
   teamMark = mark;
   $("team-box").hidden = false; $("team-hint").textContent = ""; $("team-hint").className = "hint";
+  if (mark === "@") {
+    teamMode = rankMode;
+    teamModePills.set(teamMode);
+    $("team-mode").hidden = false;
+  } else {
+    $("team-mode").hidden = true;
+  }
   $("team-name").value = ""; $("team-name").focus();
   $("team-name").placeholder = mark === "#" ? "스쿼드 피드 ID" : "구단주명";
   $("team-name").setAttribute("aria-label", mark === "#" ? "팀을 불러올 스쿼드 피드 ID" : "팀을 불러올 구단주명");
@@ -1135,12 +1184,14 @@ async function loadTeam() {
   teamInput.loading(true);
   $("team-ok").disabled = true; $("team-hint").className = "hint"; $("team-hint").textContent = "팀을 불러오는 중…";
   try {
-    const res = await fetch("/api/team", { method: "POST", headers: headers(), body: JSON.stringify({ nickname, session_id: sessionId }) });
+    const body = { nickname, session_id: sessionId, ...(teamMark === "@" ? { mode: teamMode } : {}) };
+    const res = await fetch("/api/team", { method: "POST", headers: headers(), body: JSON.stringify(body) });
     const data = await res.json().catch(() => ({}));
     if (!res.ok && res.status === 401 && beta) rejectedKey(data.detail);
     if (!res.ok) { $("team-hint").className = "hint err"; $("team-hint").textContent = data.detail || "팀을 불러오지 못했어요. 잠깐 뒤에 다시 해 주세요."; teamInput.error(); return; }
     sessionId = data.session_id;
-    team = { view: data.view, mention: data.mention, label: data.label + (data.old ? " (30일 넘은 경기)" : "") };
+    const mentionText = data.mode === "manager" ? `${data.mention} (감모)` : data.mention;
+    team = { view: data.view, mention: mentionText, label: data.label + (data.old ? " (30일 넘은 경기)" : "") };
     await teamInput.success();
     closeTeamBox();
   } catch {
@@ -1375,13 +1426,41 @@ function startChatNotices() {
   }, 20000);
 }
 
-mountPills($("dist-mode"), [{ value: "formation", label: "포메이션 분포" }, { value: "team", label: "팀컬러 분포" }], {
-  ariaLabel: "분포 보기 전환",
-  onChange: (v) => { mode = v; selected = null; markSelected(); loadChart(); },
+const svFilters = {};
+mountModeFlip({
+  control: $("rank-mode"),
+  cards: [$("dist-flip"), $("detail-flip")],
+  value: rankMode,
+  onChange: (v) => {
+    Object.values(svFilters).forEach((f) => f.close());
+    rankMode = v;
+    markSelected(v);
+    if (!modeState[v].loaded && modeState[v].inFlightKey !== distKey(v)) {
+      loadChart(v, { closePanels: false });
+    }
+  },
 });
+for (const [rm, f] of Object.entries(FACES)) {
+  mountPills($(f.distMode), [{ value: "formation", label: "포메이션 분포" }, { value: "team", label: "팀컬러 분포" }], {
+    ariaLabel: "분포 보기 전환",
+    onChange: (v) => { modeState[rm].mode = v; modeState[rm].selected = null; markSelected(rm); loadChart(rm, { closePanels: false }); },
+  });
+  svFilters[rm] = mountSquadValueFilter($(f.sv), {
+    onChange: ({ min, max }) => {
+      modeState[rm].svMin = min;
+      modeState[rm].svMax = max;
+      modeState[rm].selected = null;
+      markSelected(rm);
+      loadChart(rm, { closePanels: false });
+    },
+  });
+}
 // 첫 화면: 분포·상세 데이터와 글꼴이 다 오면 스켈레톤을 걷고 한 번에 보여 준다 (늦어도 8초 뒤에는 걷는다)
-Promise.race([Promise.allSettled([loadChart(), document.fonts.ready]), new Promise((r) => setTimeout(r, 8000))])
-  .then(() => document.documentElement.classList.remove("loading"));
+Promise.race([Promise.allSettled([loadChart("official"), document.fonts.ready]), new Promise((r) => setTimeout(r, 8000))])
+  .then(() => {
+    document.documentElement.classList.remove("loading");
+    if (!modeState.manager.loaded && !modeState.manager.inFlightKey) loadChart("manager", { closePanels: false });
+  });
 
 // 처음 온 사람: 가이드 링크 옆에 말풍선을 잠깐 띄운다. 한 번 보면 이 기기에서는 다시 뜨지 않는다 (localStorage)
 const guideBubble = document.querySelector(".guide-bubble");

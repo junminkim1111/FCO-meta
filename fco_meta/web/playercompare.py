@@ -5,13 +5,13 @@ from itertools import product
 
 from ..analytics.usage import ALL_FORMATIONS
 from ..chatbot.tools import (
-    GRADE_OVR, NEW_TRAITS, ToolError, _name_exact, _season_hits, normalize_formation, squad_bonuses,
+    GRADE_OVR, MODE_LABELS, MODES, NEW_TRAITS, ToolError, _name_exact, _season_hits, normalize_formation, squad_bonuses,
 )
 from ..market.money import format_bp, parse_bp
 from ..market.roles import resolve_roles
 
 
-def _choices(toolbox, pick, team_color, formation, scope_id, as_of):
+def _choices(toolbox, pick, team_color, formation, scope_id, as_of, db_mode="1vs1"):
     name = pick["player"].strip()
     season = "".join((pick.get("season") or "").split()).casefold()
     grade = pick.get("grade")
@@ -47,9 +47,9 @@ def _choices(toolbox, pick, team_color, formation, scope_id, as_of):
     ids = {c["sp_id"] for c in cards}
     records = [dict(row) for row in toolbox.conn.execute(
         "SELECT sp_id, role, ranker_count, usage_rate, avg_rating, grade_dist FROM usage_stats"
-        " WHERE data_as_of = ? AND team_color_id = ? AND formation = ? AND mode = '1vs1' AND strict = 0 AND pid = ?"
+        " WHERE data_as_of = ? AND team_color_id = ? AND formation = ? AND mode = ? AND strict = 0 AND pid = ?"
         " ORDER BY ranker_count DESC, role, sp_id",
-        (as_of, scope_id, formation or ALL_FORMATIONS, player["pid"]),
+        (as_of, scope_id, formation or ALL_FORMATIONS, db_mode, player["pid"]),
     ) if row["sp_id"] in ids]
     return player, cards, records, grade
 
@@ -71,7 +71,10 @@ def _closest_prices(toolbox, cards):
     )
 
 
-def compare_players(toolbox, left, right, team_color=None, formation=None, role=None, max_price_bp=None):
+def compare_players(toolbox, left, right, team_color=None, formation=None, role=None, max_price_bp=None, mode="official"):
+    db_mode = MODES.get(mode or "official")
+    if db_mode is None:
+        raise ToolError(f"mode는 official(공식경기) 또는 manager(감독모드): {mode}")
     if isinstance(max_price_bp, str):
         max_price_bp = parse_bp(max_price_bp)
     if max_price_bp is not None and (type(max_price_bp) is not int or max_price_bp <= 0):
@@ -83,11 +86,16 @@ def compare_players(toolbox, left, right, team_color=None, formation=None, role=
     scope_id, scope_name = toolbox._scope(team_color)
     sample = toolbox.conn.execute(
         "SELECT data_as_of, squads FROM usage_sample"
-        " WHERE team_color_id = ? AND formation = ? AND strict = 0 AND mode = '1vs1'"
-        " ORDER BY data_as_of DESC LIMIT 1", (scope_id, formation or ALL_FORMATIONS),
+        " WHERE team_color_id = ? AND formation = ? AND strict = 0 AND mode = ?"
+        " ORDER BY data_as_of DESC LIMIT 1", (scope_id, formation or ALL_FORMATIONS, db_mode),
     ).fetchone()
     as_of, squads = sample if sample else (None, None)
-    pairs = [_choices(toolbox, pick, team_color, formation, scope_id, as_of) for pick in (left, right)]
+    prev_mode = getattr(toolbox._local, "mode", "1vs1")
+    toolbox._local.mode = db_mode
+    try:
+        pairs = [_choices(toolbox, pick, team_color, formation, scope_id, as_of, db_mode) for pick in (left, right)]
+    finally:
+        toolbox._local.mode = prev_mode
     left_records, right_records = (pair[2] for pair in pairs)
     right_counts = {r["role"]: r["ranker_count"] for r in reversed(right_records)}
     common = [r for r in left_records if r["role"] in right_counts and (not roles or r["role"] in roles)]
@@ -142,5 +150,6 @@ def compare_players(toolbox, left, right, team_color=None, formation=None, role=
             "new_traits": [t for t in profile["traits"] if t in NEW_TRAITS] if profile else None,
             "price": price["price"] if price else None, "price_bp": price["price_bp"] if price else None, "stats": stats,
         })
-    return {"players": players, "team_color": scope_name, "formation": formation, "sample_size": squads, "data_as_of": as_of,
+    return {**({"mode": MODE_LABELS[db_mode]} if db_mode == "manager" else {}),
+            "players": players, "team_color": scope_name, "formation": formation, "sample_size": squads, "data_as_of": as_of,
             "price_matched": matched is not None, "max_price": format_bp(max_price_bp) if max_price_bp is not None else None}

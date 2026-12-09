@@ -33,6 +33,7 @@ from ..analytics import (
     RANKER_GROUP_BY,
     RANKER_SORT_BY,
     SORT_BY,
+    SQUAD_VALUE_BANDS,
     STAT_NAMES,
     TOP10000_STATS,
     SquadQuery,
@@ -713,7 +714,11 @@ TOOLS: list[dict[str, Any]] = [
             "랭커들의 포메이션 분포(최신 스냅샷)와 스쿼드 수집 여부. team_color를 생략하면 매일 수집하는 상위 랭커 전체."
         ),
         "input_schema": _schema(
-            {"team_color": {"type": "string", "description": "팀컬러 이름 또는 id. 생략하면 전체 랭커"}}, []
+            {
+                "team_color": {"type": "string", "description": "팀컬러 이름 또는 id. 생략하면 전체 랭커"},
+                "squad_value_min": {"type": "string", "description": "구단가치 하한 이상 (예: '30억', '100억')"},
+                "squad_value_max": {"type": "string", "description": "구단가치 상한 미만 (예: '10억', '60억')"},
+            }, []
         ),
     },
     {
@@ -848,8 +853,9 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "analyze_playstyle",
         "description": (
-            "@구단주명으로 불러온 사용자 팀의 최근 경기(공식경기 최대 20, 적으면 친선 포함)를 넥슨 기록으로 집계한다: 승무패·경기당 득점/실점, "
-            "득점·실점 경로(헤더·박스 안/밖·프리킥·PK), 슈팅 수·유효슈팅·결정률, 패스 종류별 비중·성공률, 점유율, 태클·블록, 많이 넣은 선수, 키보드·패드 사용 여부(경기 수). "
+            "@구단주명으로 불러온 사용자 팀의 최근 경기(공식경기 최대 20·적으면 친선 포함, 감독모드 팀이면 감독모드 최대 20경기)를 넥슨 기록으로 집계한다: "
+            "승무패(감독모드는 오류·승부차기 포함)·경기당 득점/실점, 득점·실점 경로(헤더·박스 안/밖·프리킥·PK), 슈팅 수·유효슈팅·결정률, "
+            "패스 종류별 비중·성공률, 점유율, 태클·블록, 많이 넣은 선수, 키보드·패드 사용 여부(경기 수). "
             "플레이스타일·득실점·공격 루트·약점(실점 경로)·키보드/패드 질문에 한 번 부른다. 인자 없음 — 대화에 붙은 @팀(구단주)을 쓴다"
         ),
         "input_schema": {"type": "object", "properties": {}, "required": []},
@@ -909,7 +915,7 @@ TOOLS: list[dict[str, Any]] = [
             {
                 "group_by": {
                     "type": "string", "enum": list(GROUP_BY),
-                    "description": "묶는 기준: player(선수, 시즌 합산), card(시즌 카드), season(시즌), grade(강화), team_color, formation, role, controller(패드·키보드)",
+                    "description": "묶는 기준: player(선수, 시즌 합산), card(시즌 카드), season(시즌), grade(강화), team_color, formation, role, controller(패드·키보드), squad_value_band(구단가치 구간)",
                 },
                 "sort_by": {
                     "type": "string", "enum": list(SORT_BY),
@@ -929,6 +935,8 @@ TOOLS: list[dict[str, Any]] = [
                 "rank_min": {"type": "integer", "description": "랭킹 이 순위부터"},
                 "rank_max": {"type": "integer", "description": "랭킹 이 순위까지 (예: 상위 100위 = 100)"},
                 "elo_min": {"type": "number", "description": "랭킹 점수(ELO) 이상인 랭커만"},
+                "squad_value_min": {"type": "string", "description": "구단가치 하한 이상 (예: '30억', '100억')"},
+                "squad_value_max": {"type": "string", "description": "구단가치 상한 미만 (예: '10억', '60억')"},
                 "strict": {"type": "boolean", "description": "true면 실제 배치가 스냅샷 포메이션과 일치한 스쿼드만"},
                 "min_rankers": {
                     "type": "integer",
@@ -978,7 +986,7 @@ TOOLS: list[dict[str, Any]] = [
             {
                 "group_by": {
                     "type": "string", "enum": list(RANKER_GROUP_BY),
-                    "description": "team_color, formation, rank_band(순위 구간, band명 단위), controller(패드·키보드, 모르면 unknown)",
+                    "description": "team_color, formation, rank_band(순위 구간, band명 단위), controller(패드·키보드, 모르면 unknown), squad_value_band(구단가치 구간)",
                 },
                 "sort_by": {
                     "type": "string", "enum": list(RANKER_SORT_BY),
@@ -989,6 +997,8 @@ TOOLS: list[dict[str, Any]] = [
                 "rank_min": {"type": "integer", "description": "이 순위부터"},
                 "rank_max": {"type": "integer", "description": "이 순위까지"},
                 "elo_min": {"type": "number", "description": "랭킹 점수 이상"},
+                "squad_value_min": {"type": "string", "description": "구단가치 하한 이상 (예: '30억', '100억')"},
+                "squad_value_max": {"type": "string", "description": "구단가치 상한 미만 (예: '10억', '60억')"},
                 "controller": {
                     "type": "string", "enum": ["gamepad", "keyboard"],
                     "description": "패드(gamepad)·키보드(keyboard) 랭커만. 랭커마다 기준 경기 1경기의 컨트롤러 (모르는 랭커는 빠짐)",
@@ -1007,7 +1017,11 @@ TOOLS: list[dict[str, Any]] = [
             "많이 쓰는 팀컬러, 순위 구간별 사용 비율, 그 포메이션을 쓰는 최상위 랭커의 실제 선발 11명, 랭커들의 베스트 11(자리별 최다 사용), "
             "상대 포메이션별 전적(수집된 경기 기준). '4-2-3-1 어때?', '4-2-2-2는 어떤 전술에 강해?' 같은 질문에 쓴다."
         ),
-        "input_schema": _schema({"formation": {"type": "string", "description": "포메이션 (예: 4-2-3-1, 4231)"}}, ["formation"]),
+        "input_schema": _schema({
+            "formation": {"type": "string", "description": "포메이션 (예: 4-2-3-1, 4231)"},
+            "squad_value_min": {"type": "string", "description": "구단가치 하한 이상 (예: '30억', '100억')"},
+            "squad_value_max": {"type": "string", "description": "구단가치 상한 미만 (예: '10억', '60억')"},
+        }, ["formation"]),
     },
     {
         "name": "get_team_color_overview",
@@ -1016,7 +1030,11 @@ TOOLS: list[dict[str, Any]] = [
             "그 팀컬러 랭커들이 많이 쓰는 포메이션, 순위 구간별 비율, 그 팀컬러 최상위 랭커의 실제 선발 11명, 랭커들의 베스트 11(자리별 최다 사용). "
             "'레알 팀컬러 어때?', '아스널 쓰는 랭커들은 누구를 써?' 같은 질문에 쓴다."
         ),
-        "input_schema": _schema({"team_color": {"type": "string", "description": "팀컬러 (별칭 가능, 예: 레알, AC밀란)"}}, ["team_color"]),
+        "input_schema": _schema({
+            "team_color": {"type": "string", "description": "팀컬러 (별칭 가능, 예: 레알, AC밀란)"},
+            "squad_value_min": {"type": "string", "description": "구단가치 하한 이상 (예: '30억', '100억')"},
+            "squad_value_max": {"type": "string", "description": "구단가치 상한 미만 (예: '10억', '60억')"},
+        }, ["team_color"]),
     },
     {
         "name": "get_team_color_info",
@@ -1182,10 +1200,11 @@ for _tool in TOOLS:
 # 랭킹 모드: 도구 인자 → DB의 mode. 감독모드 랭커 스쿼드는 공식경기와 같은 테이블에 mode = 'manager'로 쌓인다
 MODES = {"official": "1vs1", "manager": "manager"}
 MODE_LABELS = {"1vs1": "공식경기", "manager": "감독모드"}
-MANAGER_RE = re.compile(r"감독\s*모드")
+MANAGER_RE = re.compile(r"감독\s*모드|(?<![가-힣])감모")
+OFFICIAL_RE = re.compile(r"공식\s*경기|1\s*vs\s*1|1\s*on\s*1", re.I)
 MODE_TOOLS = (
     "list_available_data", "list_formations", "recommend_players", "recommend_squad", "squad_candidates", "check_squad",
-    "diagnose_team", "get_player_detail", "get_meta_trends", "get_ranker_squad", "query_squads", "query_rankers",
+    "diagnose_team", "compare_players", "get_player_detail", "get_meta_trends", "get_ranker_squad", "query_squads", "query_rankers",
     "get_formation_overview", "get_team_color_overview", "get_daily_chart",
 )  # fmt: skip
 _MODE_ARG = {"type": "string", "enum": list(MODES),
@@ -1196,8 +1215,8 @@ for _tool in TOOLS:
 
 
 def question_mode(question: str) -> str | None:
-    """'manager' when the question is about 감독모드 (the model's mode argument is then forced), else None."""
-    return "manager" if MANAGER_RE.search(question) else None
+    """'manager' when the question is solely about 감독모드 (the model's mode argument is then forced), else None."""
+    return "manager" if MANAGER_RE.search(question) and not OFFICIAL_RE.search(question) else None
 
 
 JUDGE_TOOLS = ("squad_candidates", "check_squad")  # 큰 모델: 도구의 초안을 사용자 요청에 맞게 고친다
@@ -1275,6 +1294,49 @@ def _controller_note(known: int, total: int | None, unit: str) -> str:
     return base + " — 모르는 것은 unknown이거나 빠짐. 비율을 말할 때 이 범위를 함께 알린다"
 
 
+def _parse_squad_value(value: int | str | None, name: str) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ToolError(f"{name}은 금액('30억') 또는 BP 정수로 지정하세요")
+    if isinstance(value, (int, float)):
+        v = int(value)
+        if v < 0:
+            raise ToolError(f"{name}은 0 이상이어야 합니다")
+        return v
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        parsed = parse_bp(text)
+    except ValueError:
+        raise ToolError(f"알 수 없는 금액 형식({name}): {value} (예: '30억', '100억')") from None
+    if parsed < 0:
+        raise ToolError(f"{name}은 0 이상이어야 합니다")
+    return parsed
+
+
+def _parse_squad_value_range(squad_value_min: int | str | None, squad_value_max: int | str | None) -> tuple[int | None, int | None]:
+    sv_min = _parse_squad_value(squad_value_min, "squad_value_min")
+    sv_max = _parse_squad_value(squad_value_max, "squad_value_max")
+    if sv_min is not None and sv_max is not None and sv_min >= sv_max:
+        raise ToolError("squad_value_min은 squad_value_max보다 작아야 합니다")
+    return sv_min, sv_max
+
+
+def _squad_value_label(sv_min: int | None, sv_max: int | None) -> str | None:
+    if sv_min is None and sv_max is None:
+        return None
+    for _, label, lo, hi in SQUAD_VALUE_BANDS:
+        if lo == sv_min and hi == sv_max:
+            return label
+    if sv_min is not None and sv_max is not None:
+        return f"구단가치 {format_bp(sv_min)} 이상 {format_bp(sv_max)} 미만"
+    if sv_min is not None:
+        return f"구단가치 {format_bp(sv_min)} 이상"
+    return f"구단가치 {format_bp(sv_max)} 미만"
+
+
 class Toolbox:
     def __init__(
         self,
@@ -1286,8 +1348,7 @@ class Toolbox:
     ):
         self.conn = conn
         self._local = threading.local()  # 도구 호출 하나의 랭킹 모드 (웹은 Toolbox 하나를 여러 스레드가 나눠 쓴다)
-        self._matchups_version = None
-        self._matchups: dict[str, dict[str, Any]] = {}
+        self._matchups_cache: dict[int, tuple[tuple[Any, ...], dict[str, dict[str, Any]]]] = {}
         self.min_sample = min_sample  # 이보다 표본이 적으면 팀컬러 전체 포메이션으로 폴백
         self.rng = random.Random()  # 팀컬러·포메이션을 말하지 않은 스쿼드: 사용률 비례로 뽑는다 (테스트는 시드를 고정)
         self.conn.row_factory = sqlite3.Row
@@ -1787,17 +1848,29 @@ class Toolbox:
             }  # fmt: skip
         return out
 
-    def list_formations(self, team_color: str | None = None) -> dict[str, Any]:
+    def list_formations(
+        self,
+        team_color: str | None = None,
+        squad_value_min: int | str | None = None,
+        squad_value_max: int | str | None = None,
+    ) -> dict[str, Any]:
         tc_id, name = self._scope(team_color)
+        sv_min, sv_max = _parse_squad_value_range(squad_value_min, squad_value_max)
+        sv_label = _squad_value_label(sv_min, sv_max)
+        sv_sql = (
+            " AND (:sv_min IS NULL OR (s.squad_value IS NOT NULL AND s.squad_value >= :sv_min))"
+            " AND (:sv_max IS NULL OR (s.squad_value IS NOT NULL AND s.squad_value < :sv_max))"
+        )
         if tc_id == ALL_RANKERS:
             latest = latest_unfiltered_snapshot(self.conn, self.mode)
             if latest is None:
                 return {"team_color": name, "formations": [], "note": "필터 없이 수집한 랭킹 스냅샷이 없음"}
             as_of, covered = latest
             rows = self.conn.execute(
-                "SELECT formation, COUNT(*) AS rankers FROM ranker_snapshot WHERE data_as_of = ? AND mode = ? AND rank <= ?"
-                " GROUP BY formation ORDER BY rankers DESC",
-                (as_of, self.mode, covered),
+                f"SELECT s.formation, COUNT(*) AS rankers FROM ranker_snapshot s"
+                f" WHERE s.data_as_of = :as_of AND s.mode = :mode AND s.rank <= :covered{sv_sql}"
+                " GROUP BY s.formation ORDER BY rankers DESC",
+                {"as_of": as_of, "mode": self.mode, "covered": covered, "sv_min": sv_min, "sv_max": sv_max},
             ).fetchall()
             note = f"랭킹 상위 {covered}명 기준"
         else:
@@ -1809,8 +1882,9 @@ class Toolbox:
             rows = self.conn.execute(
                 "SELECT s.formation, COUNT(*) AS rankers FROM ranker_snapshot s"
                 " JOIN ranker_team_color m USING (data_as_of, mode, rank)"
-                " WHERE m.team_color_id = ? AND s.data_as_of = ? AND s.mode = ? GROUP BY s.formation ORDER BY rankers DESC",
-                (tc_id, as_of, self.mode),
+                f" WHERE m.team_color_id = :tc AND s.data_as_of = :as_of AND s.mode = :mode{sv_sql}"
+                " GROUP BY s.formation ORDER BY rankers DESC",
+                {"tc": tc_id, "as_of": as_of, "mode": self.mode, "sv_min": sv_min, "sv_max": sv_max},
             ).fetchall()
             covered = unfiltered_coverage(self.conn, as_of, self.mode)
             note = (
@@ -1825,8 +1899,11 @@ class Toolbox:
                 (tc_id, as_of, self.mode),
             )
         }
-        total = sum(r["rankers"] for r in rows) or 1
-        return {
+        rankers_total = sum(r["rankers"] for r in rows)
+        total = rankers_total or 1
+        if sv_label:
+            note = f"{note} · {sv_label} ({rankers_total:,}명)"
+        out: dict[str, Any] = {
             "team_color": name,
             "data_as_of": as_of,
             "note": note,
@@ -1840,6 +1917,10 @@ class Toolbox:
                 for r in rows
             ],
         }
+        if sv_label:
+            out["squad_value"] = sv_label
+            out["rankers"] = rankers_total
+        return out
 
 
     def recommend_players(
@@ -3969,6 +4050,8 @@ class Toolbox:
         rank_min: int | None = None,
         rank_max: int | None = None,
         elo_min: float | None = None,
+        squad_value_min: int | str | None = None,
+        squad_value_max: int | str | None = None,
         strict: bool = False,
         min_rankers: int | None = None,
         limit: int = 10,
@@ -3981,6 +4064,8 @@ class Toolbox:
     ) -> dict[str, Any]:
         sort_by = sort_by or "rankers"
         controller = _controller(controller)
+        sv_min, sv_max = _parse_squad_value_range(squad_value_min, squad_value_max)
+        sv_label = _squad_value_label(sv_min, sv_max)
         if group_by not in GROUP_BY:
             raise ToolError(f"group_by는 {', '.join(GROUP_BY)} 중 하나: {group_by}")
         if sort_by not in SORT_BY:
@@ -4014,7 +4099,9 @@ class Toolbox:
             raise ToolError(f"{match_stat}은 top10000에 없음 — match_stat_source='rankers'로 (기준 경기 1경기 기록)")
         query = SquadQuery(
             team_color_id=tc_id, formation=formation, rank_min=rank_min, rank_max=rank_max,
-            elo_min=float(elo_min) if elo_min is not None else None, strict=bool(strict), with_pid=pid,
+            elo_min=float(elo_min) if elo_min is not None else None,
+            squad_value_min=sv_min, squad_value_max=sv_max,
+            strict=bool(strict), with_pid=pid,
             roles=role_codes, data_as_of=as_of, stat=stat_name, stat_min=float(stat_min) if stat_min is not None else None,
             match_stat=match_stat, match_stat_source=source, controller=controller, mode=self.mode,
         )  # fmt: skip
@@ -4030,6 +4117,8 @@ class Toolbox:
             parts.append(f"순위 {rank_min or 1}~{rank_max or ''}위")
         if elo_min is not None:
             parts.append(f"ELO {elo_min:g} 이상")
+        if sv_label:
+            parts.append(sv_label if sv_label.startswith("구단가치") else f"구단가치 {sv_label}")
         if strict:
             parts.append("배치 일치 스쿼드만")
         if player_name:
@@ -4094,6 +4183,8 @@ class Toolbox:
         rank_min: int | None = None,
         rank_max: int | None = None,
         elo_min: float | None = None,
+        squad_value_min: int | str | None = None,
+        squad_value_max: int | str | None = None,
         band: int = 1000,
         min_rankers: int | None = None,
         limit: int = 10,
@@ -4101,6 +4192,8 @@ class Toolbox:
     ) -> dict[str, Any]:
         sort_by = sort_by or "rankers"
         controller = _controller(controller)
+        sv_min, sv_max = _parse_squad_value_range(squad_value_min, squad_value_max)
+        sv_label = _squad_value_label(sv_min, sv_max)
         if group_by not in RANKER_GROUP_BY:
             raise ToolError(f"group_by는 {', '.join(RANKER_GROUP_BY)} 중 하나: {group_by}")
         if sort_by not in RANKER_SORT_BY:
@@ -4112,7 +4205,9 @@ class Toolbox:
         res = query_rankers(
             self.conn, group_by, mode=self.mode, team_color_id=tc_id, formation=formation,
             rank_min=int(rank_min) if rank_min is not None else None, rank_max=int(rank_max) if rank_max is not None else None,
-            elo_min=float(elo_min) if elo_min is not None else None, band=band, sort_by=sort_by, min_rankers=min_rankers,
+            elo_min=float(elo_min) if elo_min is not None else None,
+            squad_value_min=sv_min, squad_value_max=sv_max,
+            band=band, sort_by=sort_by, min_rankers=min_rankers,
             limit=max(1, min(int(limit or 10), QUERY_MAX_ROWS)), controller=controller,
         )  # fmt: skip
         if res["data_as_of"] is None:
@@ -4126,6 +4221,8 @@ class Toolbox:
             parts.append(f"순위 {rank_min or 1}~{rank_max or res['covered']}위")
         if elo_min is not None:
             parts.append(f"ELO {elo_min:g} 이상")
+        if sv_label:
+            parts.append(sv_label if sv_label.startswith("구단가치") else f"구단가치 {sv_label}")
         if controller:
             parts.append(f"{CONTROLLER_NAMES[controller]} 랭커만")
         rows = []
@@ -4136,6 +4233,7 @@ class Toolbox:
                 "formation": lambda: {"formation": key},
                 "rank_band": lambda: {"rank_band": f"{key}~{key + band - 1}위"},
                 "controller": lambda: {"controller": key},
+                "squad_value_band": lambda: {"squad_value_band": key},
             }[group_by]()
             value = r["avg_squad_value"]
             rows.append({**label, **{k: r[k] for k in ("rankers", "share", "season_win_rate", "season_games", "avg_elo")},
@@ -4176,18 +4274,27 @@ class Toolbox:
         if self.conn.in_transaction:
             # A rollback can discard rows without changing total_changes.
             return all_formation_matchups(self.conn, table, match_type).get(name, {"games": 0, "opponents": []})
-        # ponytail: 캐시는 한 모드분만 — 모드가 번갈아 오면 매번 다시 센다. 느려지면 모드별로 둔다
-        version = (match_type, self.conn.total_changes, self.conn.execute("PRAGMA data_version").fetchone()[0], table.known)
-        if version != self._matchups_version:
-            self._matchups = all_formation_matchups(self.conn, table, match_type)
-            self._matchups_version = version
-        return deepcopy(self._matchups.get(name, {"games": 0, "opponents": []}))
+        version = (self.conn.total_changes, self.conn.execute("PRAGMA data_version").fetchone()[0], table.known)
+        cached = self._matchups_cache.get(match_type)
+        if cached is None or cached[0] != version:
+            self._matchups_cache[match_type] = (version, all_formation_matchups(self.conn, table, match_type))
+        return deepcopy(self._matchups_cache[match_type][1].get(name, {"games": 0, "opponents": []}))
 
-    def get_formation_overview(self, formation: str) -> dict[str, Any]:
+    def get_formation_overview(
+        self,
+        formation: str,
+        squad_value_min: int | str | None = None,
+        squad_value_max: int | str | None = None,
+    ) -> dict[str, Any]:
         name = normalize_formation(formation)
         if not name:
             raise ToolError("formation이 필요합니다 (예: 4-2-3-1)")
-        everyone = query_rankers(self.conn, mode=self.mode, group_by="formation", limit=1000)
+        sv_min, sv_max = _parse_squad_value_range(squad_value_min, squad_value_max)
+        sv_label = _squad_value_label(sv_min, sv_max)
+        everyone = query_rankers(
+            self.conn, mode=self.mode, group_by="formation",
+            squad_value_min=sv_min, squad_value_max=sv_max, limit=1000,
+        )
         if everyone["data_as_of"] is None:
             return {"formation": name, "note": "필터 없이 수집한 랭킹이 없음"}
         ranked = everyone["rows"]  # 랭커 많은 순
@@ -4196,16 +4303,22 @@ class Toolbox:
         total_games = sum(r["season_games"] for r in ranked)
         out: dict[str, Any] = {
             "formation": name,
+            **({"squad_value": sv_label} if sv_label else {}),
             "data_as_of": everyone["data_as_of"],
             "ranking_scope": everyone["covered"],
             "all_formations_win_rate": round(sum(wins_games) / total_games, 4) if total_games else None,
         }
         if row is None:
-            out["note"] = f"랭킹 상위 {everyone['covered']}명 중 {name}을 쓰는 랭커가 없음"
+            out["note"] = (
+                f"랭킹 상위 {everyone['covered']}명 중 {sv_label}에서 {name}을 쓰는 랭커가 없음"
+                if sv_label else f"랭킹 상위 {everyone['covered']}명 중 {name}을 쓰는 랭커가 없음"
+            )
         else:
             best = self.conn.execute(
-                "SELECT MIN(rank) FROM ranker_snapshot WHERE data_as_of = ? AND mode = ? AND formation = ?",
-                (everyone["data_as_of"], self.mode, name),
+                "SELECT MIN(rank) FROM ranker_snapshot WHERE data_as_of = ? AND mode = ? AND formation = ?"
+                " AND (? IS NULL OR (squad_value IS NOT NULL AND squad_value >= ?))"
+                " AND (? IS NULL OR (squad_value IS NOT NULL AND squad_value < ?))",
+                (everyone["data_as_of"], self.mode, name, sv_min, sv_min, sv_max, sv_max),
             ).fetchone()[0]
             value = row["avg_squad_value"]
             out["ranking"] = {
@@ -4213,13 +4326,22 @@ class Toolbox:
                 "season_win_rate": row["season_win_rate"], "season_games": row["season_games"], "avg_elo": row["avg_elo"],
                 "avg_squad_value": format_bp(int(value)) if value is not None else None, "best_rank": best,
             }  # fmt: skip
-            teams = query_rankers(self.conn, mode=self.mode, group_by="team_color", formation=name, limit=5)
+            teams = query_rankers(
+                self.conn, mode=self.mode, group_by="team_color", formation=name,
+                squad_value_min=sv_min, squad_value_max=sv_max, limit=5,
+            )
             out["team_colors"] = [
                 {"team_color": self._scope_name(r["key"]), "rankers": r["rankers"], "share": r["share"]} for r in teams["rows"]
             ]
-            out["rank_bands"] = self._rank_bands(everyone["covered"], formation=name)
-        out["top_ranker_squad"] = top_ranker_squad(self.conn, name, self.mode)
-        out["best_eleven"] = best_eleven(self.conn, name, self.mode)
+            out["rank_bands"] = self._rank_bands(
+                everyone["covered"], squad_value_min=sv_min, squad_value_max=sv_max, formation=name,
+            )
+        out["top_ranker_squad"] = top_ranker_squad(
+            self.conn, name, self.mode, squad_value_min=sv_min, squad_value_max=sv_max,
+        )
+        out["best_eleven"] = best_eleven(
+            self.conn, name, self.mode, squad_value_min=sv_min, squad_value_max=sv_max,
+        )
         out["matchups"] = self._formation_matchups(name)
         out["definitions"] = {
             "ranking": "랭킹 상위 10,000명(웹) 기준. season_win_rate = 그 랭커들의 시즌 승/무/패 합산, usage_rank = 사용 랭커 수 순위",
@@ -4229,41 +4351,76 @@ class Toolbox:
         }
         return out
 
-    def get_team_color_overview(self, team_color: str) -> dict[str, Any]:
+    def get_team_color_overview(
+        self,
+        team_color: str,
+        squad_value_min: int | str | None = None,
+        squad_value_max: int | str | None = None,
+    ) -> dict[str, Any]:
         tc_id, tc_name = self._scope(team_color)
         if tc_id == ALL_RANKERS:
             raise ToolError("team_color가 필요합니다 (예: 레알 마드리드, 아스널)")
-        everyone = query_rankers(self.conn, mode=self.mode, group_by="team_color", limit=1000)
+        sv_min, sv_max = _parse_squad_value_range(squad_value_min, squad_value_max)
+        sv_label = _squad_value_label(sv_min, sv_max)
+        everyone = query_rankers(
+            self.conn, mode=self.mode, group_by="team_color",
+            squad_value_min=sv_min, squad_value_max=sv_max, limit=1000,
+        )
         if everyone["data_as_of"] is None:
             return {"team_color": tc_name, "note": "필터 없이 수집한 랭킹이 없음"}
         ranked = everyone["rows"]  # 랭커 많은 순 (랭커 한 명이 팀컬러 여럿일 수 있음)
         row = next((r for r in ranked if r["key"] == tc_id), None)
-        overall = query_rankers(self.conn, mode=self.mode, group_by="rank_band", band=everyone["covered"], limit=1)["rows"]  # 랭커 전체 한 묶음
+        overall = query_rankers(
+            self.conn, mode=self.mode, group_by="rank_band", band=everyone["covered"],
+            squad_value_min=sv_min, squad_value_max=sv_max, limit=1,
+        )["rows"]  # 랭커 전체 한 묶음
         out: dict[str, Any] = {
             "team_color": tc_name,
+            **({"squad_value": sv_label} if sv_label else {}),
             "data_as_of": everyone["data_as_of"],
             "ranking_scope": everyone["covered"],
             "all_rankers_win_rate": overall[0]["season_win_rate"] if overall else None,
         }
         if row is None:
-            out["note"] = f"랭킹 상위 {everyone['covered']}명 중 {tc_name} 팀컬러 랭커가 없음"
+            out["note"] = (
+                f"랭킹 상위 {everyone['covered']}명 중 {sv_label}에서 {tc_name} 팀컬러 랭커가 없음"
+                if sv_label else f"랭킹 상위 {everyone['covered']}명 중 {tc_name} 팀컬러 랭커가 없음"
+            )
         else:
-            best = self.conn.execute(
-                "SELECT MIN(rank) FROM ranker_team_color WHERE data_as_of = ? AND mode = ? AND team_color_id = ?",
-                (everyone["data_as_of"], self.mode, tc_id),
-            ).fetchone()[0]
+            if sv_min is None and sv_max is None:
+                best = self.conn.execute(
+                    "SELECT MIN(rank) FROM ranker_team_color WHERE data_as_of = ? AND mode = ? AND team_color_id = ?",
+                    (everyone["data_as_of"], self.mode, tc_id),
+                ).fetchone()[0]
+            else:
+                best = self.conn.execute(
+                    "SELECT MIN(m.rank) FROM ranker_team_color m JOIN ranker_snapshot s USING (data_as_of, mode, rank)"
+                    " WHERE m.data_as_of = ? AND m.mode = ? AND m.team_color_id = ?"
+                    " AND (? IS NULL OR (s.squad_value IS NOT NULL AND s.squad_value >= ?))"
+                    " AND (? IS NULL OR (s.squad_value IS NOT NULL AND s.squad_value < ?))",
+                    (everyone["data_as_of"], self.mode, tc_id, sv_min, sv_min, sv_max, sv_max),
+                ).fetchone()[0]
             value = row["avg_squad_value"]
             out["ranking"] = {
                 "usage_rank": ranked.index(row) + 1, "team_colors": len(ranked), "rankers": row["rankers"], "share": row["share"],
                 "season_win_rate": row["season_win_rate"], "season_games": row["season_games"], "avg_elo": row["avg_elo"],
                 "avg_squad_value": format_bp(int(value)) if value is not None else None, "best_rank": best,
             }  # fmt: skip
-            forms = query_rankers(self.conn, mode=self.mode, group_by="formation", team_color_id=tc_id, limit=5)
+            forms = query_rankers(
+                self.conn, mode=self.mode, group_by="formation", team_color_id=tc_id,
+                squad_value_min=sv_min, squad_value_max=sv_max, limit=5,
+            )
             out["formations"] = [{"formation": r["key"], "rankers": r["rankers"], "share": r["share"], "season_win_rate": r["season_win_rate"],
                                   "season_games": r["season_games"], "avg_elo": r["avg_elo"]} for r in forms["rows"]]  # fmt: skip
-            out["rank_bands"] = self._rank_bands(everyone["covered"], team_color_id=tc_id)
-        out["top_ranker_squad"] = top_ranker_squad(self.conn, mode=self.mode, team_color_id=tc_id)
-        out["best_eleven"] = best_eleven(self.conn, mode=self.mode, team_color_id=tc_id)
+            out["rank_bands"] = self._rank_bands(
+                everyone["covered"], squad_value_min=sv_min, squad_value_max=sv_max, team_color_id=tc_id,
+            )
+        out["top_ranker_squad"] = top_ranker_squad(
+            self.conn, mode=self.mode, team_color_id=tc_id, squad_value_min=sv_min, squad_value_max=sv_max,
+        )
+        out["best_eleven"] = best_eleven(
+            self.conn, mode=self.mode, team_color_id=tc_id, squad_value_min=sv_min, squad_value_max=sv_max,
+        )
         out["definitions"] = {
             "ranking": "랭킹 상위 10,000명(웹) 기준. season_win_rate = 그 팀컬러 랭커들의 시즌 승/무/패 합산, usage_rank = 사용 랭커 수 순위",
             "formations": "그 팀컬러 랭커들이 랭킹 화면에서 쓰는 포메이션. season_win_rate = 그 포메이션 랭커들의 시즌 승/무/패 합산(season_games 경기), avg_elo = 그 랭커들의 평균 ELO",
@@ -4272,15 +4429,38 @@ class Toolbox:
         }
         return out
 
-    def _rank_bands(self, covered: int, **scope: Any) -> list[dict[str, Any]]:
+    def _rank_bands(
+        self,
+        covered: int,
+        *,
+        squad_value_min: int | None = None,
+        squad_value_max: int | None = None,
+        **scope: Any,
+    ) -> list[dict[str, Any]]:
         """Share of each 2,000-rank band (formation or team_color_id scope)."""
         band = 2000
-        rows = query_rankers(self.conn, mode=self.mode, group_by="rank_band", band=band, limit=30, **scope)["rows"]
-        return [
-            {"rank_band": f"{r['key']}~{min(r['key'] + band - 1, covered)}위", "rankers": r["rankers"],
-             "share_of_band": round(r["rankers"] / (min(r["key"] + band - 1, covered) - r["key"] + 1), 4)}
-            for r in rows
-        ]  # fmt: skip
+        rows = query_rankers(
+            self.conn, mode=self.mode, group_by="rank_band", band=band, limit=30,
+            squad_value_min=squad_value_min, squad_value_max=squad_value_max, **scope,
+        )["rows"]
+        totals = None
+        if squad_value_min is not None or squad_value_max is not None:
+            totals = {
+                r["key"]: r["rankers"]
+                for r in query_rankers(
+                    self.conn, mode=self.mode, group_by="rank_band", band=band, limit=30,
+                    squad_value_min=squad_value_min, squad_value_max=squad_value_max,
+                )["rows"]
+            }
+        out = []
+        for r in rows:
+            denom = totals[r["key"]] if totals else (min(r["key"] + band - 1, covered) - r["key"] + 1)
+            out.append({
+                "rank_band": f"{r['key']}~{min(r['key'] + band - 1, covered)}위",
+                "rankers": r["rankers"],
+                "share_of_band": round(r["rankers"] / denom, 4) if denom else 0.0,
+            })
+        return out
 
     def _query_row(self, group_by: str, r: dict[str, Any]) -> dict[str, Any]:
         key = r["key"]

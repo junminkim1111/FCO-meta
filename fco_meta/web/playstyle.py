@@ -10,7 +10,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from typing import Any
 
-from .team import MATCH_TYPES, match_id_time
+from .team import MANAGER_MATCH_TYPE, MATCH_TYPES, match_id_time
 
 MAX_MATCHES = 20
 MIN_OFFICIAL = 5  # 공식경기가 이보다 적으면 친선경기도 더한다
@@ -23,8 +23,10 @@ PASSES = {"짧은 패스": "shortPass", "긴 패스": "longPass", "로빙 패스
           "스루 패스": "throughPass", "로빙 스루 패스": "lobbedThroughPass"}  # fmt: skip
 
 
-def recent_matches(api: Any, ouid: str) -> list[tuple[str, str]]:
-    """[(match_id, 경기 종류)] newest first: official 1vs1 first, friendlies added when there are few."""
+def recent_matches(api: Any, ouid: str, mode: str = "official") -> list[tuple[str, str]]:
+    """[(match_id, 경기 종류)] newest first: manager (52) when mode='manager', else official 1vs1 + friendlies."""
+    if mode == "manager":
+        return [(m, "감독모드") for m in api.user_matches(ouid, MANAGER_MATCH_TYPE, limit=MAX_MATCHES)]
     found = [(m, MATCH_TYPES[50]) for m in api.user_matches(ouid, 50, limit=MAX_MATCHES)]
     if len(found) < MIN_OFFICIAL:
         for match_type, name in MATCH_TYPES.items():
@@ -34,7 +36,7 @@ def recent_matches(api: Any, ouid: str) -> list[tuple[str, str]]:
     return found[:MAX_MATCHES]
 
 
-def summarize(ouid: str, details: list[tuple[str, dict[str, Any]]], names: dict[int, str]) -> dict[str, Any]:
+def summarize(ouid: str, details: list[tuple[str, dict[str, Any]]], names: dict[int, str], *, mode: str = "official") -> dict[str, Any]:
     """details: [(경기 종류, match-detail)]. names: sp_id → 선수 이름 (많이 넣은 선수 표시용)."""
     mine_total: Counter[str] = Counter()
     theirs_total: Counter[str] = Counter()
@@ -43,6 +45,7 @@ def summarize(ouid: str, details: list[tuple[str, dict[str, Any]]], names: dict[
     controllers: Counter[str] = Counter()
     scorers: Counter[int] = Counter()
     possession, rating, dates = [], [], []
+    errors = shootouts = 0
     for kind, d in details:
         infos = d.get("matchInfo") or []
         me = next((i for i in infos if i.get("ouid") == ouid), None)
@@ -52,7 +55,16 @@ def summarize(ouid: str, details: list[tuple[str, dict[str, Any]]], names: dict[
         kinds[kind] += 1
         dates.append(d.get("matchDate", "")[:10])
         md = me.get("matchDetail") or {}
-        results[md.get("matchResult") or "?"] += 1
+        res = md.get("matchResult")
+        is_error = md.get("matchEndType") == 3 or res not in ("승", "무", "패")
+        if is_error:
+            errors += 1
+        else:
+            results[res] += 1
+        if ((me.get("shoot") or {}).get("shootOutScore") or 0) > 0 or (
+            them and ((them.get("shoot") or {}).get("shootOutScore") or 0) > 0
+        ):
+            shootouts += 1
         controllers[md.get("controller") or "?"] += 1
         if md.get("possession") is not None:
             possession.append(md["possession"])
@@ -69,7 +81,10 @@ def summarize(ouid: str, details: list[tuple[str, dict[str, Any]]], names: dict[
                 scorers[int(p["spId"])] += goals
     n = sum(kinds.values())
     if not n:
-        return {"matches": 0, "note": "최근 공식·친선경기 기록이 없어 분석할 수 없음"}
+        note = "최근 감독모드 경기 기록이 없어 분석할 수 없음" if mode == "manager" else "최근 공식·친선경기 기록이 없어 분석할 수 없음"
+        return {"matches": 0, "note": note}
+
+    decided = n - errors
 
     def per(v: float) -> float:
         return round(v / n, 2)
@@ -82,11 +97,17 @@ def summarize(ouid: str, details: list[tuple[str, dict[str, Any]]], names: dict[
 
     passes = {name: {"경기당": per(mine_total[k + "Try"]), "비중": share(mine_total[k + "Try"], mine_total["passTry"]),
                      "성공률": share(mine_total[k + "Success"], mine_total[k + "Try"])} for name, k in PASSES.items()}  # fmt: skip
+    record: dict[str, Any] = {"승": results["승"], "무": results["무"], "패": results["패"], "승률": share(results["승"], decided)}
+    if errors:
+        record["오류"] = errors
+    if shootouts:
+        record["승부차기"] = shootouts
     return {
+        **({"mode": "감독모드"} if mode == "manager" else {}),
         "matches": n,
         "match_types": dict(kinds),
         "period": f"{min(dates)} ~ {max(dates)}" if dates else None,
-        "record": {"승": results["승"], "무": results["무"], "패": results["패"], "승률": share(results["승"], n)},
+        "record": record,
         "goals": {"경기당 득점": per(mine_total["goalTotal"]), "경기당 실점": per(theirs_total["goalTotal"]),
                   "득점 경로": routes(mine_total, GOAL_ROUTES, "goalTotal"), "실점 경로": routes(theirs_total, GOAL_ROUTES, "goalTotal")},
         "shooting": {"경기당 슈팅": per(mine_total["shootTotal"]), "유효슈팅 비율": share(mine_total["effectiveShootTotal"], mine_total["shootTotal"]),

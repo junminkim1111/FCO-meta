@@ -52,14 +52,44 @@
       <h1><a href="/"><img src="/static/fclm-logo.png" alt="FCLM" width="151" height="32"><span class="sr-only"> FC온라인 랭커 데이터 기반 AI 선수 추천·스쿼드 챗봇</span></a></h1>
     </div>
   </header>
-  <section aria-label="랭커 분포">
-    <div class="dist-head"><div id="dist-mode"></div></div>
-    <div id="fchart" class="fchart"></div>
-  </section>
+  <div id="rank-mode" class="rank-mode-bar"></div>
+  <div id="dist-stage" class="flip-stage">
+    <div id="dist-flip" class="flip-card">
+      <section class="flip-face face-front" aria-label="공식경기 랭커 분포">
+        <div class="dist-head">
+          <div id="dist-mode"></div>
+          <div id="sv-filter" class="sv-control"></div>
+        </div>
+        <div id="fchart" class="fchart"></div>
+        <div class="flip-sheen" aria-hidden="true"></div>
+      </section>
+      <section class="flip-face face-back" aria-label="감독모드 랭커 분포">
+        <div class="dist-head">
+          <div id="dist-mode-manager"></div>
+          <div id="sv-filter-manager" class="sv-control"></div>
+        </div>
+        <div id="fchart-manager" class="fchart"></div>
+        <div class="flip-sheen" aria-hidden="true"></div>
+      </section>
+    </div>
+  </div>
 
-  <section id="fdetail" aria-live="polite">
-    <p class="stat">항목을 누르면 여기에 그 포메이션·팀컬러 정보가 나와요.</p>
-  </section>
+  <div id="detail-stage" class="flip-stage">
+    <div id="detail-flip" class="flip-card">
+      <section class="flip-face face-front" aria-label="공식경기 상세">
+        <div id="fdetail" class="fdetail-body" aria-live="polite">
+          <p class="stat">항목을 누르면 여기에 그 포메이션·팀컬러 정보가 나와요.</p>
+        </div>
+        <div class="flip-sheen" aria-hidden="true"></div>
+      </section>
+      <section class="flip-face face-back" aria-label="감독모드 상세">
+        <div id="fdetail-manager" class="fdetail-body" aria-live="polite">
+          <p class="stat">항목을 누르면 여기에 그 포메이션·팀컬러 정보가 나와요.</p>
+        </div>
+        <div class="flip-sheen" aria-hidden="true"></div>
+      </section>
+    </div>
+  </div>
   <!-- 챗봇이 짠 스쿼드: 떠 있는 동안 위 상세 칸을 가린다 -->
   <section id="squad-panel" aria-live="polite" hidden></section>
   <section id="comparison-panel" aria-labelledby="comparison-title" aria-live="polite" hidden></section>
@@ -93,7 +123,7 @@
       <p>질문은 서비스 개선을 위해 기록돼요. 키는 다른 사람과 공유하지 말아 주세요.</p>
       <div class="row"><button type="button" id="beta-cancel">나중에</button><button id="beta-ok" class="yes">확인</button></div></form></dialog>
     <form id="chat-form">
-      <div id="team-box" hidden><div class="field"><input id="team-name" maxlength="30" autocomplete="off" placeholder="구단주명" aria-label="팀을 불러올 구단주명">
+      <div id="team-box" hidden><div id="team-mode" class="team-mode"></div><div class="field"><input id="team-name" maxlength="30" autocomplete="off" placeholder="구단주명" aria-label="팀을 불러올 구단주명">
         <button type="button" id="team-ok" aria-label="팀 불러오기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button></div>
         <span class="hint" id="team-hint" role="alert"></span></div>
       <button type="button" id="jump" aria-label="맨 아래로" hidden>…</button>

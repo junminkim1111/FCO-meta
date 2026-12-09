@@ -71,7 +71,13 @@ def _scope(formation: str | None, team_color_id: int | None) -> tuple[str, tuple
 
 
 def top_ranker_squad(
-    conn: sqlite3.Connection, formation: str | None = None, mode: str = "1vs1", *, team_color_id: int | None = None
+    conn: sqlite3.Connection,
+    formation: str | None = None,
+    mode: str = "1vs1",
+    *,
+    team_color_id: int | None = None,
+    squad_value_min: int | None = None,
+    squad_value_max: int | None = None,
 ) -> dict[str, Any] | None:
     """Highest-ranked ranker of the latest squad snapshot who plays `formation` (actual line-up first),
     or who has `team_color_id`."""
@@ -88,9 +94,12 @@ def top_ranker_squad(
         " LEFT JOIN match m ON m.match_id = q.match_id"
         " WHERE q.data_as_of = ? AND q.mode = ? AND q.match_order = 0 AND q.accepted = 1 AND "
         + (_BY_TEAM_COLOR if team_color_id is not None else "s.formation = ?")
+        + " AND (? IS NULL OR (s.squad_value IS NOT NULL AND s.squad_value >= ?))"
+        + " AND (? IS NULL OR (s.squad_value IS NOT NULL AND s.squad_value < ?))"
         # 포메이션: 실제 배치가 맞는 랭커 먼저 / 팀컬러: 순위만
         + (" ORDER BY q.rank LIMIT 1" if team_color_id is not None else " ORDER BY q.formation_match DESC, q.rank LIMIT 1"),
-        (as_of, mode, team_color_id if team_color_id is not None else formation),
+        (as_of, mode, team_color_id if team_color_id is not None else formation,
+         squad_value_min, squad_value_min, squad_value_max, squad_value_max),
     ).fetchone()
     if r is None:
         return None
@@ -139,7 +148,13 @@ def ranker_squad(conn: sqlite3.Connection, rank: int, mode: str = "1vs1") -> dic
 
 
 def best_eleven(
-    conn: sqlite3.Connection, formation: str | None = None, mode: str = "1vs1", *, team_color_id: int | None = None
+    conn: sqlite3.Connection,
+    formation: str | None = None,
+    mode: str = "1vs1",
+    *,
+    team_color_id: int | None = None,
+    squad_value_min: int | None = None,
+    squad_value_max: int | None = None,
 ) -> dict[str, Any] | None:
     """Most used season card at each position of the most common layout (one card per player), over the latest
     snapshot's squads that actually played `formation` (or of rankers with `team_color_id`, any formation).
@@ -154,8 +169,10 @@ def best_eleven(
         "SELECT q.rank, p.sp_position, p.pid, p.sp_id FROM ranker_squad q"
         " JOIN ranker_snapshot s USING (data_as_of, mode, rank)"
         " JOIN match_player p ON p.match_id = q.match_id AND p.ouid = q.ouid AND p.starter = 1"
-        " WHERE q.data_as_of = ? AND q.mode = ? AND q.match_order = 0 AND q.accepted = 1 AND " + where,
-        (as_of, mode, *args),
+        " WHERE q.data_as_of = ? AND q.mode = ? AND q.match_order = 0 AND q.accepted = 1 AND " + where
+        + " AND (? IS NULL OR (s.squad_value IS NOT NULL AND s.squad_value >= ?))"
+        + " AND (? IS NULL OR (s.squad_value IS NOT NULL AND s.squad_value < ?))",
+        (as_of, mode, *args, squad_value_min, squad_value_min, squad_value_max, squad_value_max),
     ).fetchall()
     squads: dict[int, list[int]] = defaultdict(list)
     at: dict[int, Counter[int]] = defaultdict(Counter)  # 포지션 → 시즌 카드(sp_id)별 사용 수

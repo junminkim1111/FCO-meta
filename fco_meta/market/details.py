@@ -34,22 +34,20 @@ class DetailResult:
 
 
 def cards_needing_details(conn: sqlite3.Connection, now: datetime) -> list[int]:
-    """Cards started by rankers in the latest all-rankers stats without fresh details, most used first."""
+    """Cards started by rankers in the latest all-rankers stats of each mode without fresh details, most used first."""
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     if "usage_stats" not in tables:
         return []
     conn.executescript(MARKET_SCHEMA)  # card_detail이 아직 없는 DB
-    row = conn.execute("SELECT MAX(data_as_of) FROM usage_stats WHERE team_color_id = 0").fetchone()
-    if row[0] is None:
-        return []
     cutoff = (now - MAX_AGE).isoformat(timespec="seconds")
     return [
         sp_id for (sp_id,) in conn.execute(
             "SELECT u.sp_id FROM usage_stats u LEFT JOIN card_detail d ON d.spid = u.sp_id"
-            " WHERE u.team_color_id = 0 AND u.formation = '*' AND u.strict = 0 AND u.data_as_of = ?"
+            " WHERE u.team_color_id = 0 AND u.formation = '*' AND u.strict = 0"
+            " AND (u.mode, u.data_as_of) IN (SELECT mode, MAX(data_as_of) FROM usage_stats WHERE team_color_id = 0 GROUP BY mode)"
             " AND (d.spid IS NULL OR d.fetched_at < ? OR d.nation IS NULL)"  # 국적은 2026-10에 추가 → 한 번 다시 받는다
             " GROUP BY u.sp_id ORDER BY SUM(u.ranker_count) DESC, u.sp_id",
-            (row[0], cutoff),
+            (cutoff,),
         )
     ]  # fmt: skip
 

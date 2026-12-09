@@ -27,6 +27,8 @@ from ..pipeline.squads import match_id_time
 from ..pipeline.store import parse_match_date
 
 MATCH_TYPES = {50: "공식경기", 60: "공식 친선", 30: "리그 친선"}  # 1vs1에서 자기 스쿼드로 하는 경기 (클래식 1on1은 고정 스쿼드라 뺌)
+MANAGER_MATCH_TYPE = 52
+TEAM_MODES = ("official", "manager")
 OLD_AFTER = timedelta(days=30)  # 이보다 오래된 경기면 모델에게 그렇다고 알린다
 TEAM_COLOR_MIN = 5  # 클럽·국적 팀컬러: 이 인원 이상 겹쳐야 그 팀의 팀컬러로 본다 (발동 인원은 데이터에 없음)
 ROLE_OF = {code: role for role, codes in ROLES.items() for code in codes}
@@ -53,6 +55,7 @@ class Team:
     colors: list[str] = field(default_factory=list)  # 이 팀의 팀컬러 하나 + 발동한 케미 ("FC 바르셀로나 11명", "… 케미 5명")
     mark: str = "@"  # "@" 구단주명 · "#" 피드 ID
     ouid: str | None = None  # @구단주명: 넥슨 계정 식별자 (플레이스타일 분석이 최근 경기를 찾는다). 피드는 없음
+    mode: str = "official"  # official | manager
 
     def label(self) -> str:
         """For the chip tooltip: '10-09 공식경기 · 4-2-3-1 · 선발 11명'."""
@@ -61,7 +64,8 @@ class Team:
 
     def for_model(self) -> str:
         """The block sent ahead of the question (no match type or date: the model needs the team, not the match)."""
-        head = [self.mark + self.nickname, self.formation, f"총 급여 {self.totals['salary']}", f"총액 {self.totals['price']}",
+        head = [self.mark + self.nickname, "감독모드" if self.mode == "manager" else None, self.formation,
+                f"총 급여 {self.totals['salary']}", f"총액 {self.totals['price']}",
                 "30일 넘은 경기" if self.old else None]  # fmt: skip
         colors = "팀컬러: " + (", ".join(self.colors) if self.colors else "알 수 없음")
         rows = [
@@ -72,26 +76,36 @@ class Team:
         return "[사용자 팀: " + " · ".join(filter(None, head)) + "]\n" + colors + "\n" + "\n".join(rows) + "\n[/사용자 팀]"
 
     def to_json(self) -> dict[str, Any]:
-        return {"nickname": self.nickname, "mention": self.mark + self.nickname, "label": self.label(), "source": self.source,
+        return {"nickname": self.nickname, "mention": self.mark + self.nickname, "mode": self.mode, "label": self.label(), "source": self.source,
                 "formation": self.formation, "old": self.old,
                 "played_at": self.played_at.astimezone(KST).isoformat(timespec="minutes") if self.played_at else None,
                 "lineup": self.lineup, "colors": self.colors, **self.totals}  # fmt: skip
 
 
+def _has_other_mode(api: Any, conn: sqlite3.Connection, ouid: str, mode: str) -> bool:
+    if mode == "official":
+        return bool(_ranker_squad(conn, ouid, "manager") or api.user_matches(ouid, MANAGER_MATCH_TYPE, limit=1))
+    return bool(_ranker_squad(conn, ouid, "1vs1") or any(api.user_matches(ouid, mt, limit=1) for mt in MATCH_TYPES))
+
+
 def fetch_team(
     api: Any, conn: sqlite3.Connection, nickname: str, now: datetime | None = None, catalog: Any = None,
-    team_color_info: Iterable[dict[str, Any]] = (),
+    team_color_info: Iterable[dict[str, Any]] = (), mode: str = "official",
 ) -> Team:
-    """Latest starting XI of `nickname`: their newest official/friendly match, or our ranker squad if newer.
-    `catalog` (club·nation names) and `team_color_info` (special·relation members) give the team colors it gets."""
+    """Latest starting XI of `nickname`: their newest official/friendly match (or manager match when mode='manager'),
+    or our ranker squad if newer. `catalog` and `team_color_info` give the team colors it gets."""
+    if mode not in TEAM_MODES:
+        raise TeamNotFound("지원하지 않는 모드예요.")
     now = now or datetime.now(timezone.utc)
     try:
         ouid = api.get_ouid(nickname)
     except NotFoundError:
         raise TeamNotFound("이 구단주명의 유저를 찾지 못했어요.") from None
     found: list[tuple[datetime, str, str, list[tuple[int, int, int]]]] = []  # (경기 시각, 출처, 경기 id, 선발)
+    match_map = {MANAGER_MATCH_TYPE: "감독모드"} if mode == "manager" else MATCH_TYPES
+    db_mode = "manager" if mode == "manager" else "1vs1"
     latest = None
-    for match_type in MATCH_TYPES:
+    for match_type in match_map:
         for match_id in api.user_matches(ouid, match_type, limit=1):
             started = match_id_time(match_id)
             if started and (latest is None or started > latest[0]):
@@ -101,10 +115,16 @@ def fetch_team(
         info = next((i for i in detail.get("matchInfo") or [] if i.get("ouid") == ouid), None)
         players = [(int(p["spId"]), int(p["spPosition"]), int(p.get("spGrade") or 1)) for p in (info or {}).get("player") or []]
         if players:
-            found.append((parse_match_date(detail["matchDate"]), MATCH_TYPES[latest[1]], latest[2], players))
-    if ranker := _ranker_squad(conn, ouid):
+            found.append((parse_match_date(detail["matchDate"]), match_map[latest[1]], latest[2], players))
+    if ranker := _ranker_squad(conn, ouid, db_mode):
         found.append(ranker)
     if not found:
+        if mode == "manager":
+            if _has_other_mode(api, conn, ouid, mode):
+                raise TeamNotFound("최근 감독모드 경기 기록이 없어요. 공식경기 기록은 있으니 '공식경기'로 바꿔 불러와 보세요.")
+            raise TeamNotFound("최근 감독모드 경기 기록이 없어 팀을 가져올 수 없어요.")
+        if _has_other_mode(api, conn, ouid, mode):
+            raise TeamNotFound("최근 공식·친선경기 기록이 없어요. 감독모드 기록은 있으니 '감독모드'로 바꿔 불러와 보세요.")
         raise TeamNotFound("최근 공식·친선경기 기록이 없어 팀을 가져올 수 없어요.")
     played_at, source, _, players = max(found, key=lambda f: f[0])
     starters = [(sp_id, pos, grade) for sp_id, pos, grade in players if pos != SUB]
@@ -112,7 +132,7 @@ def fetch_team(
     return Team(
         nickname=nickname, source=source, played_at=played_at, formation=FormationTable.load().infer(pos for _, pos, _ in starters),
         lineup=lineup, old=now - played_at > OLD_AFTER, totals=_totals(lineup), colors=_team_colors(conn, catalog, team_color_info, lineup),
-        ouid=ouid,
+        ouid=ouid, mode=mode,
     )  # fmt: skip
 
 
@@ -186,17 +206,18 @@ def _team_colors(conn: sqlite3.Connection, catalog: Any, info: Iterable[dict[str
     return season_colors + top + [text for _, text in sorted(chems, key=lambda c: -c[0])]
 
 
-def _ranker_squad(conn: sqlite3.Connection, ouid: str) -> tuple[datetime, str, str, list[tuple[int, int, int]]] | None:
-    """The newest squad we collected for this ouid as a ranker (daily collection), if any."""
+def _ranker_squad(conn: sqlite3.Connection, ouid: str, db_mode: str = "1vs1") -> tuple[datetime, str, str, list[tuple[int, int, int]]] | None:
+    """The newest squad we collected for this ouid as a ranker (daily collection) in `db_mode`, if any."""
     row = conn.execute(
         "SELECT q.match_id, m.match_date FROM ranker_squad q JOIN match m ON m.match_id = q.match_id"
-        " WHERE q.ouid = ? AND q.mode = '1vs1' AND q.match_order = 0 ORDER BY m.match_date DESC LIMIT 1",  # 감독모드 스쿼드는 내 팀이 아니다
-        (ouid,),
+        " WHERE q.ouid = ? AND q.mode = ? AND q.match_order = 0 ORDER BY m.match_date DESC LIMIT 1",
+        (ouid, db_mode),
     ).fetchone()
     if row is None:
         return None
     players = conn.execute("SELECT sp_id, sp_position, sp_grade FROM match_player WHERE match_id = ? AND ouid = ?", (row[0], ouid)).fetchall()
-    return (datetime.fromisoformat(row[1]), "랭커 수집", row[0], [(a, b, c or 1) for a, b, c in players]) if players else None
+    source = "감독모드 랭커 수집" if db_mode == "manager" else "랭커 수집"
+    return (datetime.fromisoformat(row[1]), source, row[0], [(a, b, c or 1) for a, b, c in players]) if players else None
 
 
 def _card(conn: sqlite3.Connection, sp_id: int, position: int, grade: int) -> dict[str, Any]:
