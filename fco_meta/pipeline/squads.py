@@ -1,4 +1,4 @@
-"""Ranker snapshot → ouid → recent official matches → squad."""
+"""Ranker snapshot → ouid → recent matches of the ranking's mode (공식경기 50, 감독모드 52) → squad."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 from ..openapi import (
-    OFFICIAL_MATCH,
+    MATCH_TYPES,
     BudgetExceededError,
     DataNotReadyError,
     MaintenanceError,
@@ -221,17 +221,18 @@ class SquadCollector:
         as_of = t.as_of_utc
         # 반영 지연 이후에 받은 목록만 스냅샷 이전 경기를 모두 담고 있다고 본다
         complete_after = as_of + API_DATA_LAG
-        match_ids = self.store.cached_match_list(ouid, OFFICIAL_MATCH, fetched_after=complete_after)
+        matchtype = MATCH_TYPES[t.mode]
+        match_ids = self.store.cached_match_list(ouid, matchtype, fetched_after=complete_after)
         provisional = False
         if match_ids is None:
             provisional = self._now() < complete_after
             try:
-                match_ids = self.api.user_matches(ouid, OFFICIAL_MATCH, limit=self.list_limit)
+                match_ids = self.api.user_matches(ouid, matchtype, limit=self.list_limit)
             except NotFoundError:
                 # ouid가 바뀌었을 수 있음 → 다음 실행에서 닉네임부터 다시 조회
                 self.store.forget_lookup(t.nickname)
                 raise
-            self.store.save_match_list(ouid, OFFICIAL_MATCH, match_ids, fetched_at=self._now())
+            self.store.save_match_list(ouid, matchtype, match_ids, fetched_at=self._now())
 
         # 목록이 꽉 찼는데 가장 오래된 경기도 스냅샷 이후에 시작했다 → 스냅샷 이전 경기는 다음 페이지에 있다
         # ponytail: MAX_LIST_PAGES쪽까지만 (스냅샷 뒤 그보다 많이 뛴 랭커는 여전히 no_match_before_snapshot). 모자라면 상수를 올린다
@@ -240,12 +241,12 @@ class SquadCollector:
             oldest = match_id_time(match_ids[-1]) if full else None
             if oldest is None or oldest < as_of:
                 break
-            page = self.api.user_matches(ouid, OFFICIAL_MATCH, offset=len(match_ids), limit=self.list_limit)
+            page = self.api.user_matches(ouid, matchtype, offset=len(match_ids), limit=self.list_limit)
             new = [m for m in page if m not in match_ids]  # 그 사이 새 경기가 생기면 앞 페이지와 겹친다
             if not new:
                 break
             match_ids = match_ids + new
-            self.store.save_match_list(ouid, OFFICIAL_MATCH, match_ids, fetched_at=self._now())
+            self.store.save_match_list(ouid, matchtype, match_ids, fetched_at=self._now())
             full = len(page) == self.list_limit
 
         chosen: list[tuple[int, str, str, str | None, bool, bool]] = []

@@ -29,6 +29,7 @@ log = logging.getLogger(__name__)
 BASE_URL = "https://open.api.nexon.com"
 API_KEY_HEADER = "x-nxopen-api-key"
 OFFICIAL_MATCH = 50  # 공식경기 (1vs1 랭킹 모드)
+MATCH_TYPES = {"1vs1": OFFICIAL_MATCH, "manager": 52}  # 랭킹 모드 → 매치 종류 (52 = 감독모드)
 RANKER_STATS_MAX_PLAYERS = 50
 METADATA = ("spid", "seasonid", "spposition", "matchtype", "division")
 

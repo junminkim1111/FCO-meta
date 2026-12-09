@@ -48,7 +48,7 @@ def test_matchups_share_scan_and_refresh_when_inputs_change(tmp_path, fixture_ht
     first = run(tb, "get_formation_overview", {"formation": "4231"})["matchups"]
     assert first["games"] > 0
     assert run(tb, "get_formation_overview", {"formation": "442"})["matchups"]["games"] > 0
-    assert sum("SELECT match_id, ouid, sp_position FROM match_player" in q for q in queries) == 1
+    assert sum("SELECT p.match_id, p.ouid, p.sp_position FROM match_player" in q for q in queries) == 1
 
     positions = signature(pos for pos, _ in F4231)
     monkeypatch.setattr(FormationTable, "load", lambda: FormationTable({positions: "new"}))
@@ -68,12 +68,12 @@ def test_available_data_uses_latest_snapshot_per_team_and_mode(toolbox):
     conn.execute("DELETE FROM usage_sample")
     conn.executemany(
         "INSERT INTO usage_sample VALUES (?, ?, ?, '*', ?, 1, 1, 'now')",
-        [("old", "one", 0, 0), ("recent", "one", 0, 1), ("old", "two", 0, 0), ("old", "one", 1021, 0)],
+        [("old", "1vs1", 0, 0), ("recent", "1vs1", 0, 1), ("old", "manager", 0, 0), ("old", "1vs1", 1021, 0)],
     )
     combos = run(toolbox, "list_available_data", {})["combos"]
-    assert sorted((r["mode"], r["team_color"], r["data_as_of"]) for r in combos) == [
-        ("one", toolbox._scope_name(1021), "old"), ("two", toolbox._scope_name(0), "old")
-    ]
+    assert sorted((r["mode"], r["team_color"], r["data_as_of"]) for r in combos) == [("1vs1", toolbox._scope_name(1021), "old")]
+    combos = run(toolbox, "list_available_data", {"mode": "manager"})["combos"]  # 감독모드는 감독모드 조합만
+    assert [(r["mode"], r["team_color"], r["data_as_of"]) for r in combos] == [("manager", toolbox._scope_name(0), "old")]
 
 
 def test_recommend_squad_fills_every_slot_once(toolbox):  # noqa: F811

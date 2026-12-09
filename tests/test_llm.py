@@ -556,3 +556,13 @@ def test_research_budgets_and_review_evidence():
     assert research._verbatim("지어낸 후기 문장입니다 정말 좋아요", page) == []
     curly = {"type": "message", "content": [{"type": "output_text", "text": f"{url}\t“{quote}”"}]}
     assert research.review_report({"status": "completed", "output": [curly, opened]})["report"].startswith(quote)
+
+
+def test_manager_question_forces_mode_on_data_tools(toolbox):  # noqa: F811
+    asked = message(tool_use("list_formations", {}), stop="tool_use")
+    client = FakeClient([asked, message(text("감독모드 기준이에요."))])
+    seen = []
+    run = toolbox.run
+    toolbox.run = lambda name, args, **kw: (seen.append(args), run(name, args, **kw))[1]
+    ClaudeChat(client, toolbox).ask("감독모드 포메이션 뭐 많이 써?")
+    assert seen == [{"mode": "manager"}]  # 모델이 mode를 빠뜨려도 감독모드로

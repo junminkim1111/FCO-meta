@@ -9,6 +9,7 @@ from collections import Counter, defaultdict
 from typing import Any
 
 from ..market.roles import ROLES
+from ..openapi import OFFICIAL_MATCH
 from ..pipeline.formation import SUB, FormationTable
 from ..market.money import format_bp
 from .query import _card_values, squad_snapshot
@@ -200,18 +201,26 @@ def role_slots(conn: sqlite3.Connection, formation: str, mode: str = "1vs1") -> 
     return dict(sorted(counts.items(), key=lambda kv: order.index(kv[0]))), best["layout_squads"]
 
 
-def formation_matchups(conn: sqlite3.Connection, formation: str, table: FormationTable | None = None) -> dict[str, Any]:
+def formation_matchups(
+    conn: sqlite3.Connection, formation: str, table: FormationTable | None = None, match_type: int = OFFICIAL_MATCH
+) -> dict[str, Any]:
     """Results of `formation` against each opponent formation, over every stored match where both
     starting line-ups are known (formations inferred from positions, both sides counted)."""
     UsageStore(conn)
-    matchups = all_formation_matchups(conn, table or FormationTable.load())
+    matchups = all_formation_matchups(conn, table or FormationTable.load(), match_type)
     return matchups.get(formation, {"games": 0, "opponents": []})
 
 
-def all_formation_matchups(conn: sqlite3.Connection, table: FormationTable) -> dict[str, dict[str, Any]]:
-    """Aggregate results for both sides in one pass over the match history."""
+def all_formation_matchups(
+    conn: sqlite3.Connection, table: FormationTable, match_type: int = OFFICIAL_MATCH
+) -> dict[str, dict[str, Any]]:
+    """Aggregate results for both sides in one pass over the match history of one match type (50 공식경기, 52 감독모드)."""
     positions: dict[tuple[str, str], list[int]] = defaultdict(list)
-    for match_id, ouid, pos in conn.execute("SELECT match_id, ouid, sp_position FROM match_player WHERE sp_position != ?", (SUB,)):
+    for match_id, ouid, pos in conn.execute(
+        "SELECT p.match_id, p.ouid, p.sp_position FROM match_player p JOIN match m ON m.match_id = p.match_id"
+        " WHERE m.match_type = ? AND p.sp_position != ?",
+        (match_type, SUB),
+    ):
         positions[(match_id, ouid)].append(pos)
     sides: dict[str, list[tuple[str, str | None]]] = defaultdict(list)
     results = {(m, o): res for m, o, res in conn.execute("SELECT match_id, ouid, match_result FROM match_team")}

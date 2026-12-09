@@ -30,7 +30,7 @@ from ..config import LUNA_MODEL
 from . import research
 from .numbers import RECHECK_AT, unsupported_numbers
 from .prompt import JUDGE_PROMPT, SYSTEM_PROMPT, judges
-from .tools import Toolbox, for_model, tools_for
+from .tools import MODE_TOOLS, Toolbox, for_model, question_mode, tools_for
 
 log = logging.getLogger(__name__)
 
@@ -268,6 +268,7 @@ class ToolChat:
 
     def _ask(self, question: str) -> Generator[str | Reset | ToolCall | Recheck, None, Turn]:
         messages = self._start(question)
+        forced_mode = question_mode(question)
         calls: list[tuple[str, dict[str, Any]]] = []
         seen: set[str] = set()
         evidence: list[str] = []
@@ -340,6 +341,8 @@ class ToolChat:
                     self._check_cancel()
                     is_error = "error" in result
                 else:
+                    if forced_mode and name in MODE_TOOLS:  # 감독모드 질문: 모델이 mode를 빠뜨려도 감독모드 데이터로
+                        args = {**args, "mode": forced_mode}
                     content, is_error = self.toolbox.run(name, args)
                     result = json.loads(content)
                 finished = time.perf_counter()

@@ -190,7 +190,7 @@ def _ranker_squad(conn: sqlite3.Connection, ouid: str) -> tuple[datetime, str, s
     """The newest squad we collected for this ouid as a ranker (daily collection), if any."""
     row = conn.execute(
         "SELECT q.match_id, m.match_date FROM ranker_squad q JOIN match m ON m.match_id = q.match_id"
-        " WHERE q.ouid = ? AND q.match_order = 0 ORDER BY m.match_date DESC LIMIT 1",
+        " WHERE q.ouid = ? AND q.mode = '1vs1' AND q.match_order = 0 ORDER BY m.match_date DESC LIMIT 1",  # 감독모드 스쿼드는 내 팀이 아니다
         (ouid,),
     ).fetchone()
     if row is None:

@@ -10,7 +10,7 @@ from typing import Any
 
 from ..market.money import format_bp, parse_bp
 from ..market.roles import ROLE_ALIASES, ROLE_GROUP_ALIASES, ROLES, resolve_role
-from .tools import TEAM_COLOR_ALIASES, Toolbox
+from .tools import MODE_TOOLS, TEAM_COLOR_ALIASES, Toolbox, question_mode
 from .tools import format_as_of as _as_of
 
 ROLE_LABELS = {
@@ -99,6 +99,7 @@ class RuleBot:
     # --- answering ---------------------------------------------------------
 
     def ask(self, text: str) -> Answer:
+        self._mode = question_mode(text)  # 감독모드 질문이면 도구를 감독모드 데이터로 부른다
         q = self.parse(text)
         norm = _norm(text)
         if m := re.fullmatch(r"([a-z0-9 -]+?)\s*(?:단일\s*(?:팀)?|팀)\s*(?:짜\s*줘|짜주세요)[.!?]*", text.strip(), re.I):
@@ -132,6 +133,8 @@ class RuleBot:
         return Answer(HELP_TEXT)
 
     def _call(self, name: str, tool_input: dict[str, Any]) -> dict[str, Any]:
+        if getattr(self, "_mode", None) and name in MODE_TOOLS:
+            tool_input = {**tool_input, "mode": self._mode}
         content, _ = self.toolbox.run(name, tool_input)
         return json.loads(content)
 

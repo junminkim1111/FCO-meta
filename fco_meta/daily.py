@@ -33,6 +33,7 @@ from .analytics import UsageStore
 from .crawler import DatacenterClient, RankQuery, crawl_rankings
 from .crawler.membership import record_displayed_membership
 from .crawler.models import PAGE_SIZE
+from .crawler.dailychart import ChartResult, collect_recent
 from .crawler.teamcolors import TeamColorCatalog
 from .market.details import DEFAULT_CARDS, DetailResult, refresh_card_details
 from .market.refresh import DEFAULT_PLAYERS, MAX_REQUESTS, RefreshResult, refresh_used_prices
@@ -51,6 +52,8 @@ DEFAULT_DB = Path("data/fco_meta.sqlite")
 META_RESERVE = 3  # 메타데이터 갱신용으로 남겨 둘 호출 수
 DEFAULT_TOP = 10_000  # 스쿼드를 받을 랭커 수 (랭커당 2~3회 호출). 일일 한도가 모자라면 남은 랭커는 다음 날 이어서 수집
 DEFAULT_RANK_TOP = 10_000  # 웹에서 받을 랭킹 범위 (팀컬러·포메이션·시즌 전적, API 불필요, 500페이지 ≈ 17분)
+MANAGER_TOP = 10_000  # 감독모드 랭킹·스쿼드 범위 (공식경기 스쿼드를 먼저 받고 남은 API 예산으로). 0이면 건너뜀
+CHART_DAYS = 3  # 데일리 차트: 최근 며칠을 확인해 빠진 날을 채운다 (이미 받은 날은 모드당 1회 요청)
 RANK_RESTARTS = 1  # 긴 랭킹 수집 도중 정각 갱신이 일어나면 처음부터 다시 받는 횟수
 
 
@@ -70,6 +73,8 @@ class DailyReport:
     prices: RefreshResult | None = None
     details: DetailResult | None = None
     ranker_stats: RankerStatsResult | None = None
+    chart: ChartResult | None = None
+    manager: str | None = None  # 감독모드 랭킹·스쿼드 결과 한 줄 (실패 사유 포함)
     pruned: dict[str, int] = field(default_factory=dict)  # 오래돼 지운 행 (retention.py)
 
     def lines(self) -> list[str]:
@@ -107,6 +112,8 @@ class DailyReport:
             ]
             if self.details
             else []
+        ) + ([f"감독모드: {self.manager}"] if self.manager else []) + (
+            [f"데일리 차트(공식경기·감독모드): 새로 {len(self.chart.saved)}일치, 웹 {self.chart.requests}회"] if self.chart else []
         ) + ([f"오래된 기록 정리: {', '.join(f'{t} {n}행' for t, n in self.pruned.items())}"] if self.pruned else [])
 
 
@@ -125,6 +132,7 @@ def run_daily(
     price_requests: int = MAX_REQUESTS,
     detail_cards: int = DEFAULT_CARDS,
     ranker_stats_calls: int = RANKER_STATS_CALLS,
+    manager_top: int = MANAGER_TOP,
     api: NexonOpenApiClient | None = None,
     now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     sleep: Callable[[float], None] = time.sleep,
@@ -160,8 +168,21 @@ def run_daily(
                 log.warning("full ranking crawl failed: %s", exc)
                 report.full_ranking = f"실패 ({exc})"
 
-        # 3. API 반영 지연 대기
-        ready_at = datetime.fromisoformat(report.data_as_of).astimezone(timezone.utc) + API_DATA_LAG
+        # 1-2. 감독모드 랭킹 (실패해도 공식경기 수집은 계속)
+        manager_as_of = None
+        if manager_top > 0:
+            try:
+                crawled = crawl_full_ranking(storage, datacenter, manager_top, "manager")
+                manager_latest = latest_unfiltered_snapshot(storage.conn, "manager")
+                manager_as_of = manager_latest[0] if manager_latest else None
+                report.manager = f"랭킹 {crawled}"
+            except Exception as exc:
+                log.warning("manager ranking crawl failed: %s", exc)
+                report.manager = f"랭킹 실패 ({exc})"
+
+        # 3. API 반영 지연 대기 (감독모드 랭킹이 더 늦은 시각이면 그것까지)
+        last_as_of = max(a for a in (report.data_as_of, manager_as_of) if a)
+        ready_at = datetime.fromisoformat(last_as_of).astimezone(timezone.utc) + API_DATA_LAG
         wait = (ready_at - now()).total_seconds()
         if wait_lag and wait > 0:
             log.info("waiting %.0f min for Open API data (until %s)", wait / 60, ready_at.astimezone(KST))
@@ -184,6 +205,18 @@ def run_daily(
         )
         report.statuses = dict(result.statuses)
         report.stopped = result.stopped
+
+        # 4-1. 감독모드 스쿼드 (공식경기가 예산을 다 쓰지 않았으면 남은 만큼)
+        if manager_as_of and not result.stopped:
+            manager_targets = select_top_targets(storage.conn, manager_top, "manager", manager_as_of)
+            managed = SquadCollector(api, store, table=FormationTable.load()).run(
+                manager_targets, {"daily": True, "mode": "manager", "top": manager_top, "data_as_of": manager_as_of}
+            )
+            report.manager += f", 스쿼드 대상 {len(manager_targets)}명: " + ", ".join(
+                f"{k} {v}" for k, v in sorted(managed.statuses.items())
+            ) + (f" — 중단: {STOP_HINTS.get(managed.stopped, managed.stopped)}" if managed.stopped else "")
+        elif manager_as_of:
+            report.manager += ", 스쿼드는 공식경기 수집이 중단돼 건너뜀"
 
         # 5. 새 카드 메타데이터 (이름을 모르는 spId가 있으면)
         missing = storage.conn.execute(
@@ -213,6 +246,8 @@ def run_daily(
         if usage.rebuild_if_roles_changed():  # 역할 구분이 바뀌면 지난 스냅샷까지 한 번 다시 집계 (동향 비교가 같은 기준이 되게)
             log.info("roles changed: rebuilt usage for every snapshot")
         report.usage_rows = sum(n for _, n in usage.build_all(report.data_as_of))
+        if manager_as_of and manager_as_of != report.data_as_of:  # build_all은 시각 기준이라 같은 시각이면 이미 감독모드도 집계됨
+            report.usage_rows += sum(n for _, n in usage.build_all(manager_as_of))
 
         # 7. 많이 쓰이는 선수 시세 (데이터센터, 넥슨 API 한도와 무관)
         if price_players > 0:
@@ -227,6 +262,12 @@ def run_daily(
                 report.details = refresh_card_details(datacenter, db, limit=detail_cards)
             except Exception as exc:
                 log.warning("card detail refresh failed: %s", exc)
+
+        # 8-1. 데일리 차트 (공식경기·감독모드, 넥슨 집계, 매일 낮 12시에 전날 기록)
+        try:
+            report.chart = collect_recent(datacenter, storage.conn, CHART_DAYS)
+        except Exception as exc:
+            log.warning("daily chart failed: %s", exc)
 
         # 9. 오래된 원본 정리 (경기 원본 14일·랭킹 30일·시세 30일, 집계는 유지)
         try:
@@ -349,12 +390,17 @@ def main(argv: list[str] | None = None) -> int:
         "--detail-cards", type=int, default=DEFAULT_CARDS,
         help=f"능력치 등 카드 상세를 받을 최대 카드 수 (기본 {DEFAULT_CARDS}, 0이면 생략, 카드당 2초, 받은 카드는 30일 유지)",
     )  # fmt: skip
+    common.add_argument("--manager-top", type=int, default=MANAGER_TOP, help=f"감독모드 랭킹·스쿼드 범위 (기본 {MANAGER_TOP}, 0이면 건너뜀)")
     common.add_argument("-v", "--verbose", action="store_true")
     parser = argparse.ArgumentParser(prog="python -m fco_meta.daily")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("run", parents=[common], help="지금 한 번 실행")
-    sub.add_parser("status", parents=[common], help="수집 상태 확인 (API 호출 없음)")
-    sub.add_parser("rank", parents=[common], help="랭킹 상위 --rank-top명만 웹에서 수집 (API 키 불필요)")
+    p_status = sub.add_parser("status", parents=[common], help="수집 상태 확인 (API 호출 없음)")
+    p_rank = sub.add_parser("rank", parents=[common], help="랭킹 상위 --rank-top명만 웹에서 수집 (API 키 불필요)")
+    for p in (p_status, p_rank):
+        p.add_argument("--mode", default="1vs1", choices=["1vs1", "manager"], help="manager = 감독모드 랭킹")
+    p_chart = sub.add_parser("chart", parents=[common], help="데일리 차트(공식경기·감독모드)만 웹에서 수집 (API 키 불필요)")
+    p_chart.add_argument("--days", type=int, default=CHART_DAYS, help=f"최근 며칠을 확인할지 (기본 {CHART_DAYS})")
     p_sched = sub.add_parser("schedule", parents=[common], help="매일 정해진 시각(KST)에 실행 — 프로세스를 켜 둔다")
     p_sched.add_argument("--at", default="00:00", help="HH:MM, 한국 시간 (기본 00:00)")
     args = parser.parse_args(argv)
@@ -369,7 +415,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.db, top=args.top, rank_top=args.rank_top, wait_lag=not args.no_wait, daily_limit=args.daily_limit,
                 per_second=args.rps,
                 price_players=args.price_players, price_requests=args.price_requests, detail_cards=args.detail_cards,
-                ranker_stats_calls=args.ranker_stats_calls,
+                ranker_stats_calls=args.ranker_stats_calls, manager_top=args.manager_top,
             )  # fmt: skip
         except ValueError as exc:  # NEXON_API_KEY 없음 등
             print(f"실패: {exc}", file=sys.stderr)
@@ -380,16 +426,26 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "run":
         return once()
     if args.command == "status":
-        print("\n".join(status_lines(args.db, top=args.top)))
+        print("\n".join(status_lines(args.db, args.mode, top=args.top)))
         return 0
     if args.command == "rank":
         args.db.parent.mkdir(parents=True, exist_ok=True)
         storage = Storage(args.db)
         try:
             with DatacenterClient() as datacenter:
-                print(f"랭킹 수집: {crawl_full_ranking(storage, datacenter, args.rank_top)}")
+                print(f"랭킹 수집: {crawl_full_ranking(storage, datacenter, args.rank_top, args.mode)}")
         finally:
             storage.close()
+        return 0
+    if args.command == "chart":
+        args.db.parent.mkdir(parents=True, exist_ok=True)
+        storage = Storage(args.db)
+        try:
+            with DatacenterClient() as datacenter:
+                result = collect_recent(datacenter, storage.conn, args.days)
+        finally:
+            storage.close()
+        print(f"데일리 차트: 새로 {result.saved}, 이미 있음 {result.skipped}, 웹 {result.requests}회")
         return 0
     while True:
         at = next_run(args.at, datetime.now(timezone.utc))
