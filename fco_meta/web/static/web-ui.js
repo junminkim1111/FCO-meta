@@ -1317,6 +1317,26 @@ loadLines("/static/examples.txt").then((examples) => {
   const buttons = $("chat-examples").querySelectorAll("[data-random-example]");
   const pool = [...new Set(examples)];
   if (pool.length && !$("log").childElementCount) setHint(pickLine(pool), true); // 첫 화면 예시는 입력창 회색 글씨 (Tab으로 채움)
+  // 인사 단어가 다 굴러가고(10초) 조금 뒤인 15초부터 9초마다 예시를 바꾼다. 두 번째는 @ 도움말 (Tab으로 채우지 않음). 첫 질문을 보내면 멈춘다
+  // 바꿀 때는 지금 글씨를 지우고 새 글씨를 한 글자씩 친다 (타자기)
+  let turn = 0;
+  const rotate = () => {
+    if (!pool.length || $("log").childElementCount) return;
+    const help = ++turn === 2 && chatGuides.find((line) => line.startsWith("@"));
+    const text = help || pickLine(pool), msg = $("msg");
+    let shown = [...msg.placeholder], typed = 0;
+    tabFill = ""; // 치는 동안은 Tab으로 채우지 않는다
+    const tick = () => {
+      if ($("log").childElementCount) return;
+      if (shown.length) { shown.pop(); msg.placeholder = shown.join(""); return setTimeout(tick, 18); }
+      msg.placeholder = [...text].slice(0, ++typed).join("");
+      if (typed < [...text].length) return setTimeout(tick, 45);
+      setHint(text, !help);
+    };
+    tick();
+    setTimeout(rotate, 9000);
+  };
+  setTimeout(rotate, 15000);
   if (pool.length < buttons.length) return;
   for (const button of buttons) {
     const question = pickLine(pool);

@@ -5,8 +5,8 @@ const OUT = [420, 20], IN = [520, 34], RELEASE = [300, 12]; // 나오기: 원본
 const STAGGER = 0.03; // 원본 --goo-stagger 45ms보다 짧게
 const SIZE = 28; // CSS .goo의 보조 방울 지름
 const OX = 40, OY = 190; // 필터 칸 안에서 + 버튼 가운데 (CSS .goo-layer 위치와 짝)
-// + 바로 위에 @, 그 위에 #. CSS --goo-dir: 1이면 아래로 (첫 화면처럼 입력창이 가운데 있을 때)
-const GAP = 44;
+// + 바로 위에 @, 그 위에 #.
+const HOME = [{ x: 0, y: -44 }, { x: 0, y: -88 }];
 
 export function mountGooMenu(root, actions) {
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
@@ -34,13 +34,11 @@ export function mountGooMenu(root, actions) {
   const main = { sc: S(1, 520, 16), rot: S(0, 320, 20) };
   const springs = () => [main.sc, main.rot, ...bubs.flatMap((b) => [b.x, b.y, b.s])];
 
-  let open = false, frame = 0, last = 0, dir = -1;
-  const home = (i) => ({ x: 0, y: dir * GAP * (i + 1) });
+  let open = false, frame = 0, last = 0;
   const kick = () => { if (!frame) { last = performance.now(); frame = requestAnimationFrame(loop); } };
   function setOpen(v) {
     if (v === open) return;
     open = v;
-    if (v) dir = Number(getComputedStyle(root).getPropertyValue("--goo-dir")) || -1;
     root.classList.toggle("open", v);
     mainBtn.ariaExpanded = String(v);
     main.rot.t = v ? 135 : 0;
@@ -48,7 +46,7 @@ export function mountGooMenu(root, actions) {
     bubs.forEach((b, i) => {
       b.btn.tabIndex = v ? 0 : -1;
       b.btn.ariaHidden = String(!v);
-      if (v) { b.pending = { t: i * STAGGER, pos: home(i), spring: OUT }; b.s.t = 1; tune(b.s, 300, 14); }
+      if (v) { b.pending = { t: i * STAGGER, pos: HOME[i], spring: OUT }; b.s.t = 1; tune(b.s, 300, 14); }
       else { b.pending = { t: (bubs.length - 1 - i) * STAGGER * 0.66, pos: { x: 0, y: 0 }, spring: IN }; b.s.t = 0.5; tune(b.s, 420, 30); }
     });
     kick();
@@ -86,13 +84,13 @@ export function mountGooMenu(root, actions) {
       if (!d.live) return;
       const k = band(r) / (r || 1);
       b.pending = null; tune(b.x, 900, 50); tune(b.y, 900, 50); // --spring-follow
-      b.x.t = home(i).x + dx * k; b.y.t = home(i).y + dy * k; kick();
+      b.x.t = HOME[i].x + dx * k; b.y.t = HOME[i].y + dy * k; kick();
     });
     const up = (e) => {
       const d = b.drag; if (!d || d.id !== e.pointerId) return;
       b.drag = null;
       suppressPointerClick = d.live;
-      if (d.live) { tune(b.x, ...RELEASE); tune(b.y, ...RELEASE); b.x.t = home(i).x; b.y.t = home(i).y; }
+      if (d.live) { tune(b.x, ...RELEASE); tune(b.y, ...RELEASE); b.x.t = HOME[i].x; b.y.t = HOME[i].y; }
       b.s.t = open ? 1 : 0.5;
       kick();
     };
