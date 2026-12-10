@@ -25,6 +25,20 @@ function formatCommaBp(val) {
   return n.toLocaleString() + " BP";
 }
 
+// "1조 2,345억 6,000만" 같은 한글 단위 입력(또는 숫자만)을 BP로 바꾼다
+function parseKoreanBp(raw) {
+  const text = String(raw || "");
+  if (!/[해경조억만]/.test(text)) return parseDigitsBigInt(text);
+  let total = 0n;
+  for (const [, num, unit] of text.matchAll(/([\d,]+)\s*([해경조억만])?/g)) {
+    const n = BigInt(num.replace(/,/g, "") || "0");
+    total += n * (unit ? UNIT_SIZES[UNIT_LABELS.indexOf(unit)] : 1n);
+  }
+  return total >= MAX_CAP_BP ? MAX_CAP_BP - 1n : total;
+}
+
+const fmtPrice = (n) => formatKoreanBp(n).replace(/ BP$/, "");
+
 function parseDigitsBigInt(raw) {
   const clean = String(raw || "").replace(/\D/g, "");
   if (!clean) return 0n;
@@ -179,50 +193,21 @@ export function mountToolsView(container, deps) {
     const cards = feeState.rows.map((r, idx) => {
       const priceInput = el("input", {
         type: "text",
-        inputMode: "numeric",
         class: "fee-price-in",
-        placeholder: "판매 금액 (BP)",
-        value: r.price > 0n ? r.price.toLocaleString() : "",
+        placeholder: "예: 1조 2,345억 6,000만",
+        value: r.price > 0n ? fmtPrice(r.price) : "",
         ariaLabel: `선수 ${idx + 1} 판매 금액`,
       });
-      const priceHint = el("span", { class: "stat fee-hint", text: r.price > 0n ? formatKoreanBp(r.price) : "예: 100억 → 10000000000 또는 아래 단위 버튼" });
+      const priceHint = el("span", { class: "stat fee-hint", text: r.price > 0n ? formatCommaBp(r.price) : "조 · 억 · 만 단위로 입력 (숫자만 쓰면 BP)" });
 
       priceInput.addEventListener("input", () => {
-        r.price = parseDigitsBigInt(priceInput.value);
-        priceHint.textContent = r.price > 0n ? formatKoreanBp(r.price) : "예: 100억 → 아래 +100억 버튼 활용";
+        r.price = parseKoreanBp(priceInput.value);
+        priceHint.textContent = r.price > 0n ? formatCommaBp(r.price) : "조 · 억 · 만 단위로 입력 (숫자만 쓰면 BP)";
         renderFeeResult();
       });
       priceInput.addEventListener("blur", () => {
-        priceInput.value = r.price > 0n ? r.price.toLocaleString() : "";
+        priceInput.value = r.price > 0n ? fmtPrice(r.price) : "";
       });
-
-      const quickUnits = el("div", { class: "fee-units" },
-        ...[
-          ["+1000만", 10_000_000n],
-          ["+1억", 100_000_000n],
-          ["+10억", 1_000_000_000n],
-          ["+100억", 10_000_000_000n],
-        ].map(([lbl, add]) => {
-          const b = el("button", { type: "button", text: lbl });
-          b.addEventListener("click", () => {
-            const next = r.price + add;
-            r.price = next < MAX_CAP_BP ? next : MAX_CAP_BP - 1n;
-            priceInput.value = r.price.toLocaleString();
-            priceHint.textContent = formatKoreanBp(r.price);
-            renderFeeResult();
-          });
-          return b;
-        }),
-        (() => {
-          const clr = el("button", { type: "button", class: "clr", text: "비우기" });
-          clr.addEventListener("click", () => {
-            r.price = 0n;
-            priceInput.value = "";
-            priceHint.textContent = "판매 금액을 입력하세요";
-            renderFeeResult();
-          });
-          return clr;
-        })());
 
       const qtyIn = el("input", {
         type: "number", min: 1, max: 100, class: "fee-sm-in", value: String(r.qty), ariaLabel: "수량",
@@ -264,7 +249,6 @@ export function mountToolsView(container, deps) {
           el("span", { class: "fee-idx", text: `판매 항목 ${idx + 1}` }),
           delBtn),
         el("div", { class: "fee-price-box" }, priceInput, priceHint),
-        quickUnits,
         el("div", { class: "fee-row-opts" },
           el("label", {}, el("span", { text: "수량" }), qtyIn),
           el("label", {}, el("span", { text: "쿠폰(%)" }), cpIn),
@@ -312,7 +296,7 @@ export function mountToolsView(container, deps) {
   });
   const trDropdown = el("div", { class: "tr-dropdown", hidden: true });
   const trPopularWrap = el("div", { class: "tr-popular" });
-  const trWorkWrap = el("div", { class: "tr-work" }, el("p", { class: "stat", text: "선수 데이터를 불러오는 중…" }));
+  const trWorkWrap = el("div", { class: "tr-work" }, el("div", { class: "rec-loading" }, el("div", { class: "logo-loader", role: "status", ariaLabel: "불러오는 중" })));
 
   trainPane.replaceChildren(
     el("div", { class: "tr-search-wrap" }, trSearchIn, trDropdown),
@@ -556,7 +540,7 @@ export function mountToolsView(container, deps) {
 
   async function selectTrainingCard(spid) {
     trDropdown.hidden = true;
-    trWorkWrap.replaceChildren(el("p", { class: "stat", text: "선수 능력치를 불러오는 중…" }));
+    trWorkWrap.replaceChildren(el("div", { class: "rec-loading" }, el("div", { class: "logo-loader", role: "status", ariaLabel: "불러오는 중" })));
     try {
       const info = await api(`/api/card/${spid}/training`);
       trState.card = info;

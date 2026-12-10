@@ -34,8 +34,6 @@ export function mountEfficiencyView(container, deps) {
     simGauge: 5,
     overrides: { material: null, current: null, success: null },
     shopCategory: "fc",
-    shopMetric: "expected",
-    shopPerCurrency: true,
     shopQuery: "",
     upgSeq: 0,
     shopSeq: 0,
@@ -160,7 +158,7 @@ export function mountEfficiencyView(container, deps) {
     minSel.value = String(state.minPrice);
     minSel.addEventListener("change", () => { state.minPrice = Number(minSel.value); loadUpgradeTop(); });
 
-    const listEl = el("div", { class: "eff-list-box" }, el("p", { class: "stat", text: "강화 기대값을 계산하는 중…" }));
+    const listEl = el("div", { class: "eff-list-box" }, el("div", { class: "rec-loading" }, el("div", { class: "logo-loader", role: "status", ariaLabel: "불러오는 중" })));
     upgTopWrap.replaceChildren(
       stepPills,
       el("div", { class: "eff-filter-row" },
@@ -230,7 +228,7 @@ export function mountEfficiencyView(container, deps) {
     autocomplete: "off",
   });
   const simDrop = el("div", { class: "tr-dropdown", hidden: true });
-  const simBody = el("div", { class: "eff-sim-body" }, el("p", { class: "stat", text: "선수를 불러오는 중…" }));
+  const simBody = el("div", { class: "eff-sim-body" }, el("div", { class: "rec-loading" }, el("div", { class: "logo-loader", role: "status", ariaLabel: "불러오는 중" })));
   upgSimWrap.replaceChildren(el("div", { class: "tr-search-wrap" }, simSearchIn, simDrop), simBody);
 
   function renderSimulator() {
@@ -350,7 +348,7 @@ export function mountEfficiencyView(container, deps) {
 
   async function loadSimCard(spid) {
     simDrop.hidden = true;
-    simBody.replaceChildren(el("p", { class: "stat", text: "강화 시세 정보를 불러오는 중…" }));
+    simBody.replaceChildren(el("div", { class: "rec-loading" }, el("div", { class: "logo-loader", role: "status", ariaLabel: "불러오는 중" })));
     try {
       state.simCard = await api(`/api/efficiency/upgrade/card/${spid}`);
       renderSimulator();
@@ -421,23 +419,6 @@ export function mountEfficiencyView(container, deps) {
         return b;
       }));
 
-    const metricTabs = el("div", { class: "rk-tiers shop-metrics", role: "group", ariaLabel: "상점 효율 정렬 지표" },
-      ...[["expected", "기댓값 순"], ["median", "중간값 순"], ["top10", "상위 10% 순"], ["bottom10", "하위 10% 순"]].map(([v, lbl]) => {
-        const b = el("button", { type: "button", class: state.shopMetric === v ? "on" : "", text: lbl });
-        b.addEventListener("click", () => { state.shopMetric = v; loadShop(); });
-        return b;
-      }));
-
-    const unitBtn = el("button", {
-      type: "button",
-      class: state.shopPerCurrency ? "eff-pill on" : "eff-pill",
-      text: state.shopPerCurrency ? "재화 1당 BP 효율" : "총 기대 BP 기준",
-    });
-    unitBtn.addEventListener("click", () => {
-      state.shopPerCurrency = !state.shopPerCurrency;
-      loadShop();
-    });
-
     const qIn = el("input", {
       type: "search", class: "rk-search", placeholder: "상품명 검색…", value: state.shopQuery, ariaLabel: "상품명 검색",
     });
@@ -448,21 +429,16 @@ export function mountEfficiencyView(container, deps) {
     });
 
     shopControls.replaceChildren(
-      el("div", { class: "eff-filter-row" }, catSeg, unitBtn),
-      metricTabs,
+      el("div", { class: "eff-filter-row" }, catSeg, el("span", { class: "stat", text: "평균 BP / 재화 1 높은 순" })),
       qIn);
   }
 
   async function loadShop() {
     renderShopControls();
     const seq = ++state.shopSeq;
-    shopList.replaceChildren(el("p", { class: "stat", text: "상점 효율 데이터를 불러오는 중…" }));
+    shopList.replaceChildren(el("div", { class: "rec-loading" }, el("div", { class: "logo-loader", role: "status", ariaLabel: "불러오는 중" })));
     try {
-      const q = new URLSearchParams({
-        category: state.shopCategory,
-        metric: state.shopMetric,
-        per_currency: String(state.shopPerCurrency),
-      });
+      const q = new URLSearchParams({ category: state.shopCategory }); // 기본 정렬 = 평균(expected) BP/재화
       if (state.shopQuery) q.set("q", state.shopQuery);
       const d = await api("/api/efficiency/shop?" + q.toString());
       if (seq !== state.shopSeq) return;
@@ -474,34 +450,102 @@ export function mountEfficiencyView(container, deps) {
           el("p", { class: "stat", text: d.note || "조건에 맞는 상품이 없어요." }),
           el("div", { class: "shop-empty-chips" },
             el("span", { class: "match-chip", text: "기댓값 분포 엔진 준비 완료" }),
-            el("span", { class: "match-chip", text: "중간값 · 상위 10% · 하위 10% 정렬 지원" }))));
+            el("span", { class: "match-chip", text: "중간값 · 상위 10% · 하위 10% 정렬 지원" }),
+            d.prob_url ? el("a", { class: "match-chip shop-link-chip", href: d.prob_url, target: "_blank", rel: "noopener noreferrer", text: "넥슨 공식 확률표 ↗" }) : null)));
         return;
       }
 
-      const metricLabels = { expected: "기댓값", median: "중간값", top10: "상위 10%", bottom10: "하위 10%" };
+      const exactCount = (d.exact_count || 0) + (d.partial_count || 0);
+      const pendingCount = d.pending_count || 0;
+      const syncDate = d.updated_at ? String(d.updated_at).slice(0, 10) : "-";
+      const metaSummary = pendingCount === 0
+        ? `웹상점 동기화 ${syncDate} · 공식 확률 반영 ${exactCount}개`
+        : `웹상점 동기화 ${syncDate} · 계산 가능 ${exactCount}개 · 확률표 대기 ${pendingCount}개`;
+      const metaBar = el("div", { class: "shop-meta-bar" },
+        el("span", { class: "stat", text: metaSummary }),
+        d.prob_url ? el("a", { class: "shop-meta-link", href: d.prob_url, target: "_blank", rel: "noopener noreferrer", text: "넥슨 공식 확률표 ↗" }) : null);
+
+      const badgeFor = (cov, prod) => {
+        if (cov === "partial") {
+          const text = (prod?.unresolved_count || 0) === 0 ? "비BP 포함" : "일부 확률 반영";
+          return el("span", { class: "shop-badge partial", text });
+        }
+        if (cov === "pending_prob") return el("span", { class: "shop-badge pending", text: "확률표 필요" });
+        if (cov === "non_bp") return el("span", { class: "shop-badge non-bp", text: "비BP 상품" });
+        return null;
+      };
+
+      const compStatusText = (c) => {
+        if (c.status === "exact") return c.total_expected;
+        if (c.status === "partial") return `${c.total_expected} (비BP 제외)`;
+        if (c.status === "no_price_data") return "시세 없음";
+        if (c.status === "non_bp") return "비BP";
+        return "확률표 필요";
+      };
+
+      const riskLabels = { stable: "안정형", balanced: "균형형", gamble: "도박형" };
+      // 막대: 0 ~ 평균의 2배. 평균은 늘 가운데라, 막대 모양만으로 상품끼리 분포를 비교할 수 있다.
+      const num = (v) => Math.round(v).toLocaleString();
+      const pos = (v, mean) => `${Math.min(100, Math.max(0, (v / (2 * mean)) * 100)).toFixed(1)}%`;
+      const distBar = (p) => {
+        const mean = Number(p.expected_eff);
+        const lo = Number(p.bottom10_eff), mid = Number(p.median_eff), hi = Number(p.top10_eff);
+        const per = `BP/${p.currency}`;
+        return el("div", { class: "shop-dist" },
+          el("span", { class: `shop-risk ${p.risk}`, text: riskLabels[p.risk] }),
+          el("div", { class: "shop-bar", role: "img",
+            ariaLabel: `하위 10% ${num(lo)}, 중간값 ${num(mid)}, 평균 ${num(mean)}, 상위 10% ${num(hi)} ${per}` },
+            el("span", { class: `shop-bar-range ${p.risk}`, style: `left:${pos(lo, mean)};width:calc(${pos(hi, mean)} - ${pos(lo, mean)})` }),
+            el("span", { class: "shop-bar-mean", title: "평균" }),
+            el("span", { class: "shop-bar-median", style: `left:${pos(mid, mean)}`, title: "중간값" })),
+          el("span", { class: "stat shop-dist-nums", text: `하위10% ${num(lo)} · 중간 ${num(mid)} · 상위10% ${num(hi)}` }));
+      };
+
       const rows = prods.map((p, idx) => {
-        const keyBp = `${state.shopMetric}_bp`;
-        const keyEff = `${state.shopMetric}_eff`;
-        const mainText = state.shopPerCurrency && p[keyEff] != null
-          ? `${p[keyEff].toLocaleString()} BP / ${p.currency}`
-          : `${p[state.shopMetric]} BP`;
+        const cov = p.coverage || "exact";
+        const hasDist = (cov === "exact" || cov === "partial") && p.risk;
+        const middle = hasDist
+          ? distBar(p)
+          : el("span", { class: "stat", text: cov === "non_bp" ? "비BP 상품 (시뮬·이벤트 재화)" : "확률표가 없어 계산 못 함 · 구성품 보기 ▾" });
+        const valCol = hasDist
+          ? el("div", { class: "shop-val-col" },
+              el("strong", { class: "shop-main-val", text: num(Number(p.expected_eff)) }),
+              el("span", { class: "stat", text: `평균 BP/${p.currency}` }))
+          : el("div", { class: "shop-val-col" }, el("strong", { class: "shop-main-val muted", text: "-" }));
 
-        const comps = (p.components || []).map((c) => el("div", { class: "shop-comp-row" },
-          el("span", { text: `${c.name} × ${c.qty}` }),
-          el("span", { class: "stat", text: c.total_expected })));
+        const subSummary = `${p.price.toLocaleString()} ${p.currency}` + (p.limit ? ` · ${p.limit}` : "");
 
-        return el("details", { class: "shop-row" },
+        const comps = (p.components || []).map((c) => el("div", { class: "shop-comp-block" },
+          el("div", { class: "shop-comp-row" },
+            el("span", { text: `${c.name} × ${c.qty}` }),
+            el("span", { class: c.status === "exact" ? "stat" : "shop-comp-warn", text: compStatusText(c) })),
+          c.sub_items?.length
+            ? el("div", { class: "shop-sub-items" }, ...c.sub_items.map((si) => el("span", { text: `· ${si}` })))
+            : null));
+
+        const links = (p.url || d.prob_url)
+          ? el("div", { class: "shop-links" },
+              p.url ? el("a", { href: p.url, target: "_blank", rel: "noopener noreferrer", text: "웹상점 보기 ↗" }) : null,
+              d.prob_url && cov !== "exact" && cov !== "non_bp"
+                ? el("a", { href: d.prob_url, target: "_blank", rel: "noopener noreferrer", text: "공식 확률 확인 ↗" })
+                : null)
+          : null;
+
+        return el("details", { class: `shop-row cov-${cov}` },
           el("summary", {},
             el("span", { class: "rk-num", text: String(idx + 1) }),
-            el("div", { class: "shop-name-wrap" },
-              el("strong", { text: p.name }),
-              el("span", { class: "stat", text: `${p.price.toLocaleString()} ${p.currency} · ${metricLabels[state.shopMetric]} ${p[state.shopMetric]}` })),
-            el("div", { class: "shop-val-col" },
-              el("strong", { class: "shop-main-val", text: mainText }),
-              el("span", { class: "stat", text: `중간 ${p.median} · 상10 ${p.top10} · 하10 ${p.bottom10}` }))),
-          comps.length ? el("div", { class: "shop-comp-list" }, ...comps) : null);
+            el("div", { class: "shop-lead" },
+              p.image ? el("img", { src: p.image, alt: "", class: "shop-thumb", loading: "lazy", onerror() { this.remove(); } }) : null,
+              el("div", { class: "shop-name-wrap" },
+                el("div", { class: "shop-title-line" },
+                  el("strong", { text: p.name }),
+                  badgeFor(cov, p)),
+                el("span", { class: "stat", text: subSummary }))),
+            middle,
+            valCol),
+          (comps.length || links) ? el("div", { class: "shop-comp-list" }, ...comps, links) : null);
       });
-      shopList.replaceChildren(...rows);
+      shopList.replaceChildren(metaBar, ...rows);
     } catch (e) {
       if (seq !== state.shopSeq) return;
       shopList.replaceChildren(el("p", { class: "error", text: e.message }));

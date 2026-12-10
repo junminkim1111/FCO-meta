@@ -8,8 +8,7 @@ export function mountRecordView(container, deps) {
 
   const PAGE_SIZE = 12;
   const PASS_ORDER = ["짧은 패스", "스루 패스", "로빙 스루 패스", "긴 패스", "땅볼 패스", "로빙 패스"];
-  const ROUTE_KEYS = ["박스 안", "박스 밖", "헤더", "프리킥", "페널티킥"];
-
+  
   const state = {
     query: "",
     mode: "official",
@@ -105,7 +104,7 @@ export function mountRecordView(container, deps) {
     const toolbar = el("div", { class: "rec-toolbar" },
       el("div", { class: "rec-tool-top" }, modeSeg, sortSel));
 
-    const listBox = el("div", { class: "rec-dir-body" }, el("p", { class: "stat", text: "TOP 10,000 랭커 목록을 불러오는 중…" }));
+    const listBox = el("div", { class: "rec-dir-body" }, el("div", { class: "rec-loading" }, el("div", { class: "logo-loader", role: "status", ariaLabel: "불러오는 중" })));
     body.replaceChildren(toolbar, listBox);
 
     try {
@@ -182,7 +181,7 @@ export function mountRecordView(container, deps) {
     if (data.date) subParts.push(`달성 ${data.date}`);
     if (data.squad_value) {
       const sv = toEok(data.squad_value);
-      subParts.push(data.squad_value_top_pct != null ? `${sv} (상위 ${pct(data.squad_value_top_pct)})` : sv);
+      subParts.push(sv);
     }
     return el("div", { class: "rec-tier-card" },
       el("span", { class: "rec-tier-k", text: title }),
@@ -197,16 +196,22 @@ export function mountRecordView(container, deps) {
     const goals = stats.goals || {};
     const route = goals["득점 경로"] || {};
     const concede = goals["실점 경로"] || {};
-    const rows = ROUTE_KEYS
-      .filter((k) => route[k] != null || concede[k] != null)
-      .map((k) => {
-        const gfPct = parseFloat(String(route[k] || "0")) || 0;
+    // 위치(박스 안/밖)와 방식(헤더·프리킥·PK·필드골)은 서로 겹치는 분류라 따로 묶는다
+    const group = (label, keys, src) => {
+      const rows = keys.filter((k) => src[k] != null).map((k) => {
+        const p = parseFloat(String(src[k])) || 0;
         return el("div", { class: "rec-route-row" },
           el("span", { class: "k", text: k }),
-          el("div", { class: "track" }, el("span", { style: `width:${Math.min(100, gfPct)}%` })),
-          el("span", { class: "v", text: `득 ${route[k] || "0%"} · 실 ${concede[k] || "0%"}` }));
+          el("div", { class: "track" }, el("span", { style: `width:${Math.min(100, p)}%` })),
+          el("span", { class: "v", text: src[k] }));
       });
-    return rows.length ? el("div", { class: "rec-subbox" }, el("h3", { text: "득점 · 실점 경로" }), el("div", { class: "rec-routes" }, ...rows)) : null;
+      return rows.length ? [el("span", { class: "stat", text: label }), ...rows] : [];
+    };
+    const box = (title, src) => {
+      const rows = [...group("위치", ["박스 안", "박스 밖"], src), ...group("방식", ["헤더", "프리킥", "페널티킥", "필드골"], src)];
+      return rows.length ? el("div", { class: "rec-subbox" }, el("h3", { text: title }), el("div", { class: "rec-routes" }, ...rows)) : null;
+    };
+    return [box("득점 경로", route), box("실점 경로", concede)];
   }
 
   function renderPassingSection(stats) {
@@ -220,7 +225,6 @@ export function mountRecordView(container, deps) {
           const item = kinds[k];
           return el("div", { class: "rec-pass-row" },
             el("span", { class: "k", text: k }),
-            el("span", { class: "s", text: `경기당 ${item["경기당"]} (${item["비중"] || "-"})` }),
             el("strong", { class: "v", text: item["성공률"] || "-" }));
         })));
   }
@@ -279,7 +283,7 @@ export function mountRecordView(container, deps) {
     const topSwitch = el("div", { class: "rec-coach-top" },
       renderModeToggle(state.mode, (nextM) => lookupCoach(nick, nextM)));
     const content = el("div", { class: "rec-coach-content" },
-      el("p", { class: "stat", text: `${nick} 구단주 전적을 조회하는 중…` }));
+      el("div", { class: "rec-loading" }, el("div", { class: "logo-loader", role: "status", ariaLabel: "불러오는 중" })));
     body.replaceChildren(topSwitch, content);
 
     try {
@@ -314,16 +318,14 @@ export function mountRecordView(container, deps) {
       const st = d.stats;
       if (st && st.matches > 0) {
         const rec = st.record || {};
-        const recLine = `${rec["승"] ?? 0}승 ${rec["무"] ?? 0}무 ${rec["패"] ?? 0}패`;
-        const shoot = st.shooting || {};
         const pass = st.passing || {};
         const def = st.defence || {};
         const goals = st.goals || {};
         out.push(el("div", { class: "tiles" },
-          tile(`최근 ${st.matches}경기 승률`, rec["승률"] || "-", rec["승부차기"] ? `${recLine} (PK ${rec["승부차기_전적"]})` : recLine),
-          tile("평균 득 / 실", `${goals["경기당 득점"] ?? "-"} : ${goals["경기당 실점"] ?? "-"}`, `유효슈팅 ${shoot["유효슈팅 비율"] || "-"}`),
-          tile("평균 점유율", st.possession_avg != null ? `${st.possession_avg}%` : "-", `경기당 슈팅 ${shoot["경기당 슈팅"] ?? "-"}`),
-          tile("패스 · 태클", pass["패스 성공률"] || "-", `태클 성공률 ${def["태클 성공률"] || "-"}`)));
+          tile(`최근 ${st.matches}경기 승률`, rec["승률"] || "-", ""),
+          tile("평균 득 / 실", `${goals["경기당 득점"] ?? "-"} / ${goals["경기당 실점"] ?? "-"}`, ""),
+          tile("평균 점유율", st.possession_avg != null ? `${st.possession_avg}%` : "-", ""),
+          tile("패스 · 태클 성공률", `${pass["패스 성공률"] || "-"} · ${def["태클 성공률"] || "-"}`, "")));
       } else if (cur) {
         const s30 = d.summary_30d || {};
         const eloSub = s30.elo_change != null && s30.elo_change !== 0
@@ -332,29 +334,10 @@ export function mountRecordView(container, deps) {
         out.push(el("div", { class: "tiles" },
           tile("ELO", cur.elo != null ? String(Math.round(cur.elo)) : "-", eloSub),
           tile("시즌 승률", cur.win_rate != null ? pct(cur.win_rate) : "-", wrSub),
-          tile("구단가치", cur.squad_value ? toEok(cur.squad_value) : "-", cur.squad_value_top_pct != null ? `상위 ${pct(cur.squad_value_top_pct)}` : ""),
+          tile("구단가치", cur.squad_value ? toEok(cur.squad_value) : "-", ""),
           tile("랭킹 순위", cur.rank != null ? `${cur.rank.toLocaleString()}위` : "-", cur.tier || "")));
       } else if (st?.note) {
         out.push(el("p", { class: "stat", text: st.note }));
-      }
-
-      const spk = renderSparkline(d.history_30d);
-      if (spk) out.push(spk);
-
-      if (d.season_history?.length) {
-        out.push(el("div", { class: "season-badges" },
-          ...d.season_history.map((sh) => el("span", { class: "match-chip" },
-            el("span", { class: "mk", text: sh.season }),
-            el("strong", { text: `${sh.rank}위 · ${sh.tier || "-"}` })))));
-      }
-
-      if (st && st.matches > 0) {
-        const two = [renderRoutesSection(st), renderPassingSection(st)].filter(Boolean);
-        if (two.length) out.push(el("div", { class: "rec-detail-grid" }, ...two));
-        const sc = renderScorersSection(st);
-        if (sc) out.push(sc);
-        const rmList = renderRecentMatches(st);
-        if (rmList) out.push(rmList);
       }
 
       if (d.squad?.players?.length) {
@@ -370,6 +353,25 @@ export function mountRecordView(container, deps) {
               el("h3", { text: "최근 선발 스쿼드" }),
               sqMeta ? el("span", { class: "stat", text: sqMeta }) : null),
             pitch(d.squad.players, "", (p) => (p.rating != null ? ` · 평점 ${p.rating}` : ""))));
+      }
+
+      const spk = renderSparkline(d.history_30d);
+      if (spk) out.push(spk);
+
+      if (d.season_history?.length) {
+        out.push(el("div", { class: "season-badges" },
+          ...d.season_history.map((sh) => el("span", { class: "match-chip" },
+            el("span", { class: "mk", text: sh.season }),
+            el("strong", { text: `${sh.rank}위 · ${sh.tier || "-"}` })))));
+      }
+
+      if (st && st.matches > 0) {
+        const two = [...renderRoutesSection(st), renderPassingSection(st)].filter(Boolean);
+        if (two.length) out.push(el("div", { class: "rec-detail-grid" }, ...two));
+        const sc = renderScorersSection(st);
+        if (sc) out.push(sc);
+        const rmList = renderRecentMatches(st);
+        if (rmList) out.push(rmList);
       }
 
       content.replaceChildren(...out);

@@ -295,14 +295,14 @@ export function mountSidebar({
   function schedulePeek() {
     clearTimeout(leaveTimer);
     if (state === "expanded") {
-      // 완전히 펼친 상태에서 0.7초 벗어나면 rail로, 다시 0.5초 뒤 접는다
+      // 완전히 펼친 상태에서 0.4초 벗어나면 rail로, 다시 0.5초 뒤 접는다
       leaveTimer = setTimeout(() => {
         if (aside.matches(":hover")) return;
         setState("rail");
         leaveTimer = setTimeout(() => {
           if (state === "rail" && !aside.matches(":hover")) setState("peek");
         }, 500);
-      }, 700);
+      }, 400);
       return;
     }
     leaveTimer = setTimeout(() => {
