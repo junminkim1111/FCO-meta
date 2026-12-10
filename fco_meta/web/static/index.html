@@ -45,6 +45,7 @@
     <feComposite in="SourceGraphic" in2="g" operator="atop"/>
   </filter>
 </svg>
+<div id="sidebar-root"></div>
 <main>
   <div class="col">
   <header>
@@ -52,8 +53,9 @@
       <h1><a href="/"><img src="/static/fclm-logo.png" alt="FCLM" width="151" height="32"><span class="sr-only"> FC온라인 랭커 데이터 기반 AI 선수 추천·스쿼드 챗봇</span></a></h1>
     </div>
   </header>
-  <div id="rank-mode" class="rank-mode-bar"></div>
-  <div id="dist-stage" class="flip-stage">
+  <nav id="mobile-nav" class="mobile-nav" aria-label="주 메뉴"></nav>
+  <div id="rank-mode" class="rank-mode-bar" data-home-el></div>
+  <div id="dist-stage" class="flip-stage" data-home-el>
     <div id="dist-flip" class="flip-card">
       <section class="flip-face face-front" aria-label="공식경기 랭커 분포">
         <div class="dist-head">
@@ -74,7 +76,7 @@
     </div>
   </div>
 
-  <div id="detail-stage" class="flip-stage">
+  <div id="detail-stage" class="flip-stage" data-home-el>
     <div id="detail-flip" class="flip-card">
       <section class="flip-face face-front" aria-label="공식경기 상세">
         <div id="fdetail" class="fdetail-body" aria-live="polite">
@@ -90,6 +92,9 @@
       </section>
     </div>
   </div>
+  <section id="view-record" class="nav-view" data-view="record" aria-label="전적검색" hidden></section>
+  <section id="view-tools" class="nav-view" data-view="tools" aria-label="편의 기능" hidden></section>
+  <section id="view-efficiency" class="nav-view" data-view="efficiency" aria-label="효율" hidden></section>
   <!-- 챗봇이 짠 스쿼드: 떠 있는 동안 위 상세 칸을 가린다 -->
   <section id="squad-panel" aria-live="polite" hidden></section>
   <section id="comparison-panel" aria-labelledby="comparison-title" aria-live="polite" hidden></section>

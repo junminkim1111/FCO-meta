@@ -8,6 +8,10 @@ import { mountGooMenu } from "/static/goo-menu.js"; // 입력창 + → @ 내 팀
 import { mountWordRoll } from "/static/word-roll.js";
 import { mountModeFlip } from "/static/mode-flip.js";
 import { mountSquadValueFilter, formatSvRange } from "/static/range-slider.js";
+import { mountSidebar } from "/static/sidebar.js";
+import { mountRecordView } from "/static/record-view.js";
+import { mountToolsView } from "/static/tools-view.js";
+import { mountEfficiencyView } from "/static/efficiency-view.js";
 // 답 끝의 "다음 질문: …" 줄은 답에서 빼고 입력창에 흐리게 채운다 (Tab으로 그대로 보낸다) → [본문, 다음 질문 또는 null]
 const NEXT_Q = /(?:\n|[ \t])[ \t>*_#-]*다음 질문\s*[:：][ \t*_]*([^\n]*?)[ \t*_]*$/;
 const CHOICES = /(?:^|\n)[ \t>*_#-]*선택지\s*[:：][ \t*_]*([^\n]*?)[ \t*_]*(?=\n|$)/;
@@ -85,15 +89,26 @@ const hover = (node, text) => {
 // --- 분포: 공식경기 / 감독모드 · 포메이션 / 팀컬러 · 구단가치 범위 ---
 const MAX_BARS = 5;  // 더보기를 누르기 전에 보이는 순위
 let rankMode = "official";
-const modeState = {
-  official: { mode: "formation", svMin: null, svMax: null, selected: null, loaded: false, inFlightKey: null },
-  manager: { mode: "formation", svMin: null, svMax: null, selected: null, loaded: false, inFlightKey: null },
+const PICK_ROLES = ["전체", "ST", "RW·LW", "CAM", "RM·LM", "CM", "DM", "RB", "CB", "LB", "GK"];
+const TIER_SHORT = {
+  0: "슈챔", 1: "챔스", 2: "슈챌", 3: "챌1", 4: "챌2", 5: "챌3",
+  6: "마1", 7: "마2", 8: "마3", 9: "월1", 10: "월2", 11: "월3",
+  12: "프1", 13: "프2", 14: "프3", 15: "세1", 16: "세2", 17: "세3",
+  18: "유1", 19: "유2", 20: "유3",
 };
+const newModeState = () => ({
+  mode: "formation", svMin: null, svMax: null, selected: null, loaded: false, inFlightKey: null,
+  pickRole: "전체",
+});
+const modeState = { official: newModeState(), manager: newModeState() };
 const FACES = {
   official: { distMode: "dist-mode", sv: "sv-filter", chart: "fchart", detail: "fdetail" },
   manager: { distMode: "dist-mode-manager", sv: "sv-filter-manager", chart: "fchart-manager", detail: "fdetail-manager" },
 };
-const distKey = (rm = rankMode) => `${rm}|${modeState[rm].mode}|${modeState[rm].svMin ?? ""}-${modeState[rm].svMax ?? ""}`;
+const distKey = (rm = rankMode) => {
+  const st = modeState[rm];
+  return `${rm}|${st.mode}|${st.svMin ?? ""}-${st.svMax ?? ""}`;
+};
 const distParams = (rm = rankMode, extra = {}) => {
   const q = new URLSearchParams(extra);
   if (rm !== "official") q.set("mode", rm);
@@ -117,6 +132,12 @@ const MODES = {
 // 국가 팀컬러는 "브라질(국가)"로 오지만 화면에는 이름만 (조회할 때는 클럽과 구분되도록 원래 이름을 쓴다)
 const plain = (name) => name.replace(/\(국가\)$/, "");
 
+function rankDeltaNode(change) {
+  if (change == null || change === 0) return null;
+  const up = change > 0;
+  return el("span", { class: up ? "delta-up" : "delta-down", text: `${up ? "▲" : "▼"}${Math.abs(change)}` });
+}
+
 function markSelected(rm = rankMode) {
   const st = modeState[rm], f = FACES[rm];
   for (const b of $(f.chart).querySelectorAll(".row")) b.classList.toggle("sel", b.dataset.key === st.selected);
@@ -139,8 +160,9 @@ function logo(path) {
 }
 
 async function loadChart(rm = rankMode, { closePanels = false } = {}) {
-  const st = modeState[rm], f = FACES[rm];
-  const m = MODES[st.mode], want = distKey(rm), box = $(f.chart);
+  const st = modeState[rm], f = FACES[rm], box = $(f.chart);
+  box.className = "fchart";
+  const m = MODES[st.mode], want = distKey(rm);
   st.inFlightKey = want;
   box.ariaBusy = "true";
   try {
@@ -162,10 +184,17 @@ async function loadChart(rm = rankMode, { closePanels = false } = {}) {
     const rows = [];
     for (const [i, r] of shown.entries()) {
       const key = m.key(r);
+      const delta = rankDeltaNode(r.rank_change);
       const row = el("button", { type: "button", class: i < MAX_BARS ? "row" : "row extra", ariaLabel: `${plain(key)}, ${pct(r.share)} — 누르면 상세` },
-        el("span", { class: "f" }, m.icon ? logo(m.icon(r)) : null, plain(key)),
+        el("span", { class: "f" }, m.icon ? logo(m.icon(r)) : null, plain(key), delta),
         el("span", { class: "track" }, el("span", { style: `width:${(r.share / max) * 100}%` })),
         el("span", { class: "v", text: pct(r.share) }));
+      if (st.mode === "team" && r.avg_squad_value) {
+        const lines = [`평균 구단가치 ${toEok(r.avg_squad_value)}`];
+        if (r.cheapest_ranker) lines.push(`최저 ${r.cheapest_ranker.nickname} (${toEok(r.cheapest_ranker.squad_value)})`);
+        if (r.expensive_ranker) lines.push(`최고 ${r.expensive_ranker.nickname} (${toEok(r.expensive_ranker.squad_value)})`);
+        hover(row, lines.join("\n"));
+      }
       row.dataset.key = key;
       row.addEventListener("click", () => { if (distKey(rm) === want) showDetail(key, rm, { closePanels: true }); });
       rows.push(row);
@@ -340,10 +369,76 @@ function roll(text, from = "") {
   return box;
 }
 
-function renderPitchArea(d) {
+let spkSeq = 0;
+const picksCache = new Map();
+
+function renderExtremeStrip(r, rm) {
+  const cards = [];
+  for (const [kind, item] of [["최저 구단가치", r.cheapest_ranker], ["최고 구단가치", r.expensive_ranker]]) {
+    if (!item) continue;
+    const val = item.squad_value ? toEok(item.squad_value) : "-";
+    const btn = el("button", { type: "button", class: "extreme-card" },
+      el("span", { class: "ek", text: kind }),
+      el("span", { class: "ev", text: val }),
+      el("span", { class: "en", text: `${item.nickname} · ${item.rank}위` }));
+    btn.addEventListener("click", () => openRecordFor(item.nickname, rm));
+    cards.push(btn);
+  }
+  return cards.length ? el("div", { class: "extreme-strip" }, ...cards) : null;
+}
+
+function renderMatchStrip(mm) {
+  if (!mm || !mm.matches) return null;
+  const chips = [];
+  if (mm.avg_possession != null) chips.push(["점유율", `${mm.avg_possession}%`]);
+  if (mm.shot_accuracy != null) chips.push(["유효슈팅", pct(mm.shot_accuracy)]);
+  if (mm.shootout_rate != null) chips.push(["승부차기", `${pct(mm.shootout_rate)} (${mm.shootouts}회)`]);
+  if (mm.errors > 0) chips.push(["오류율", `${pct(mm.error_match_rate)} (${mm.errors}회)`]);
+  if (!chips.length) return null;
+  return el("div", { class: "match-strip", title: `수집 경기 ${mm.matches.toLocaleString()}경기 기준` },
+    ...chips.map(([k, v]) => el("span", { class: "match-chip" }, el("span", { class: "mk", text: k }), el("strong", { text: v }))));
+}
+
+function renderPicksBody(d, box) {
+  const rows = d.rows || [];
+  if (!d.squads || !rows.length) {
+    box.replaceChildren(el("p", { class: "caption", text: "이 조건의 수집된 스쿼드 선수 기록이 아직 없어요." }));
+    return;
+  }
+  const max = rows[0].usage_rate || 1;
+  const nodes = [];
+  const hasLow = rows.some((r) => r.low_sample);
+  if (hasLow) {
+    nodes.push(el("p", { class: "caption", text: `선발 스쿼드 ${d.squads.toLocaleString()}명 기준 · 흐린 카드는 2명 이하 소표본` }));
+  } else {
+    nodes.push(el("p", { class: "caption", text: `선발 스쿼드 ${d.squads.toLocaleString()}명 기준` }));
+  }
+  const list = el("div", { class: "pick-list" },
+    ...rows.map((p) => {
+      const foot = p.left_foot && p.right_foot ? (p.left_foot === 5 && p.right_foot === 5 ? "양발" : `L${p.left_foot}·R${p.right_foot}`) : null;
+      const meta = [p.ovr ? `OVR ${p.ovr}` : null, p.salary ? `급여 ${p.salary}` : null, foot, p.price ? toEok(p.price) : null].filter(Boolean).join(" · ");
+      const icon = p.season_img ? el("img", { class: "pick-ss", src: p.season_img, alt: p.season || "", loading: "lazy", onerror() { this.remove(); } }) : null;
+      return el("div", { class: p.low_sample ? "pick-row low" : "pick-row" },
+        photo({ sp_id: p.sp_id, pid: p.pid, name: p.player, grade: p.grade }),
+        el("div", { class: "pick-info" },
+          el("div", { class: "pick-name" }, icon, el("span", { text: p.player })),
+          el("div", { class: "pick-meta", text: meta || (p.season ? season(p.season) : "-") })),
+        el("div", { class: "pick-use" },
+          el("span", { class: "v", text: pct(p.usage_rate) }),
+          el("span", { class: "pick-track" }, el("span", { style: `width:${(p.usage_rate / max) * 100}%` })),
+          el("span", { class: "sub", text: `${p.rankers}명` })));
+    }));
+  nodes.push(list);
+  box.replaceChildren(...nodes);
+}
+
+function renderPitchArea(d, rm = rankMode) {
   const area = el("div", { style: "margin-top:24px" }); // 위 타일과 띄운다 (전에는 "스쿼드" 제목이 띄웠다)
   const top = d.top_ranker_squad, best = d.best_eleven;
+  const st = modeState[rm];
   const what = d.formation ? "이 포메이션을 쓰는" : "이 팀컬러";
+  const body = el("div"), seg = el("div");
+
   const views = {
     top: () => {
       if (!top) return [el("p", { class: "caption", text: `스쿼드를 모은 랭커 중 ${what} 랭커가 아직 없어요.` }),
@@ -352,7 +447,10 @@ function renderPitchArea(d) {
       const side = d.formation ? top.team_color || "팀컬러 알 수 없음" : top.played_formation || "배치 알 수 없음";
       // 구단가치 = 선발 11명 최신 시세 합. 시세를 모르는 선수가 있으면 그만큼 빠져 있어 "이상"
       const value = top.squad_value ? ` · ${toEok(top.squad_value)}${top.unpriced ? " 이상" : ""}` : "";
-      const out = [el("p", { class: "caption", text: `${top.rank}위 랭커 · ${side}${value} · ELO ${Math.round(top.elo)}` })];
+      const whoBtn = el("button", { type: "button", class: "caption-link", text: `${top.rank}위 ${top.nickname || "랭커"}` });
+      whoBtn.addEventListener("click", () => openRecordFor(top.nickname, rm));
+      const cap = el("p", { class: "caption" }, whoBtn, ` · ${side}${value} · ELO ${Math.round(top.elo)}`);
+      const out = [cap];
       if (d.formation && !top.formation_match)
         out.push(el("div", { class: "notice", text: `이 경기 실제 배치: ${top.played_formation || "알 수 없음"} · 랭킹 표시: ${d.formation}` }));
       out.push(pitch(top.players, "", (p) => (p.rating != null ? ` · 평점 ${p.rating}` : "")));
@@ -364,12 +462,51 @@ function renderPitchArea(d) {
       // 최상위 랭커 스쿼드의 캡션 줄만큼 띄워 버튼과 경기장 사이 간격을 맞춘다
       return [el("p", { class: "caption", text: "\u00a0" }), pitch(best.players, "", () => "")];
     },
+    picks: () => {
+      const roles = el("div", { class: "pick-roles", role: "group", ariaLabel: "포지션 선택" });
+      const listWrap = el("div", {}, el("p", { class: "caption", text: "포지션별 픽률을 불러오는 중…" }));
+      let currentRole = st.pickRole || "전체";
+      const syncRoleBtns = () => {
+        for (const b of roles.querySelectorAll("button")) b.classList.toggle("on", b.textContent === currentRole);
+      };
+      const loadRole = async (roleName) => {
+        currentRole = st.pickRole = roleName;
+        syncRoleBtns();
+        const extra = { role: roleName, limit: "15" };
+        if (d.formation) extra.formation = d.formation;
+        if (d.team_color) extra.team_color = d.team_color;
+        const url = "/api/ranker-picks" + distParams(rm, extra);
+        if (picksCache.has(url)) {
+          renderPicksBody(picksCache.get(url), listWrap);
+          return;
+        }
+        listWrap.ariaBusy = "true";
+        try {
+          const data = await api(url);
+          picksCache.set(url, data);
+          if (currentRole === roleName && listWrap.isConnected) renderPicksBody(data, listWrap);
+        } catch (e) {
+          if (listWrap.isConnected) listWrap.replaceChildren(el("p", { class: "error", text: e.message }));
+        } finally {
+          listWrap.ariaBusy = "false";
+        }
+      };
+      for (const rName of PICK_ROLES) {
+        const b = el("button", { type: "button", text: rName });
+        b.addEventListener("click", () => loadRole(rName));
+        roles.append(b);
+      }
+      loadRole(currentRole);
+      return [roles, listWrap];
+    },
   };
-  const body = el("div"), seg = el("div");
   const show = (key) => body.replaceChildren(...views[key]());
   const first = top ? "top" : "best";
-  mountPills(seg, [{ value: "top", label: "최상위 랭커 스쿼드" }, { value: "best", label: "랭커 베스트 11" }],
-             { value: first, onChange: show, ariaLabel: "스쿼드 보기" }); // 분포 전환과 같은 알약 토글
+  mountPills(seg, [
+    { value: "top", label: "최상위 랭커 스쿼드" },
+    { value: "best", label: "랭커 베스트 11" },
+    { value: "picks", label: "포지션별 픽률" },
+  ], { value: first, onChange: show, ariaLabel: "스쿼드·픽률 보기" }); // 분포 전환과 같은 알약 토글
   area.append(seg, body);
   show(first);
   return area;
@@ -394,6 +531,86 @@ function renderMatchups(m) {
   ];
 }
 
+function renderSparkline(history) {
+  const pts = (history || []).filter((h) => h.elo != null);
+  if (!pts.length) return null;
+  const wrap = el("div", { class: "sparkline" });
+  const head = el("div", { class: "spk-head" },
+    el("span", { class: "k", text: `최근 ${history.length}일 ELO 추이` }),
+    el("span", { class: "stat", text: `${history[0].date.slice(5)} ~ ${history[history.length - 1].date.slice(5)}` }));
+  wrap.append(head);
+  if (pts.length < 2) {
+    wrap.append(el("p", { class: "stat", text: `${pts[0].date} · ${Math.round(pts[0].elo)}점 (2일 이상 쌓이면 그래프가 표시돼요)` }));
+    return wrap;
+  }
+  const elos = pts.map((p) => p.elo);
+  const lo = Math.min(...elos), hi = Math.max(...elos);
+  const span = Math.max(hi - lo, 1);
+  const w = 320, h = 76, padX = 6, padY = 8;
+  const coords = pts.map((p, i) => {
+    const x = padX + (i / (pts.length - 1)) * (w - padX * 2);
+    const y = h - padY - ((p.elo - lo) / span) * (h - padY * 2);
+    return [x.toFixed(1), y.toFixed(1)];
+  });
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+  svg.setAttribute("preserveAspectRatio", "none");
+  svg.setAttribute("aria-label", "30일 ELO 변동 그래프");
+  const gid = `spk-grad-${++spkSeq}`;
+  const defs = document.createElementNS(NS, "defs");
+  const grad = document.createElementNS(NS, "linearGradient");
+  grad.setAttribute("id", gid); grad.setAttribute("x1", "0"); grad.setAttribute("y1", "0"); grad.setAttribute("x2", "0"); grad.setAttribute("y2", "1");
+  const s1 = document.createElementNS(NS, "stop"); s1.setAttribute("offset", "0%"); s1.setAttribute("stop-color", "var(--bar)"); s1.setAttribute("stop-opacity", "0.35");
+  const s2 = document.createElementNS(NS, "stop"); s2.setAttribute("offset", "100%"); s2.setAttribute("stop-color", "var(--bar)"); s2.setAttribute("stop-opacity", "0");
+  grad.append(s1, s2); defs.append(grad); svg.append(defs);
+  const area = document.createElementNS(NS, "polygon");
+  area.setAttribute("points", `${coords[0][0]},${h} ${coords.map((c) => c.join(",")).join(" ")} ${coords[coords.length - 1][0]},${h}`);
+  area.setAttribute("fill", `url(#${gid})`);
+  const line = document.createElementNS(NS, "polyline");
+  line.setAttribute("points", coords.map((c) => c.join(",")).join(" "));
+  line.setAttribute("fill", "none"); line.setAttribute("stroke", "var(--bar)"); line.setAttribute("stroke-width", "2.2");
+  line.setAttribute("stroke-linecap", "round"); line.setAttribute("stroke-linejoin", "round");
+  svg.append(area, line);
+  wrap.append(svg, el("div", { class: "spk-foot" },
+    el("span", { text: `최저 ${Math.round(lo)} · 최고 ${Math.round(hi)}` }),
+    el("span", { text: `현재 ${Math.round(pts[pts.length - 1].elo)}` })));
+  return wrap;
+}
+
+async function attachRankerTeam(nickname, rm, btn) {
+  if (!nickname) return;
+  const orig = btn.textContent;
+  btn.disabled = true; btn.textContent = "불러오는 중…";
+  try {
+    const res = await fetch("/api/team", {
+      method: "POST",
+      headers: headers(),
+      body: JSON.stringify({ nickname, session_id: sessionId, mode: rm }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok && res.status === 401 && beta) rejectedKey(data.detail);
+    if (!res.ok) {
+      btn.textContent = "불러오기 실패";
+      btn.title = data.detail || "팀을 불러오지 못했어요.";
+      setTimeout(() => { btn.textContent = orig; btn.title = ""; }, 2200);
+      return;
+    }
+    sessionId = data.session_id;
+    const mentionText = data.mode === "manager" ? `${data.mention} (감모)` : data.mention;
+    team = { view: data.view, mention: mentionText, label: data.label + (data.old ? " (30일 넘은 경기)" : "") };
+    showTeam();
+    $("msg").focus();
+    btn.textContent = "적용됨 ✓";
+    setTimeout(() => { btn.textContent = orig; }, 1800);
+  } catch {
+    btn.textContent = "연결 오류";
+    setTimeout(() => { btn.textContent = orig; }, 2000);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 async function showDetail(name, rm = rankMode, { closePanels = true } = {}) {
   if (closePanels) showSquad(null); // 위에서 항목을 고르면 열려 있던 스쿼드는 접힌다
   const st = modeState[rm], f = FACES[rm];
@@ -412,7 +629,8 @@ async function showDetail(name, rm = rankMode, { closePanels = true } = {}) {
       ? (svText ? `${svText} · 사용률 ${r.usage_rank}위 · ${pct(r.share)} (${r.rankers.toLocaleString()}명)`
                 : `사용률 ${r.usage_rank}위 · ${pct(r.share)}`)
       : (d.note || "");
-    const out = [el("div", { class: "fd-head" }, el("h2", { text: isForm ? name : plain(d.team_color) }),
+    const out = [el("div", { class: "fd-head" },
+      el("h2", { text: isForm ? name : plain(d.team_color) }, rankDeltaNode(r?.rank_change)),
       el("span", { class: "stat", text: statText }))];
     if (r) {
       out.push(el("div", { class: "tiles" },
@@ -420,8 +638,12 @@ async function showDetail(name, rm = rankMode, { closePanels = true } = {}) {
         tile("평균 ELO", String(Math.round(r.avg_elo)), ""),
         tile("평균 구단가치", toEok(r.avg_squad_value) || "-", ""),
         tile("최고 순위", `${r.best_rank}위`, "")));
+      const ex = renderExtremeStrip(r, rm);
+      if (ex) out.push(ex);
     }
-    out.push(renderPitchArea(d));
+    out.push(renderPitchArea(d, rm));
+    const mm = renderMatchStrip(d.match_metrics);
+    if (mm) out.push(mm);
     if (isForm) out.push(el("h3", { text: "상대 포메이션별 전적" }), ...renderMatchups(d.matchups));
     if (r) {
       // 포메이션 보기: 그 포메이션을 쓰는 팀컬러 / 팀컬러 보기: 그 팀컬러가 쓰는 포메이션
@@ -565,6 +787,9 @@ const TOOL_STATUS = {
   analyze_playstyle: () => "최근 경기 기록을 모아 플레이스타일을 분석하고 있어요…",
   compare_players: () => "두 선수의 카드와 랭커 기록을 비교하고 있어요…",
   get_player_detail: (a) => `${a.player || a.name ? (a.player || a.name) + " " : ""}선수 기록을 살펴보고 있어요…`,
+  get_ranker_squad: (a) => `${a.rank ? a.rank + "위 " : a.nickname ? a.nickname + " " : ""}랭커 선발을 살펴보고 있어요…`,
+  search_rankers: () => "상위 10,000명 랭킹에서 조건에 맞는 구단주를 찾고 있어요…",
+  get_ranker_profile: (a) => `${a.nickname || (a.rank ? a.rank + "위" : "랭커")} 기록과 추이를 살펴보고 있어요…`,
   query_squads: () => "랭커 스쿼드를 조건대로 집계하고 있어요…",
   query_rankers: () => "상위 10,000명 랭킹을 집계하고 있어요…",
   get_formation_overview: (a) => `${a.formation || "포메이션"} 전적을 살펴보고 있어요…`,
@@ -932,13 +1157,14 @@ function syncComparisonButtons(...buttons) {
   }
 }
 function showComparison(comparison, scroll = !NARROW.matches) {
+  if (comparison && activeNav !== "home") setNavView("home");
   comparisonObserver?.disconnect();
   const panel = $("comparison-panel");
   panel.hidden = !comparison;
   shownComparison = comparison;
   syncComparisonButtons(...document.querySelectorAll(".comparison-toggle"));
   $("squad-panel").hidden = !!comparison || !shownSquad;
-  $("detail-stage").hidden = !NARROW.matches && !!(comparison || shownSquad);
+  $("detail-stage").hidden = activeNav !== "home" || (!NARROW.matches && !!(comparison || shownSquad));
   syncSquadButtons(...document.querySelectorAll(".squad-toggle"));
   if (!comparison) return;
   squadHint.hidden = true;
@@ -1027,11 +1253,12 @@ function showComparison(comparison, scroll = !NARROW.matches) {
 
 // 왼쪽 스쿼드 칸: 챗봇이 짠 스쿼드를 랭커 스쿼드와 같은 경기장에 그린다. null이면 닫고 상세 칸을 다시 보인다
 function showSquad(sq, { status = null, prev = null } = {}) {
+  if (sq && activeNav !== "home") setNavView("home");
   const panel = $("squad-panel"), opening = sq && !shownSquad;
   if (sq && !$("comparison-panel").hidden) showComparison(null);
   shownSquad = sq;
   panel.hidden = !sq;
-  $("detail-stage").hidden = !NARROW.matches && (!!sq || !$("comparison-panel").hidden);
+  $("detail-stage").hidden = activeNav !== "home" || (!NARROW.matches && (!!sq || !$("comparison-panel").hidden));
   if (!sq) squadHint.hidden = true;
   else if (opening) requestAnimationFrame(showSquadHint);
   syncSquadButtons(...document.querySelectorAll(".squad-toggle"));
@@ -1427,7 +1654,7 @@ function startChatNotices() {
 }
 
 const svFilters = {};
-mountModeFlip({
+const modeFlip = mountModeFlip({
   control: $("rank-mode"),
   cards: [$("dist-flip"), $("detail-flip")],
   value: rankMode,
@@ -1441,9 +1668,14 @@ mountModeFlip({
   },
 });
 for (const [rm, f] of Object.entries(FACES)) {
-  mountPills($(f.distMode), [{ value: "formation", label: "포메이션 분포" }, { value: "team", label: "팀컬러 분포" }], {
+  mountPills($(f.distMode), [{ value: "formation", label: "포메이션" }, { value: "team", label: "팀컬러" }], {
     ariaLabel: "분포 보기 전환",
-    onChange: (v) => { modeState[rm].mode = v; modeState[rm].selected = null; markSelected(rm); loadChart(rm, { closePanels: false }); },
+    onChange: (v) => {
+      modeState[rm].mode = v;
+      modeState[rm].selected = null;
+      markSelected(rm);
+      loadChart(rm, { closePanels: false });
+    },
   });
   svFilters[rm] = mountSquadValueFilter($(f.sv), {
     onChange: ({ min, max }) => {
@@ -1455,6 +1687,53 @@ for (const [rm, f] of Object.entries(FACES)) {
     },
   });
 }
+
+// --- 사이드바 네비게이션 + 왼쪽 칸 뷰 전환 (홈 / 전적검색 / 편의 기능 / 효율) ---
+let activeNav = "home";
+const sharedDeps = {
+  api, el, pct, toEok, plain, tile, pitch, photo, IMG,
+  renderSparkline, attachRankerTeam, TIER_SHORT,
+};
+const navViews = {
+  record: mountRecordView($("view-record"), sharedDeps),
+  tools: mountToolsView($("view-tools"), sharedDeps),
+  efficiency: mountEfficiencyView($("view-efficiency"), sharedDeps),
+};
+let sidebar = null;
+function setNavView(next) {
+  if (!["home", "record", "tools", "efficiency"].includes(next)) return;
+  activeNav = next;
+  document.body.dataset.nav = next;
+  sidebar?.setActive(next, { silent: true });
+  Object.values(svFilters).forEach((f) => f.close());
+  if (next !== "home") {
+    if (shownSquad) showSquad(null);
+    if (shownComparison) showComparison(null);
+  }
+  for (const node of document.querySelectorAll("[data-home-el]")) {
+    node.hidden = next !== "home";
+  }
+  $("detail-stage").hidden = next !== "home" || (!NARROW.matches && (!!shownSquad || !!shownComparison));
+  for (const node of document.querySelectorAll(".nav-view")) {
+    node.hidden = node.dataset.view !== next;
+  }
+  if (next === "home") {
+    requestAnimationFrame(() => modeFlip?.remeasure());
+  } else {
+    navViews[next]?.onShow?.();
+  }
+}
+function openRecordFor(nickname, mode = rankMode) {
+  setNavView("record");
+  navViews.record.openCoach(nickname, mode);
+}
+document.body.dataset.nav = activeNav;
+sidebar = mountSidebar({
+  root: $("sidebar-root"),
+  mobileRoot: $("mobile-nav"),
+  value: activeNav,
+  onChange: (id) => setNavView(id),
+});
 // 첫 화면: 분포·상세 데이터와 글꼴이 다 오면 스켈레톤을 걷고 한 번에 보여 준다 (늦어도 8초 뒤에는 걷는다)
 Promise.race([Promise.allSettled([loadChart("official"), document.fonts.ready]), new Promise((r) => setTimeout(r, 8000))])
   .then(() => {
