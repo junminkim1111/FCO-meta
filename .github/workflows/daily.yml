@@ -10,7 +10,7 @@ on:
   workflow_dispatch:  # Actions 탭에서 직접 실행
     inputs:
       dry_run:
-        description: "DB 업로드·Render 재배포 생략 (main 외 브랜치는 자동 생략)"
+        description: "운영 DB 업로드·Render 재배포 생략 후 fco_meta.exp.sqlite로만 저장 (main 외 브랜치는 자동 적용)"
         type: boolean
         default: false
       top:
@@ -76,3 +76,6 @@ jobs:
       - name: Upload DB and redeploy Render
         if: ${{ success() && github.ref == 'refs/heads/main' && inputs.dry_run != true && inputs.dry_run != 'true' }}
         run: python -m fco_meta.cloud push-db  # 수집이 실패하면 이 단계는 건너뛴다 (반쯤 된 DB를 올리지 않음)
+      - name: Upload experiment DB (fco_meta.exp.sqlite, no redeploy)
+        if: ${{ success() && (github.ref != 'refs/heads/main' || inputs.dry_run == true || inputs.dry_run == 'true') }}
+        run: python -m fco_meta.cloud push-db --name fco_meta.exp.sqlite --no-redeploy
