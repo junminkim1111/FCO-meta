@@ -11,7 +11,7 @@
 .spring-caret.blink { animation: spring-blink 1s steps(1) infinite; }
 .spring-done { position: absolute; inset: 0; display: grid; place-items: center; opacity: 0; pointer-events: none; font-size: 14px; }
 .spring-input.ok .spring-done { opacity: 1; transition: opacity .3s .15s; }
-#team-box .spring-input.ok { border-color: var(--accent); background: var(--panel-strong); }
+#team-box .spring-input.ok { border-color: rgba(34, 197, 94, .45); background: color-mix(in srgb, #22c55e 22%, var(--field)); color: #86efac; }
 .spring-input.ok :is(input, label, button, .spring-view, .spring-caret) { visibility: hidden; }
 #team-box .spring-input.err { border-color: var(--error); }
 #team-box .spring-input.composing input { color: var(--text); caret-color: var(--text); }
@@ -21,3 +21,10 @@
 #team-box button[aria-busy="true"]::after { content: ""; position: absolute; inset: 0; margin: auto; box-sizing: border-box; width: 13px; height: 13px; border: 2px solid rgba(255,255,255,.35); border-top-color: #fff; border-radius: 50%; animation: spring-loading .8s linear infinite; }
 @keyframes spring-loading { to { rotate: 360deg; } }
 @media (prefers-reduced-motion: reduce) { #team-box button[aria-busy="true"]::after { animation: none; } }
+/* @ 모드: 전환 칸(공식경기 | 감독모드)이 칸 안 보내기 버튼 왼쪽에 있어서 글자 자리를 그만큼 비운다. 완료 표시 때는 숨긴다 */
+#team-box .spring-input:has(.team-mode:not([hidden])) input { width: calc(100% - 214px); }
+#team-box .spring-input:has(.team-mode:not([hidden])) .spring-view { right: 200px; }
+#team-box .spring-input.ok .team-mode { opacity: 0; pointer-events: none; transition: opacity .2s; }
+.spring-done svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+.spring-done path { stroke-dasharray: 22; stroke-dashoffset: 22; }
+.spring-input.ok .spring-done path { stroke-dashoffset: 0; transition: stroke-dashoffset .35s ease .2s; }

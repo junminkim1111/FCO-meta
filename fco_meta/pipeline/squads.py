@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import threading
 from collections import Counter
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
@@ -50,6 +52,33 @@ STOP_HINTS = {
     ),
     "maintenance": "넥슨 API 점검 중 — 점검이 끝난 뒤 다시 실행",
 }
+
+STOP_EXCEPTIONS: tuple[tuple[type[Exception], str], ...] = (
+    (BudgetExceededError, "budget"),
+    (MaintenanceError, "maintenance"),
+    (RateLimitError, "rate_limit"),
+)
+
+
+class _StopRun(Exception):
+    """Internal signal to stop sibling worker threads once a fatal stop condition occurred."""
+
+
+def _stop_reason(exc: BaseException) -> str | None:
+    for exc_type, reason in STOP_EXCEPTIONS:
+        if isinstance(exc, exc_type):
+            return reason
+    return None
+
+
+def _clone_error(exc: Exception) -> Exception:
+    if isinstance(exc, OpenApiError):
+        return type(exc)(exc.status, exc.code, exc.message, exc.path)
+    if isinstance(exc, BudgetExceededError):
+        return BudgetExceededError(str(exc))
+    if isinstance(exc, _StopRun):
+        return _StopRun()
+    return exc
 
 
 @dataclass(frozen=True)
@@ -154,57 +183,132 @@ class SquadCollector:
         max_details: int = 5,
         retry_failed: bool = False,
         now: datetime | None = None,
+        workers: int = 1,
     ):
         self.api = api
         self.store = store
+        budget = getattr(api, "budget", None)
+        if getattr(budget, "_conn", None) is store.conn and hasattr(budget, "lock"):
+            store.lock = budget.lock
         self.table = table or FormationTable()
         self.extra_matches = extra_matches
         self.list_limit = list_limit
         self.max_details = max_details
         self.retry_failed = retry_failed
         self.now = now
+        self.workers = max(1, workers)
+        self._match_lock = threading.Lock()
+        self._inflight_matches: dict[str, tuple[threading.Event, list[Exception | None]]] = {}
+        self._stop_event: threading.Event | None = None
 
     def run(self, targets: list[SquadTarget], params: dict[str, object] | None = None) -> SquadRunResult:
         run_id = self.store.start_run(params or {})
         result = SquadRunResult(run_id, len(targets))
         calls_before = self.api.budget.used_this_run
         self._warn_if_too_fresh(targets)
+
+        pending: list[SquadTarget] = []
         for t in targets:
             done = self.store.squad_status(t.data_as_of, t.mode, t.rank)
             if done == "ok" or (done in ("nickname_not_found", "no_match_before_snapshot") and not self.retry_failed):
                 result.cached += 1
                 result.statuses[done] += 1
-                continue
-            try:
-                status, ouid, detail = self.collect_one(t, run_id)
-            except BudgetExceededError as exc:
-                result.stopped = "budget"
-                log.warning("stopping: %s", exc)
-                break
-            except MaintenanceError as exc:
-                result.stopped = "maintenance"
-                log.warning("stopping: %s", exc)
-                break
-            except RateLimitError as exc:
-                result.stopped = "rate_limit"
-                log.warning("stopping: %s", exc)
-                break
-            except DataNotReadyError as exc:
-                status, ouid, detail = "data_not_ready", None, str(exc)
-            except OpenApiError as exc:
-                status, ouid, detail = "error", None, str(exc)
+            else:
+                pending.append(t)
+
+        def record(t: SquadTarget, status: str, ouid: str | None, detail: str | None) -> None:
             self.store.save_squad_status(t.data_as_of, t.mode, t.rank, ouid, status, detail)
             result.statuses[status] += 1
             log.info("rank %d: %s %s", t.rank, status, detail or "")
+
+        if self.workers == 1 or len(pending) <= 1:
+            for t in pending:
+                try:
+                    status, ouid, detail = self.collect_one(t, run_id)
+                except (BudgetExceededError, MaintenanceError, RateLimitError) as exc:
+                    result.stopped = _stop_reason(exc)
+                    log.warning("stopping: %s", exc)
+                    break
+                except DataNotReadyError as exc:
+                    status, ouid, detail = "data_not_ready", None, str(exc)
+                except OpenApiError as exc:
+                    status, ouid, detail = "error", None, str(exc)
+                record(t, status, ouid, detail)
+        else:
+            result.stopped = self._run_parallel(pending, run_id, record)
+
         result.api_calls = self.api.budget.used_this_run - calls_before
         run_status = f"stopped_{result.stopped}" if result.stopped else "ok"
         self.store.finish_run(run_id, result.api_calls, run_status, result.summary())
         return result
 
+    def _run_parallel(
+        self,
+        pending: list[SquadTarget],
+        run_id: int,
+        record,
+    ) -> str | None:
+        stop_event = threading.Event()
+        self._stop_event = stop_event
+        stopped: str | None = None
+
+        def worker(t: SquadTarget) -> tuple[str, str | None, str | None]:
+            if stop_event.is_set():
+                raise _StopRun()
+            try:
+                return self.collect_one(t, run_id)
+            except (BudgetExceededError, MaintenanceError, RateLimitError):
+                stop_event.set()
+                raise
+            except DataNotReadyError as exc:
+                return "data_not_ready", None, str(exc)
+            except OpenApiError as exc:
+                return "error", None, str(exc)
+
+        try:
+            idx = 0
+            in_flight: dict[Future[tuple[str, str | None, str | None]], SquadTarget] = {}
+            with ThreadPoolExecutor(max_workers=self.workers, thread_name_prefix="squad") as pool:
+                while idx < len(pending) or in_flight:
+                    limit = 0 if stopped is not None else (
+                        1 if self.api.budget.remaining() < self.workers * 6 else self.workers
+                    )
+                    while idx < len(pending) and len(in_flight) < limit:
+                        t = pending[idx]
+                        idx += 1
+                        in_flight[pool.submit(worker, t)] = t
+                    if not in_flight:
+                        break
+                    done, _ = wait(in_flight, return_when=FIRST_COMPLETED)
+                    for fut in done:
+                        t = in_flight.pop(fut)
+                        try:
+                            status, ouid, detail = fut.result()
+                        except _StopRun:
+                            continue
+                        except (BudgetExceededError, MaintenanceError, RateLimitError) as exc:
+                            if stopped is None:
+                                stopped = _stop_reason(exc)
+                                log.warning("stopping: %s", exc)
+                            stop_event.set()
+                            continue
+                        record(t, status, ouid, detail)
+        except BaseException:
+            stop_event.set()
+            raise
+        finally:
+            self._stop_event = None
+        return stopped
+
+    def _check_stopped(self) -> None:
+        if self._stop_event is not None and self._stop_event.is_set():
+            raise _StopRun()
+
     def resolve_ouid(self, nickname: str) -> str | None:
         cached = self.store.cached_lookup(nickname)
         if cached is not None and (cached["status"] == "ok" or not self.retry_failed):
             return cached["ouid"]
+        self._check_stopped()
         try:
             ouid = self.api.get_ouid(nickname)
         except NotFoundError as exc:
@@ -225,6 +329,7 @@ class SquadCollector:
         match_ids = self.store.cached_match_list(ouid, matchtype, fetched_after=complete_after)
         provisional = False
         if match_ids is None:
+            self._check_stopped()
             provisional = self._now() < complete_after
             try:
                 match_ids = self.api.user_matches(ouid, matchtype, limit=self.list_limit)
@@ -241,6 +346,7 @@ class SquadCollector:
             oldest = match_id_time(match_ids[-1]) if full else None
             if oldest is None or oldest < as_of:
                 break
+            self._check_stopped()
             page = self.api.user_matches(ouid, matchtype, offset=len(match_ids), limit=self.list_limit)
             new = [m for m in page if m not in match_ids]  # 그 사이 새 경기가 생기면 앞 페이지와 겹친다
             if not new:
@@ -261,10 +367,10 @@ class SquadCollector:
                 # 매치 id의 시각(경기 시작 무렵)이 이미 스냅샷 이후 → 상세를 받지 않고 건너뜀
                 skipped_after += 1
                 continue
-            if not self.store.has_match(match_id):
-                if new_details >= self.max_details:
-                    break
-                self.store.save_match(self.api.match_detail(match_id))
+            available, fetched = self._ensure_match(match_id, new_details < self.max_details)
+            if not available:
+                break
+            if fetched:
                 new_details += 1
             played = self.store.match_date(match_id)
             if played is None or played >= as_of:
@@ -290,6 +396,41 @@ class SquadCollector:
         base = chosen[0]
         # provisional: 스냅샷 직전 경기가 아직 API에 없을 수 있음 → 다음 실행에서 경기 목록부터 다시 확인
         return ("provisional" if provisional else "ok"), ouid, f"base {base[2]} ({base[3]})"
+
+    def _ensure_match(self, match_id: str, can_fetch: bool) -> tuple[bool, bool]:
+        if self.store.has_match(match_id):
+            return True, False
+        self._check_stopped()
+        with self._match_lock:
+            entry = self._inflight_matches.get(match_id)
+            if entry is None:
+                if not can_fetch:
+                    return False, False
+                event = threading.Event()
+                err: list[Exception | None] = [None]
+                self._inflight_matches[match_id] = (event, err)
+                owner = True
+            else:
+                event, err = entry
+                owner = False
+        if not owner:
+            event.wait()
+            if err[0] is not None:
+                raise _clone_error(err[0])
+            return self.store.has_match(match_id), False
+        try:
+            if self.store.has_match(match_id):
+                return True, False
+            self._check_stopped()
+            self.store.save_match(self.api.match_detail(match_id))
+            return True, True
+        except Exception as exc:
+            err[0] = exc
+            raise
+        finally:
+            with self._match_lock:
+                self._inflight_matches.pop(match_id, None)
+            event.set()
 
     def _now(self) -> datetime:
         return self.now or datetime.now(timezone.utc)

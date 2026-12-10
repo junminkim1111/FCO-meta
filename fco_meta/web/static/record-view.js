@@ -5,7 +5,7 @@ import { glideSelect } from "/static/glide-select.js";
 export function mountRecordView(container, deps) {
   const {
     api, el, pct, toEok, plain, tile, pitch,
-    renderSparkline, attachRankerTeam, TIER_SHORT,
+    renderSparkline, attachRankerTeam, rankerMenu, TIER_SHORT,
     onViewChange,
   } = deps;
 
@@ -275,14 +275,7 @@ export function mountRecordView(container, deps) {
         ...list.map((m) => {
           const resCls = m.result === "승" ? "is-win" : m.result === "패" ? "is-loss" : m.result === "무" ? "is-draw" : "is-err";
           const oppNode = m.opponent
-            ? (() => {
-                const b = el("button", { type: "button", class: "rec-opp-btn", text: `vs ${m.opponent}`, title: `${m.opponent} 전적 보기` });
-                b.addEventListener("click", () => {
-                  searchInput.value = m.opponent;
-                  lookupCoach(m.opponent, state.mode);
-                });
-                return b;
-              })()
+            ? rankerMenu(m.opponent, `vs ${m.opponent}`, state.mode, "rec-opp-btn")
             : el("span", { class: "stat", text: "상대 정보 없음" });
           const scoreText = (m.score || "-") + (m.shootout ? ` (PK ${m.shootout})` : "");
           return el("div", { class: `rec-match-row ${resCls}` },
@@ -355,7 +348,17 @@ export function mountRecordView(container, deps) {
         el("div", { class: "rec-subbox", "data-section": "coach_squad" },
           sectionHead("최근 선발 스쿼드"),
           sqMeta ? el("span", { class: "stat rec-sq-meta", text: sqMeta }) : null,
-          pitch(d.squad.players, "", (p) => (p.rating != null ? ` · 평점 ${p.rating}` : ""))));
+          pitch(d.squad.players, "", (p) => (p.rating != null ? ` · 평점 ${p.rating}` : ""), {
+            source: "전적검색 최근 선발",
+            title: `${d.nickname}님${d.squad.source ? ` (${d.squad.source})` : ""}`,
+            mode: mode === "manager" || d.mode === "manager" ? "manager" : "official",
+            nickname: d.nickname,
+            formation: d.squad.formation || null,
+            team_color: (d.squad.colors || []).join(" · ") || null,
+            salary: d.squad.salary ?? null,
+            price: d.squad.price ?? null,
+            players: d.squad.players,
+          })));
     }
 
     const spk = renderSparkline(d.history_30d);

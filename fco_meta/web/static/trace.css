@@ -32,6 +32,7 @@
 [data-status="running"] .trace-label > span { animation: trace-wave 1.6s ease-in-out infinite both; white-space: pre-wrap; }
 [data-status="error"] .trace-label, [data-status="error"] > .trace-icon { color: var(--error); }
 .trace-detail { padding: 0; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); animation: trace-log-in .2s var(--trace-ease); }
+.trace-detail a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .trace [hidden] { display: none; }
 @keyframes trace-spin { to { transform: rotate(360deg); } }
 @keyframes trace-wave { 50% { opacity: .3; } }

@@ -5,7 +5,7 @@ const OUT = [420, 20], IN = [520, 34], RELEASE = [300, 12]; // 나오기: 원본
 const STAGGER = 0.03; // 원본 --goo-stagger 45ms보다 짧게
 const SIZE = 28; // CSS .goo의 보조 방울 지름
 const OX = 40, OY = 190; // 필터 칸 안에서 + 버튼 가운데 (CSS .goo-layer 위치와 짝)
-// + 위로 @, #, % 등 방울을 44px 간격으로 쌓는다.
+// + 위로 @, #, > 등 방울을 44px 간격으로 쌓는다.
 const homePos = (i) => ({ x: 0, y: -(i + 1) * 44 });
 
 export function mountGooMenu(root, actions) {

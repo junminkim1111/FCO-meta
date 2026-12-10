@@ -7,8 +7,11 @@ sent to the model ahead of each question until the visitor removes it.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import sqlite3
+import threading
+import time
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -17,6 +20,8 @@ from typing import Any
 
 import httpx
 
+from ..analytics.query import card_name as _card_name
+from ..analytics.rankers import ranker_profile
 from ..config import KST
 from ..crawler.teamcolors import highest_stage_players, season_matches
 from ..market.money import format_bp
@@ -25,6 +30,9 @@ from ..openapi.errors import NotFoundError
 from ..pipeline.formation import POSITION_NAMES, SUB, FormationTable
 from ..pipeline.squads import match_id_time
 from ..pipeline.store import parse_match_date
+from ..tiers import division_name
+
+log = logging.getLogger(__name__)
 
 MATCH_TYPES = {50: "공식경기", 60: "공식 친선", 30: "리그 친선"}  # 1vs1에서 자기 스쿼드로 하는 경기 (클래식 1on1은 고정 스쿼드라 뺌)
 MANAGER_MATCH_TYPE = 52
@@ -56,11 +64,47 @@ class Team:
     mark: str = "@"  # "@" 구단주명 · "#" 피드 ID
     ouid: str | None = None  # @구단주명: 넥슨 계정 식별자 (플레이스타일 분석이 최근 경기를 찾는다). 피드는 없음
     mode: str = "official"  # official | manager
+    profile: dict[str, Any] = field(default_factory=dict)  # 레벨·역대 최고 등급·현재 랭커 백분위·30일 추이
 
     def label(self) -> str:
         """For the chip tooltip: '10-09 공식경기 · 4-2-3-1 · 선발 11명'."""
         when = self.played_at.astimezone(KST).strftime("%m-%d ") if self.played_at else ""
         return " · ".join(filter(None, [f"{when}{self.source}", self.formation, f"선발 {len(self.lineup)}명"]))
+
+    def _profile_line(self) -> str | None:
+        if not self.profile:
+            return None
+        parts: list[str] = []
+        if (lv := self.profile.get("level")) is not None:
+            parts.append(f"Lv.{lv}")
+        if cur := self.profile.get("ranker"):
+            mode_label = "감독모드" if self.mode == "manager" else "공식경기"
+            bits = [f"{mode_label} {cur['rank']}위"]
+            if cur.get("tier"):
+                bits.append(cur["tier"])
+            if cur.get("elo") is not None:
+                bits.append(f"ELO {round(cur['elo'])}")
+            if cur.get("win_rate") is not None:
+                wr = f"승률 {cur['win_rate'] * 100:.1f}%"
+                if cur.get("win_rate_top_pct") is not None:
+                    wr += f"(상위 {cur['win_rate_top_pct'] * 100:.1f}%)"
+                bits.append(wr)
+            if cur.get("squad_value"):
+                sv = f"구단가치 {cur['squad_value']}"
+                if cur.get("squad_value_top_pct") is not None:
+                    sv += f"(상위 {cur['squad_value_top_pct'] * 100:.1f}%)"
+                bits.append(sv)
+            parts.append(" · ".join(bits))
+        if (s30 := self.profile.get("summary_30d")) and s30.get("elo_change") is not None:
+            parts.append(f"최근 {s30['days']}일 ELO {s30['elo_change']:+g}")
+        if max_div := self.profile.get("max_division"):
+            div_bits = []
+            for key, label in (("official", "공식경기"), ("manager", "감독모드")):
+                if (item := max_div.get(key)) and item.get("division"):
+                    div_bits.append(f"{label} {item['division']}")
+            if div_bits:
+                parts.append("역대 최고: " + ", ".join(div_bits))
+        return ("프로필: " + " | ".join(parts)) if parts else None
 
     def for_model(self) -> str:
         """The block sent ahead of the question (no match type or date: the model needs the team, not the match)."""
@@ -73,13 +117,17 @@ class Team:
             f"{p['price'] or '시세 미수집'})"
             for p in self.lineup
         ]
-        return "[사용자 팀: " + " · ".join(filter(None, head)) + "]\n" + colors + "\n" + "\n".join(rows) + "\n[/사용자 팀]"
+        profile_line = self._profile_line()
+        extra = f"\n{profile_line}" if profile_line else ""
+        return "[사용자 팀: " + " · ".join(filter(None, head)) + "]\n" + colors + extra + "\n" + "\n".join(rows) + "\n[/사용자 팀]"
 
     def to_json(self) -> dict[str, Any]:
         return {"nickname": self.nickname, "mention": self.mark + self.nickname, "mode": self.mode, "label": self.label(), "source": self.source,
                 "formation": self.formation, "old": self.old,
                 "played_at": self.played_at.astimezone(KST).isoformat(timespec="minutes") if self.played_at else None,
-                "lineup": self.lineup, "colors": self.colors, **self.totals}  # fmt: skip
+                "lineup": self.lineup, "colors": self.colors,
+                **({"profile": self.profile} if self.profile else {}),
+                **self.totals}  # fmt: skip
 
 
 def _has_other_mode(api: Any, conn: sqlite3.Connection, ouid: str, mode: str) -> bool:
@@ -129,11 +177,64 @@ def fetch_team(
     played_at, source, _, players = max(found, key=lambda f: f[0])
     starters = [(sp_id, pos, grade) for sp_id, pos, grade in players if pos != SUB]
     lineup = _lineup(conn, starters)
+    profile = _build_profile(api, conn, ouid, nickname, db_mode)
     return Team(
         nickname=nickname, source=source, played_at=played_at, formation=FormationTable.load().infer(pos for _, pos, _ in starters),
         lineup=lineup, old=now - played_at > OLD_AFTER, totals=_totals(lineup), colors=_team_colors(conn, catalog, team_color_info, lineup),
-        ouid=ouid, mode=mode,
+        ouid=ouid, mode=mode, profile=profile,
     )  # fmt: skip
+
+
+def _build_profile(api: Any, conn: sqlite3.Connection, ouid: str, nickname: str, db_mode: str) -> dict[str, Any]:
+    """Best-effort enrichment with Nexon account basic/maxdivision + local ranker profile."""
+    profile: dict[str, Any] = {}
+    if hasattr(api, "user_basic"):
+        try:
+            basic = api.user_basic(ouid) or {}
+            if basic.get("level") is not None:
+                profile["level"] = basic["level"]
+        except Exception:
+            pass
+    if hasattr(api, "user_maxdivision"):
+        try:
+            divs = api.user_maxdivision(ouid) or []
+            max_div: dict[str, dict[str, Any]] = {}
+            for item in divs:
+                mt = item.get("matchType")
+                key = "manager" if mt == MANAGER_MATCH_TYPE else "official" if mt == 50 else None
+                if key:
+                    max_div[key] = {
+                        "division": division_name(item.get("division")) or item.get("division"),
+                        "date": (item.get("achievementDate") or "")[:10] or None,
+                    }
+            if max_div:
+                profile["max_division"] = max_div
+        except Exception:
+            pass
+    try:
+        rp = ranker_profile(conn, nickname=nickname, mode=db_mode)
+    except sqlite3.OperationalError:
+        rp = None
+    if rp:
+        if rp.get("current"):
+            c = rp["current"]
+            profile["ranker"] = {
+                "rank": c["rank"],
+                "tier": c["tier"],
+                "elo": c["elo"],
+                "win_rate": c["win_rate"],
+                "wins": c["wins"],
+                "draws": c["draws"],
+                "losses": c["losses"],
+                "squad_value": c["squad_value"],
+                "squad_value_top_pct": c["squad_value_top_pct"],
+                "win_rate_top_pct": c["win_rate_top_pct"],
+            }
+        if rp.get("summary_30d") and rp["summary_30d"].get("days"):
+            profile["summary_30d"] = rp["summary_30d"]
+        if rp.get("season_history"):
+            profile["season_history"] = rp["season_history"]
+    return profile
 
 
 def feed_info(feed_id: str) -> dict[str, Any] | None:
@@ -166,6 +267,7 @@ def fetch_feed(
 
 
 def _lineup(conn: sqlite3.Connection, starters: list[tuple[int, int, int]]) -> list[dict[str, Any]]:
+    learn_new_cards(conn, (sp_id for sp_id, _, _ in starters))
     return sorted((_card(conn, sp_id, pos, grade) for sp_id, pos, grade in starters), key=lambda p: ROLE_ORDER.get(p["role"], 99))
 
 
@@ -220,16 +322,52 @@ def _ranker_squad(conn: sqlite3.Connection, ouid: str, db_mode: str = "1vs1") ->
     return (datetime.fromisoformat(row[1]), source, row[0], [(a, b, c or 1) for a, b, c in players]) if players else None
 
 
+# 새 카드: 웹은 DB를 읽기만 하므로, 이름표에 없는 카드가 경기 기록에 나오면 넥슨 메타데이터(키 없이 받는 공개 파일)를
+# 다시 받아 메모리에 둔다. 7MB라 6시간에 한 번까지. DB 이름표는 매일 수집이 갱신한다
+META_URL = "https://open.api.nexon.com/static/fconline/meta/{}.json"
+META_RETRY_SECONDS = 6 * 3600
+_live_meta: dict[str, dict[int, str]] = {"spid": {}, "seasonid": {}}
+_live_meta_at = float("-inf")
+_live_meta_lock = threading.Lock()
+
+
+def _download_meta(name: str) -> list[dict[str, Any]]:
+    return httpx.get(META_URL.format(name), timeout=30).json()
+
+
+def learn_new_cards(conn: sqlite3.Connection, sp_ids: Iterable[int]) -> None:
+    global _live_meta_at
+    unknown = [sp for sp in sp_ids if sp not in _live_meta["spid"]
+               and not conn.execute("SELECT 1 FROM meta_spid WHERE sp_id = ?", (sp,)).fetchone()]  # fmt: skip
+    if not unknown or time.monotonic() - _live_meta_at < META_RETRY_SECONDS:
+        return
+    with _live_meta_lock:
+        if time.monotonic() - _live_meta_at < META_RETRY_SECONDS:
+            return  # 기다리는 동안 다른 요청이 받았다
+        _live_meta_at = time.monotonic()
+        try:
+            spid = {int(i["id"]): i["name"] for i in _download_meta("spid")}
+            seasons = {int(i["seasonId"]): i["className"] for i in _download_meta("seasonid")}
+            _live_meta.update(spid=spid, seasonid=seasons)
+        except Exception as exc:  # 못 받으면 다음 기회에 (이름은 다른 시즌 이름 또는 "이름 미확인")
+            log.warning("live metadata refresh failed: %s", exc)
+
+
+def card_name(conn: sqlite3.Connection, sp_id: int) -> str:
+    return _card_name(conn, sp_id, _live_meta["spid"])
+
+
 def _card(conn: sqlite3.Connection, sp_id: int, position: int, grade: int) -> dict[str, Any]:
-    name = conn.execute("SELECT name FROM meta_spid WHERE sp_id = ?", (sp_id,)).fetchone()
     season = conn.execute("SELECT class_name FROM meta_season WHERE season_id = ?", (sp_id // 1_000_000,)).fetchone()
+    if not season and sp_id // 1_000_000 in _live_meta["seasonid"]:
+        season = (_live_meta["seasonid"][sp_id // 1_000_000],)
     long_name = (season[0] or "").partition(" (")[2].rstrip(")") if season else ""  # "WS (Winning Streak)" → 시즌 단일 팀컬러 이름
     salary = conn.execute("SELECT salary FROM card WHERE spid = ?", (sp_id,)).fetchone()
     price = conn.execute("SELECT price FROM card_price_latest WHERE spid = ? AND grade = ?", (sp_id, grade)).fetchone()
     price_bp = price[0] if price and price[0] is not None else None
     return {
         "sp_id": sp_id, "season_key": long_name, "code": position,
-        "role": ROLE_OF.get(position, "?"), "player": name[0].strip() if name else str(sp_id),
+        "role": ROLE_OF.get(position, "?"), "player": card_name(conn, sp_id),
         "season": (season[0] or "").split(" (")[0] if season else "?", "grade": grade,
         "salary": salary[0] if salary else None, "price_bp": price_bp, "price": format_bp(price_bp) if price_bp else None,
     }  # fmt: skip

@@ -53,7 +53,7 @@
   .squad-hint[hidden] { display: none; }
   @media (prefers-reduced-motion: no-preference) { .squad-hint:not([hidden]) { animation: fade-in .25s ease-out; } }
   @media (min-width: 861px) { .squad-hint { display: none; } }
-  section { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; min-width: 0;
+  section { background: var(--panel); border: 1px solid rgba(255, 255, 255, .045); border-radius: var(--radius); padding: 20px; min-width: 0;
             backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .04); }
   section h2 { margin: 0 0 16px; font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
   .stat { color: var(--muted); font-size: 13px; font-weight: 400; }
@@ -346,6 +346,12 @@
                      color: var(--text); font: inherit; font-size: 13px; }
   @media (hover: hover) { .who-menu button:hover { opacity: 1; background: var(--panel-strong); } }
   .who-menu button:disabled { color: var(--muted); }
+  .who-menu.player-menu { position: fixed; left: 0; top: 0; z-index: 40; min-width: 156px; max-width: 240px; transform-origin: top center; }
+  .who-menu.player-menu.above { transform-origin: bottom center; }
+  .who-menu.player-menu.done { background: color-mix(in srgb, #22c55e 22%, var(--tip-bg)); border-color: rgba(34, 197, 94, .45); }
+  .pm-head { padding: 6px 10px 5px; border-bottom: 1px solid var(--line); margin-bottom: 3px; font-size: 12px; font-weight: 600;
+             color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pm-sub { font-size: 11px; font-weight: 400; color: var(--muted); margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
   .pick-roles { display: flex; flex-wrap: wrap; gap: 4px; margin: 10px 0 8px; }
   .pick-roles button { background: var(--field); color: var(--muted); border: 1px solid var(--line); border-radius: 7px;
@@ -354,8 +360,16 @@
   .pick-list { display: flex; flex-direction: column; gap: 6px; }
   .pick-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: center;
               padding: 6px 8px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); }
+  .pick-row.pickable, .compare-player.pickable { cursor: pointer; transition: background-color .15s, border-color .15s; }
+  @media (hover: hover) { .pick-row.pickable:hover { background: var(--panel-strong); } .compare-player.pickable:hover { border-color: var(--line-strong); } }
+  .pick-row.pickable.menu-open, .compare-player.pickable.menu-open { outline: 1px solid var(--accent); }
   .pick-row.low { opacity: .58; }
   .pick-row.top { padding: 9px 10px; background: var(--panel-strong); border-color: var(--line-strong); }
+  .pick-row.podium { --pc: #facc15; border-color: color-mix(in srgb, var(--pc) 35%, transparent);
+    background: linear-gradient(90deg, color-mix(in srgb, var(--pc) 14%, transparent), var(--panel-strong) 70%); }
+  .pick-row.p2 { --pc: #cbd5e1; }
+  .pick-row.p3 { --pc: #e0915a; }
+  .pick-row.podium .pick-name { font-weight: 800; }
   .pick-row.top .pick-name { font-size: 14px; font-weight: 700; }
   .pick-row.top .pick-use .v { font-size: 15px; }
   .pick-row .pw { position: relative; width: 38px; height: 38px; flex: none; }
@@ -408,6 +422,10 @@
   .pitch .box { position: absolute; left: 26%; right: 26%; height: 14%; border: 1px solid var(--pitch-line); }
   .pitch .box.top { top: 4%; border-top: 0; } .pitch .box.bottom { bottom: 4%; border-bottom: 0; }
   .pp { position: absolute; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; width: 22%; }
+  .pp.pickable { cursor: pointer; }
+  .pp.pickable .ph { transition: transform .15s ease-out, border-color .15s ease-out, box-shadow .15s ease-out; }
+  @media (hover: hover) { .pp.pickable:hover .ph { transform: scale(1.06); border-color: var(--accent); box-shadow: 0 0 18px rgba(165, 180, 252, .4); } }
+  .pp.pickable:focus-visible .ph, .pp.pickable.menu-open .ph { outline: 2px solid var(--accent); outline-offset: 2px; border-color: var(--accent); }
   :is(.pp, .compare-player) .pw { position: relative; } /* 사진 틀: 강화 표시는 둥근 사진 밖으로 나와도 보이도록 사진 옆에 둔다 */
   .pp .ph { width: 57px; height: 57px; border-radius: 50%; background: var(--ph-bg); overflow: hidden;
             display: flex; align-items: center; justify-content: center; color: #fff; font-weight: 600;
@@ -448,15 +466,15 @@
 
   #tip { position: fixed; pointer-events: none; background: var(--tip-bg); color: var(--text); border: 1px solid var(--line-strong); font-size: 12px;
          padding: 6px 9px; border-radius: 8px; white-space: pre-wrap; z-index: 10; box-shadow: 0 8px 24px rgba(0, 0, 0, .5); }
-  #tip .pos-fw { color: #f87171; font-weight: 600; }
-  #tip .pos-mf { color: #4ade80; font-weight: 600; }
-  #tip .pos-df { color: #60a5fa; font-weight: 600; }
-  #tip .pos-gk { color: #facc15; font-weight: 600; }
+  :is(#tip, .pm-head) .pos-fw { color: #f87171; font-weight: 600; }
+  :is(#tip, .pm-head) .pos-mf { color: #4ade80; font-weight: 600; }
+  :is(#tip, .pm-head) .pos-df { color: #60a5fa; font-weight: 600; }
+  :is(#tip, .pm-head) .pos-gk { color: #facc15; font-weight: 600; }
 
   /* chat */
   .side { display: flex; flex-direction: column; min-width: 0; }
   #chat { --chat-padding: 20px; position: relative; display: flex; flex-direction: column; height: 100%; min-height: 480px;
-          padding: var(--chat-padding); background: #17181d; border-color: var(--line-strong); box-shadow: none; }
+          padding: var(--chat-padding); background: #17181d; border-color: rgba(255, 255, 255, .09); box-shadow: none; }
   #chat-title { font-size: 18px; font-weight: 600; }
   #log { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding: 4px 2px 12px; max-height: 60vh; }
   #log:empty { flex: 0; padding: 0; }
@@ -635,6 +653,7 @@
      스쿼드는 남는 높이를 경기장 위아래로 나눠 갖는다 (선수 비교는 web-ui.js가 능력치 줄 수로 맞춘다) */
   @media (min-width: 861px) {
     #squad-panel { scroll-margin-top: calc(var(--head-h) + 32px); }
+    #dist-stage, #detail-stage, .nav-view { scroll-margin-top: calc(var(--head-h) + 32px); } /* 질문이 연 패널 위를 챗봇 칸 위와 맞춘다 */
     #squad-panel:not([hidden]) { display: flex; flex-direction: column; min-height: calc(100vh - var(--head-h) - 48px); }
     #squad-panel .tiles { margin-bottom: 12px; }
     #squad-panel .pitch { margin-block: auto; }
@@ -769,19 +788,20 @@
   /* @닉네임: 빈 입력창에 @ → 입력창 위 작은 닉네임 칸(안쪽 → 버튼, 밖을 누르면 닫힘). 불러오면 입력창 첫 줄 앞에 하늘색 @닉네임 (✕는 올렸을 때만) */
   /* 입력칸 포커스 테두리(3px)가 칸 안에 들도록 3px 여백을 두고 그만큼 바깥으로 당긴다 — 테두리가 칸 밖으로 나가 있으면
      닫힐 때(흐려지며 줄어드는 전환) Chrome이 그 부분을 다시 그리지 않아 왼쪽 끝 자국이 남았다 */
-  #team-box { width: calc(50% + 6px); min-width: 224px; padding: 3px; margin: -3px 0 5px -3px; }
+  #team-box { width: calc(50% + 6px); min-width: 320px; padding: 3px; margin: -3px 0 5px -3px; }
   #team-box[hidden] { display: none; }
-  .team-mode { margin-bottom: 6px; }
+  .team-mode { position: absolute; right: 36px; top: 50%; transform: translateY(-50%); } /* 입력칸 안, 보내기 버튼 왼쪽 */
   .team-mode[hidden] { display: none; }
-  .team-mode .rubber-segment__item { padding: 6px 8px; font-size: 13px; }
+  .team-mode .rubber-segment { border-radius: 999px; --rs-thumb-radius: 999px; }
+  .team-mode .rubber-segment__item { padding: 3px 9px; font-size: 12px; }
   #team-box .field { position: relative; }
   #team-box input { width: 100%; box-sizing: border-box; font: inherit; font-size: 14px; color: var(--text); background: var(--field);
                     border: 1px solid #60a5fa; border-radius: 999px; padding: 7px 40px 7px 14px; outline: none; }
   #team-box input:focus { box-shadow: 0 0 0 3px rgba(96, 165, 250, .25); }
-  #team-box .field button { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 24px; height: 28px; padding: 0; border: 0;
+  #team-box #team-ok { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 24px; height: 28px; padding: 0; border: 0;
                             border-radius: 50%; background: #3b82f6; color: #fff; cursor: pointer; display: flex; align-items: center; justify-content: center; }
-  #team-box .field button:disabled { opacity: .5; cursor: default; }
-  #team-box .field button svg { width: 15px; height: 15px; }
+  #team-box #team-ok:disabled { opacity: .5; cursor: default; }
+  #team-box #team-ok svg { width: 15px; height: 15px; }
   #team-box .hint { display: block; margin: 4px 0 0 14px; font-size: 12px; color: var(--muted); }
   #team-box .hint:empty { display: none; } #team-box .hint.err { color: var(--loss); }
   #team-chip { position: relative; z-index: 3; display: inline-flex; align-items: center; max-width: min(45%, 220px); font-size: 14px; line-height: 1.5;
@@ -805,6 +825,17 @@
               cursor: pointer; display: inline-grid; place-items: center; transition: background-color .15s; }
   #view-off:hover, #view-off:focus-visible { background: #0d9488; color: #fff; }
   .msg.me .mention.is-view { color: #0f766e; }
+  .player-chips { display: contents; }
+  .player-chips[hidden] { display: none; }
+  .player-chip { position: relative; z-index: 3; display: inline-flex; align-items: center; gap: 4px; max-width: min(100%, 240px);
+                 font-size: 14px; line-height: 1.5; color: #f2cc60; font-weight: 600;
+                 background: rgba(242, 204, 96, .16); border-radius: 10px; padding: 0 5px 0 8px; }
+  .player-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .player-off { flex: none; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 50%;
+                background: rgba(242, 204, 96, .24); color: inherit; font-size: 10px; line-height: 16px;
+                cursor: pointer; display: inline-grid; place-items: center; transition: background-color .15s; }
+  .player-off:hover, .player-off:focus-visible { background: #ca8a04; color: #fff; }
+  .msg.me .mention.is-player { color: #b45309; }
   /* /를 치면 입력창 위에 펼쳐지는 명령어 목록 (↑↓ 고르기, Enter·클릭 실행, Tab 채우기, Esc 닫기).
      명령어만 보이고, 설명은 올린 줄(키보드로 고른 줄) 오른쪽에 작은 말풍선으로 */
   #team-box, #jump { transform-origin: bottom left; transition: opacity .15s ease-out, transform .15s ease-out, display .15s allow-discrete; }
@@ -1072,7 +1103,9 @@
   .rec-match-row.is-win .rec-res-pill { color: #7dd3fc; background: rgba(57, 135, 229, .18); }
   .rec-match-row.is-loss .rec-res-pill { color: #fca5a5; background: rgba(230, 103, 103, .18); }
   .rec-score { white-space: nowrap; }
-  .rec-match-opp { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rec-match-opp { min-width: 0; white-space: nowrap; } /* 메뉴가 잘리지 않게 overflow는 두지 않고, 줄임표는 아래 버튼에 */
+  .rec-match-opp .who-wrap { max-width: 100%; vertical-align: top; }
+  .rec-match-opp .rec-opp-btn { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
   .rec-opp-btn { background: none; border: 0; padding: 0; color: var(--text); font: inherit; font-weight: 600; text-align: left; }
   @media (hover: hover) { .rec-opp-btn:hover { opacity: 1; color: var(--accent); text-decoration: underline; } }
   .rec-match-meta { color: var(--muted); font-size: 11.5px; white-space: nowrap; }

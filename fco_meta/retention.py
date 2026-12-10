@@ -28,9 +28,48 @@ def _cutoff(now: datetime, days: int) -> str:
     return (now - timedelta(days=days)).astimezone(KST).isoformat(timespec="seconds")
 
 
+def archive_finished_seasons(conn: sqlite3.Connection) -> int:
+    """Detect season transitions (average season games dropping sharply) and preserve the final snapshot."""
+    from .storage import SCHEMA as STORAGE_SCHEMA
+
+    conn.executescript(STORAGE_SCHEMA)
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ranker_snapshot'").fetchone():
+        return 0
+    saved = 0
+    for (mode,) in conn.execute("SELECT DISTINCT mode FROM ranker_snapshot").fetchall():
+        snaps = conn.execute(
+            "SELECT data_as_of, AVG(COALESCE(wins, 0) + COALESCE(draws, 0) + COALESCE(losses, 0)) AS avg_games"
+            " FROM ranker_snapshot WHERE mode = ? AND wins IS NOT NULL"
+            " GROUP BY data_as_of ORDER BY data_as_of ASC",
+            (mode,),
+        ).fetchall()
+        for (prev_as_of, prev_avg), (_, curr_avg) in zip(snaps, snaps[1:]):
+            if prev_avg is None or curr_avg is None:
+                continue
+            if prev_avg >= 20 and curr_avg < prev_avg * 0.4:
+                base_label = prev_as_of[:7]
+                existing = conn.execute(
+                    "SELECT DISTINCT data_as_of FROM season_archive WHERE season_label = ? AND mode = ?",
+                    (base_label, mode),
+                ).fetchone()
+                label = prev_as_of[:10] if (existing and existing[0] != prev_as_of) else base_label
+                cur = conn.execute(
+                    "INSERT OR IGNORE INTO season_archive"
+                    " (season_label, mode, rank, data_as_of, nickname, elo, tier_icon, wins, draws, losses, squad_value, formation, team_color_name)"
+                    " SELECT ?, mode, rank, data_as_of, nickname, elo, tier_icon, wins, draws, losses, squad_value, formation, team_color_name"
+                    " FROM ranker_snapshot WHERE data_as_of = ? AND mode = ?",
+                    (label, prev_as_of, mode),
+                )
+                saved += max(cur.rowcount, 0)
+    if saved:
+        conn.commit()
+    return saved
+
+
 def prune(conn: sqlite3.Connection, now: datetime | None = None, vacuum: bool = True) -> dict[str, int]:
     """Deletes old rows; returns rows deleted per table (tables that do not exist yet are skipped)."""
     now = now or datetime.now(timezone.utc)
+    archive_finished_seasons(conn)
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')")}
     deleted: dict[str, int] = {}
 

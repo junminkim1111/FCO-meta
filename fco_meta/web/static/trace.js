@@ -163,8 +163,18 @@ export function traceBox() {
         const step = steps.find((s) => s.name === ev.name && s.status === "running");
         if (step) {
           status(step, ev.ok ? "done" : "error");
-          if (ev.name !== "escalate") log(step, `\n2 도구 결과 ${ev.name}()${ev.ok ? "" : " (실패)"}`, true);
-          else if (!ev.ok) step.research().append(node("div", "trace-r-note", "출처를 확인하지 못해 결과를 쓰지 않았어요."));
+          if (ev.name === "escalate") {
+            if (!ev.ok) step.research().append(node("div", "trace-r-note", "출처를 확인하지 못해 결과를 쓰지 않았어요."));
+          } else {
+            if (ev.name === "get_card_reviews" && ev.ok && /^https:\/\//.test(ev.url)) {
+              const link = node("a", "", "get_card_reviews()");
+              link.href = ev.url;
+              link.target = "_blank";
+              link.rel = "noopener noreferrer";
+              step.detail.replaceChildren("1 도구 호출 ", link);
+            }
+            step.detail.append(`\n2 도구 결과 ${ev.name}()${ev.ok ? "" : " (실패)"}`);
+          }
         }
         // 도구 결과가 다 오면 바로 '생각중...' (모델이 결과를 읽고 첫 생각을 보내기까지의 시간도 생각 시간에 넣는다)
         if (!steps.some((s) => s.name && s.status === "running")) add("생각중...", "think").waiting = true;

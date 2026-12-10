@@ -504,7 +504,7 @@ def add_match_stats(conn):
         " created_at TEXT, fetched_at TEXT, PRIMARY KEY (sp_id, sp_position))"
     )
     conn.executemany(
-        "INSERT INTO ranker_stats VALUES (?, ?, ?, ?, 'x', 'x')",
+        "INSERT INTO ranker_stats (sp_id, sp_position, match_count, stats, created_at, fetched_at) VALUES (?, ?, ?, ?, 'x', 'x')",
         [(250000009, 9, 100, json.dumps({"tackle": 3.0, "passTry": 50, "passSuccess": 45})),
          (300000009, 9, 300, json.dumps({"tackle": 1.0, "passTry": 50, "passSuccess": 40})),
          (101000011, 11, 50, json.dumps({"tackle": 2.5, "passTry": 20, "passSuccess": 19})),

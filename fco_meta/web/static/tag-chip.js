@@ -3,7 +3,7 @@
 // 스프링 값은 원본 tags.js 그대로: 폭 340/26, 크기 420/16(태어날 때 .5 → 1, 사라질 때 .6), 투명도 300/26 (stiffness/damping).
 // FCLM: 원본은 입력창 안에 칩을 직접 만들지만, 이 사이트의 입력창에는 이미 칩 두 개(#team-chip · #view-chip)가 있어서
 //       만들고 지우는 대신 "보이기/숨기기"를 이 스프링으로 움직인다. 원본의 spring 엔진(Motion)은 아래 한 덩어리로 옮겼다.
-// 쓰는 곳: 입력창의 팀 칩(@닉네임)과 화면 칩(%화면) (web-ui.js showTeam / showViewTag)
+// 쓰는 곳: 입력창의 팀 칩(@닉네임)과 화면 칩(>화면) (web-ui.js showTeam / showViewTag)
 
 const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const S = (x, k, c) => ({ x, v: 0, t: x, k, c: reduce ? 2 * Math.sqrt(k) : c });
@@ -30,7 +30,7 @@ function clearStyles(chip) {
 }
 function render(st) {
   const { chip } = st;
-  const done = (s) => Math.abs(s.x - s.t) < 0.02 && Math.abs(s.v) < 0.02;
+  const done = (s) => Math.abs(s.x - s.t) < 0.3 && Math.abs(s.v) < 0.3;
   if (done(st.w) && done(st.s) && done(st.o)) {
     live.delete(st);
     if (st.on) clearStyles(chip); // 다 자리 잡았으면 원래 레이아웃으로 돌려준다(긴 글자 줄임표 등)
@@ -61,11 +61,11 @@ export function chipShow(chip, on) {
     chip.hidden = false;
     st.full = naturalWidth(chip, st);
     if (fresh || !live.has(st)) { st.w.x = 0; st.s.x = 0.5; st.o.x = 0; st.w.v = st.s.v = st.o.v = 0; }
+    st.w.k = 340; st.w.c = reduce ? 2 * Math.sqrt(340) : 26; // 나올 때는 원본 스프링
     st.w.t = st.full; st.s.t = 1; st.o.t = 1;
   } else {
-    if (chip.hidden) return;
-    if (!live.has(st)) { st.full = chip.offsetWidth; st.w.x = st.full; st.s.x = 1; st.o.x = 1; st.w.v = st.s.v = st.o.v = 0; }
-    st.w.t = 0; st.s.t = 0.6; st.o.t = 0;
+    live.delete(st); clearStyles(chip); chip.hidden = true; // 사라질 때는 애니메이션 없이 바로 (접히는 동안 입력창 앞이 비어 보였다)
+    return;
   }
   kick(st);
 }

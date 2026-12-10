@@ -1,4 +1,14 @@
-from .formation_view import best_eleven, formation_matchups, ranker_squad, role_slots, top_ranker_squad
+from .efficiency import upgrade_card_detail, upgrade_top
+from .formation_view import (
+    PICK_ROLE_GROUPS,
+    best_eleven,
+    formation_matchups,
+    position_picks,
+    ranker_squad,
+    role_slots,
+    scope_match_metrics,
+    top_ranker_squad,
+)
 from .query import (
     GROUP_BY,
     MATCH_STATS,
@@ -11,7 +21,21 @@ from .query import (
     resolve_stat,
     squad_snapshot,
 )
-from .rankers import RANKER_GROUP_BY, RANKER_SORT_BY, SQUAD_VALUE_BANDS, SQUAD_VALUE_BAND_MAP, query_rankers
+from .rankers import (
+    RANKER_GROUP_BY,
+    RANKER_SORT_BY,
+    SEARCH_SORT_BY,
+    SQUAD_VALUE_BANDS,
+    SQUAD_VALUE_BAND_MAP,
+    query_rankers,
+    ranker_profile,
+    search_rankers,
+    snapshot_trend_deltas,
+    tier_cutlines,
+    value_percentiles,
+)
+from .shop import DEFAULT_SHOP_CATALOG, DEFAULT_SHOP_PROBABILITIES, query_shop_efficiency
+from .training import calc_training_ovr, calc_transfer_fee, card_training_info, search_cards_for_tools
 from .usage import (
     ALL_FORMATIONS,
     ALL_RANKERS,
@@ -30,11 +54,15 @@ from .usage import (
 __all__ = [
     "ALL_FORMATIONS",
     "ALL_RANKERS",
+    "DEFAULT_SHOP_CATALOG",
+    "DEFAULT_SHOP_PROBABILITIES",
     "GROUP_BY",
     "MATCH_STATS",
     "MIN_SAMPLE",
+    "PICK_ROLE_GROUPS",
     "RANKER_GROUP_BY",
     "RANKER_SORT_BY",
+    "SEARCH_SORT_BY",
     "SQUAD_VALUE_BANDS",
     "SQUAD_VALUE_BAND_MAP",
     "PlayerUsage",
@@ -47,17 +75,31 @@ __all__ = [
     "UsageResult",
     "UsageStore",
     "best_eleven",
+    "calc_training_ovr",
+    "calc_transfer_fee",
+    "card_training_info",
     "formation_matchups",
     "player_roles",
+    "position_picks",
     "query_rankers",
+    "query_shop_efficiency",
     "query_squads",
+    "ranker_profile",
     "ranker_stats_summary",
     "resolve_stat",
     "role_slots",
+    "scope_match_metrics",
+    "search_cards_for_tools",
+    "search_rankers",
+    "snapshot_trend_deltas",
     "squad_range",
     "squad_snapshot",
     "ranker_squad",
+    "tier_cutlines",
     "top_ranker_squad",
     "top_players",
+    "upgrade_card_detail",
+    "upgrade_top",
     "usage_history",
+    "value_percentiles",
 ]

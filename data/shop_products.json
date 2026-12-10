@@ -1,0 +1,717 @@
+{
+  "source": "https://shop.fconline.nexon.com",
+  "probability_url": "https://iteminfo.nexon.com/probability/fco",
+  "updated_at": "2026-12-10T06:20:08+00:00",
+  "items": {
+    "201711142": {
+      "type": "non_bp",
+      "name": "눈꽃 설탕 단지",
+      "sub_items": [
+        "눈꽃 설탕 x200",
+        "눈꽃 설탕 x36",
+        "눈꽃 설탕 x12",
+        "눈꽃 설탕 x3",
+        "눈꽃 설탕 1개 + 눈꽃 설탕 1/2개"
+      ]
+    },
+    "201802837": {
+      "type": "non_bp",
+      "name": "[블랙페스타] 쓸돌 코인"
+    },
+    "201711057": {
+      "type": "unresolved",
+      "name": "[DR, 26KB, 26UP 100%] 10~11강 확정 상자",
+      "sub_items": [
+        "DR Top Price 30 (11강, 121+)",
+        "26KB 11강 + 10억 BP",
+        "26UP Top Price 100 (11강, 116+)",
+        "DR, 26KB, 26UP Top Price 60 (10강, 116+)"
+      ],
+      "grade_range": [
+        10,
+        11
+      ]
+    },
+    "200242602": {
+      "type": "unresolved",
+      "name": "DR Top Price ALL (1~7강)",
+      "seasons": [
+        "DR"
+      ],
+      "grade_range": [
+        1,
+        7
+      ]
+    },
+    "200242603": {
+      "type": "unresolved",
+      "name": "[동일 확률] 26KB Top Price ALL (1~7강)",
+      "seasons": [
+        "26KB"
+      ],
+      "grade_range": [
+        1,
+        7
+      ],
+      "uniform_players": true
+    },
+    "201711060": {
+      "type": "unresolved",
+      "name": "[11강 20%] 11강팩 or BP 상자",
+      "sub_items": [
+        "DR, 26KB 11강 + 3억 BP",
+        "26UP Top Price 120 (11강, 117+)",
+        "UC Top Price 105 (11강, 117+)",
+        "SPT 포함 Top Price 600 (11강, 117+)",
+        "행운의 BP 카드 (900만~1500만) x55"
+      ]
+    },
+    "201711065": {
+      "type": "unresolved",
+      "name": "[DR, 26KB 8~9강팩 확정] 더블 선수팩 상자",
+      "sub_items": [
+        "UC 포함 Top Price 1000 (10~11강, 115+)",
+        "DR, 26KB Top Price 165 (8~9강)"
+      ],
+      "grade_range": [
+        10,
+        11
+      ]
+    },
+    "201711062": {
+      "type": "unresolved",
+      "name": "[DR 11강 기회] 행운의 15칸 뽑기 상자",
+      "sub_items": [
+        "[1칸] DR 포함 Top Price 1940 (9~11강, 115+)",
+        "[2칸] DR 포함 Top Price 1110 (8~10강, 115+)",
+        "[2칸] DR 포함 Top Price 1110 (8~10강, 115+)",
+        "[3칸] BP 카드 2억",
+        "[3칸] BP 카드 2억",
+        "[3칸] BP 카드 2억",
+        "[4칸] BP 카드 1.8억",
+        "[4칸] BP 카드 1.8억",
+        "[4칸] BP 카드 1.8억",
+        "[4칸] BP 카드 1.8억",
+        "[5칸] BP 카드 1.6억",
+        "[5칸] BP 카드 1.6억",
+        "[5칸] BP 카드 1.6억",
+        "[5칸] BP 카드 1.6억",
+        "[5칸] BP 카드 1.6억"
+      ],
+      "grade_range": [
+        9,
+        11
+      ],
+      "uniform_players": true
+    },
+    "200242601": {
+      "type": "unresolved",
+      "name": "SPT 포함 Top Price 1400 (5~10강, 106+)",
+      "seasons": [
+        "SPT",
+        "WG",
+        "26FSL",
+        "TK",
+        "26HR",
+        "FAC",
+        "WS",
+        "CH",
+        "PTG",
+        "25UCL",
+        "NO7",
+        "25DP",
+        "DCB"
+      ],
+      "top_price_n": 1400,
+      "ovr_min": 106,
+      "grade_range": [
+        5,
+        10
+      ]
+    },
+    "201711063": {
+      "type": "unresolved",
+      "name": "[박씨 2개 = 대박] 흥부네 DR 하우스",
+      "sub_items": [
+        "DR, 26KB Top Price 80 (11강)",
+        "26UP, UC Top Price 290 (11강, 118+)",
+        "SPT 포함 Top Price 1200 (11강, 109+)",
+        "26UP 포함 Top Price 810 (10강, 109+)",
+        "26UP 포함 Top Price 540 (8~9강, 109+)",
+        "26UP 포함 Top Price 150 (1~7강, 109+) x3",
+        "[26.11] 제비가 물어다준 박씨 (박씨 2개=대박)(~27.01.07 점검 전)"
+      ],
+      "grade_range": [
+        8,
+        9
+      ]
+    },
+    "200235156": {
+      "type": "player_pack",
+      "name": "[동일확률] SPT 포함 Top Price 6530 (1강)",
+      "seasons": [
+        "SPT",
+        "TK",
+        "WG",
+        "26HR",
+        "FAC",
+        "WS",
+        "CH",
+        "DCB",
+        "25DP",
+        "NO7",
+        "LE",
+        "WB",
+        "25HR",
+        "25FSL",
+        "BDO",
+        "BLD",
+        "GRU",
+        "CU",
+        "24EP",
+        "MDL",
+        "UT",
+        "LD",
+        "JNM",
+        "24HR",
+        "DC",
+        "JVA",
+        "CC",
+        "FCA",
+        "23HW",
+        "HG",
+        "RTN",
+        "23HR",
+        "RMCF",
+        "LN",
+        "SPL",
+        "23NG",
+        "LOL",
+        "FA",
+        "BTB",
+        "CAP",
+        "CFA",
+        "EBS",
+        "BOE21",
+        "NTG",
+        "UP",
+        "2012KH",
+        "MC",
+        "LA",
+        "VTR",
+        "MOG",
+        "LH",
+        "TKL",
+        "HOT",
+        "COC",
+        "OTW",
+        "TC",
+        "GR",
+        "TT",
+        "TKI",
+        "TB",
+        "NHD"
+      ],
+      "grades": [
+        1
+      ],
+      "equal_prob": true,
+      "top_price_n": 6530
+    },
+    "200335051": {
+      "type": "bp",
+      "name": "BP 카드 1만",
+      "amount": 10000
+    },
+    "201711059": {
+      "type": "unresolved",
+      "name": "[DR, 26KB 11강 기회] 3스타 선수팩 맛집 찾기",
+      "sub_items": [
+        "[★★★] DR, 26KB, 26UP, UC Top Price 180 (11강, 118+)",
+        "[★★] DR 포함 Top Price 120 (10강, 118+)",
+        "[★★] DR 포함 Top Price 100 (8~9강, 118+)",
+        "[★] BP 카드 6억"
+      ],
+      "grade_range": [
+        8,
+        9
+      ]
+    },
+    "201700295": {
+      "type": "non_bp",
+      "name": "시뮬레이션권 상자",
+      "sub_items": [
+        "시뮬레이션 권 x3",
+        "시뮬레이션 권 x5",
+        "시뮬레이션 권 x7",
+        "시뮬레이션 권 x10"
+      ]
+    },
+    "200337127": {
+      "type": "bp",
+      "name": "[마일리지] BP 카드 6000만",
+      "amount": 60000000
+    },
+    "200237330": {
+      "type": "player_pack",
+      "name": "[마일리지][동일확률] 26UP Top Price 205 (1강)",
+      "seasons": [
+        "26UP"
+      ],
+      "grades": [
+        1
+      ],
+      "equal_prob": true,
+      "top_price_n": 205
+    },
+    "200337128": {
+      "type": "bp",
+      "name": "[마일리지] BP 카드 500만",
+      "amount": 5000000
+    },
+    "200337129": {
+      "type": "bp",
+      "name": "[마일리지] BP 카드 1만",
+      "amount": 10000
+    }
+  },
+  "products": [
+    {
+      "id": "46562",
+      "name": "[쓸돌][5개묶음] 눈꽃 설탕 단지",
+      "category": "fc",
+      "price": 9900,
+      "currency": "FC",
+      "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/product/16562.png",
+      "url": "https://shop.fconline.nexon.com/Shop/View?strPid=46562",
+      "period": "2026.12.10(목) 08:00 ~ 12.31(목) 00:00",
+      "limit": "신규",
+      "components": [
+        {
+          "item_id": "201711142",
+          "name": "눈꽃 설탕 단지",
+          "qty": 5,
+          "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/201711142.png"
+        },
+        {
+          "item_id": "201802837",
+          "name": "[블랙페스타] 쓸돌 코인",
+          "qty": 20,
+          "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/201802837.png"
+        }
+      ]
+    },
+    {
+      "id": "44743",
+      "name": "[쓸돌][확정 에디션] DR, 26KB, 26UP 10~11강 확정 패키지",
+      "category": "fc",
+      "price": 14900,
+      "currency": "FC",
+      "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/product/14743.png",
+      "url": "https://shop.fconline.nexon.com/Shop/View?strPid=44743",
+      "period": "2026.11.26(목) 08:00 ~ 12.30(수) 23:59",
+      "limit": "구매제한계정3회",
+      "components": [
+        {
+          "item_id": "201711057",
+          "name": "[DR, 26KB, 26UP 100%] 10~11강 확정 상자",
+          "qty": 1,
+          "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/201711057.png"
+        },
+        {
+          "item_id": "200242602",
+          "name": "DR Top Price ALL (1~7강)",
+          "qty": 3,
+          "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/playerPack/200242602.png"
+        },
+        {
+          "item_id": "200242603",
+          "name": "[동일 확률] 26KB Top Price ALL (1~7강)",
+          "qty": 3,
+          "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/playerPack/200242603.png"
+        },
+        {
+          "item_id": "201802837",
+          "name": "[블랙페스타] 쓸돌 코인",
+          "qty": 30,
+          "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/201802837.png"
+        }
+      ]
+    },
+    {
+      "id": "46561",
+      "name": "[쓸돌] 눈꽃 설탕 단지",
+      "category": "fc",
+      "price": 2000,
+      "currency": "FC",
+      "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/201711142.png",
+      "url": "https://shop.fconline.nexon.com/Shop/View?strPid=46561",
+      "period": "2026.12.10(목) 08:00 ~ 12.31(목) 00:00",
+      "limit": "신규",
+      "components": [
+        {
+          "item_id": "201711142",
+          "name": "눈꽃 설탕 단지",
+          "qty": 1,
+          "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/201711142.png"
+        },
+        {
+          "item_id": "201802837",
+          "name": "[블랙페스타] 쓸돌 코인",
+          "qty": 4,
+          "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/201802837.png"
+        }
+      ]
+    },
+    {
+      "id": "44745",
+      "name": "[쓸돌][11강 20%] 11강팩 or BP 상자 패키지",
+      "category": "fc",
+      "price": 9900,
+      "currency": "FC",
+      "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/product/14745.png",
+      "url": "https://shop.fconline.nexon.com/Shop/View?strPid=44745",
+      "period": "2026.11.26(목) 08:00 ~ 12.30(수) 23:59",
+      "limit": null,
+      "components": [
+        {
+          "item_id": "201711060",
+          "name": "[11강 20%] 11강팩 or BP 상자",
+          "qty": 1,
+          "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/201711060.png"
+        },
+        {
+          "item_id": "200242602",
+          "name": "DR Top Price ALL (1~7강)",
+          "qty": 3,
+          "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/playerPack/200242602.png"
+        },
+        {
+          "item_id": "200242603",
+          "name": "[동일 확률] 26KB Top Price ALL (1~7강)",
+          "qty": 3,
+          "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/playerPack/200242603.png"
+        },
+        {
+          "item_id": "201802837",
+          "name": "[블랙페스타] 쓸돌 코인",
+          "qty": 20,
+          "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/201802837.png"
+        }
+      ]
+    },
+    {
+      "id": "44750",
+      "name": "[쓸돌][DR, 26KB 8~9강팩 확정] 더블 선수팩 상자",
+      "category": "fc",
+      "price": 7900,
+      "currency": "FC",
+      "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/201711065.png",
+      "url": "https://shop.fconline.nexon.com/Shop/View?strPid=44750",
+      "period": "2026.11.26(목) 08:00 ~ 12.30(수) 23:59",
+      "limit": "구매제한계정1회",
+      "components": [
+        {
+          "item_id": "201711065",
+          "name": "[DR, 26KB 8~9강팩 확정] 더블 선수팩 상자",
+          "qty": 1,
+          "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/201711065.png"
+        },
+        {
+          "item_id": "201802837",
+          "name": "[블랙페스타] 쓸돌 코인",
+          "qty": 16,
+          "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/201802837.png"
+        }
+      ]
+    },
+    {
+      "id": "44747",
+      "name": "[쓸돌][DR 11강 기회] 행운의 15칸 뽑기 패키지",
+      "category": "fc",
+      "price": 3300,
+      "currency": "FC",
+      "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/product/14747.png",
+      "url": "https://shop.fconline.nexon.com/Shop/View?strPid=44747",
+      "period": "2026.11.26(목) 08:00 ~ 12.30(수) 23:59",
+      "limit": null,
+      "components": [
+        {
+          "item_id": "201711062",
+          "name": "[DR 11강 기회] 행운의 15칸 뽑기 상자",
+          "qty": 1,
+          "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/201711062.png"
+        },
+        {
+          "item_id": "200242602",
+          "name": "DR Top Price ALL (1~7강)",
+          "qty": 2,
+          "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/playerPack/200242602.png"
+        },
+        {
+          "item_id": "200242603",
+          "name": "[동일 확률] 26KB Top Price ALL (1~7강)",
+          "qty": 2,
+          "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/playerPack/200242603.png"
+        },
+        {
+          "item_id": "201802837",
+          "name": "[블랙페스타] 쓸돌 코인",
+          "qty": 7,
+          "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/201802837.png"
+        }
+      ]
+    },
+    {
+      "id": "44749",
+      "name": "[쓸돌]SPT 포함 Top Price 1400 (5~10강, 106+)",
+      "category": "fc",
+      "price": 990,
+      "currency": "FC",
+      "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/playerPack/200242601.png",
+      "url": "https://shop.fconline.nexon.com/Shop/View?strPid=44749",
+      "period": "2026.11.26(목) 08:00 ~ 12.30(수) 23:59",
+      "limit": "구매제한계정1회",
+      "components": [
+        {
+          "item_id": "200242601",
+          "name": "SPT 포함 Top Price 1400 (5~10강, 106+)",
+          "qty": 1,
+          "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/playerPack/200242601.png"
+        },
+        {
+          "item_id": "201802837",
+          "name": "[블랙페스타] 쓸돌 코인",
+          "qty": 2,
+          "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/201802837.png"
+        }
+      ]
+    },
+    {
+      "id": "44746",
+      "name": "[쓸돌][박씨 2개 = 대박] 흥부네 DR 하우스 X 3",
+      "category": "fc",
+      "price": 5500,
+      "currency": "FC",
+      "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/product/14746.png",
+      "url": "https://shop.fconline.nexon.com/Shop/View?strPid=44746",
+      "period": "2026.11.26(목) 08:00 ~ 12.30(수) 23:59",
+      "limit": null,
+      "components": [
+        {
+          "item_id": "201711063",
+          "name": "[박씨 2개 = 대박] 흥부네 DR 하우스",
+          "qty": 3,
+          "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/201711063.png"
+        },
+        {
+          "item_id": "201802837",
+          "name": "[블랙페스타] 쓸돌 코인",
+          "qty": 11,
+          "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/201802837.png"
+        }
+      ]
+    },
+    {
+      "id": "44748",
+      "name": "[쓸돌][박씨 2개 = 대박] 흥부네 DR 하우스",
+      "category": "fc",
+      "price": 1900,
+      "currency": "FC",
+      "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/201711063.png",
+      "url": "https://shop.fconline.nexon.com/Shop/View?strPid=44748",
+      "period": "2026.11.26(목) 08:00 ~ 12.30(수) 23:59",
+      "limit": null,
+      "components": [
+        {
+          "item_id": "201711063",
+          "name": "[박씨 2개 = 대박] 흥부네 DR 하우스",
+          "qty": 1,
+          "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/201711063.png"
+        },
+        {
+          "item_id": "201802837",
+          "name": "[블랙페스타] 쓸돌 코인",
+          "qty": 4,
+          "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/201802837.png"
+        }
+      ]
+    },
+    {
+      "id": "48222",
+      "name": "[동일확률] SPT 포함 Top Price 6530 (1강)",
+      "category": "fc",
+      "price": 100,
+      "currency": "FC",
+      "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/playerPack/200235156.png",
+      "url": "https://shop.fconline.nexon.com/Shop/View?strPid=48222",
+      "period": "2026.09.01(화) 00:00 ~ 01.01(금) 00:00",
+      "limit": "구매제한월50회",
+      "components": [
+        {
+          "item_id": "200235156",
+          "name": "[동일확률] SPT 포함 Top Price 6530 (1강)",
+          "qty": 1,
+          "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/playerPack/200235156.png"
+        }
+      ]
+    },
+    {
+      "id": "48227",
+      "name": "BP 카드 1만",
+      "category": "fc",
+      "price": 100,
+      "currency": "FC",
+      "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/200335051.png",
+      "url": "https://shop.fconline.nexon.com/Shop/View?strPid=48227",
+      "period": "2026.08.27(목) 08:00 ~",
+      "limit": "구매제한월50회",
+      "components": [
+        {
+          "item_id": "200335051",
+          "name": "BP 카드 1만",
+          "qty": 1,
+          "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/200335051.png"
+        }
+      ]
+    },
+    {
+      "id": "44744",
+      "name": "[쓸돌][DR, 26KB 11강 기회] 3스타 선수팩 맛집 찾기 패키지",
+      "category": "fc",
+      "price": 14900,
+      "currency": "FC",
+      "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/product/14744.png",
+      "url": "https://shop.fconline.nexon.com/Shop/View?strPid=44744",
+      "period": "2026.11.26(목) 08:00 ~ 12.30(수) 23:59",
+      "limit": null,
+      "components": [
+        {
+          "item_id": "201711059",
+          "name": "[DR, 26KB 11강 기회] 3스타 선수팩 맛집 찾기",
+          "qty": 1,
+          "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/201711059.png"
+        },
+        {
+          "item_id": "200242602",
+          "name": "DR Top Price ALL (1~7강)",
+          "qty": 3,
+          "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/playerPack/200242602.png"
+        },
+        {
+          "item_id": "200242603",
+          "name": "[동일 확률] 26KB Top Price ALL (1~7강)",
+          "qty": 3,
+          "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/playerPack/200242603.png"
+        },
+        {
+          "item_id": "201802837",
+          "name": "[블랙페스타] 쓸돌 코인",
+          "qty": 30,
+          "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/201802837.png"
+        }
+      ]
+    },
+    {
+      "id": "42892",
+      "name": "시뮬레이션권 상자",
+      "category": "fc",
+      "price": 20,
+      "currency": "FC",
+      "image": "https://ssl.nexon.com/s2/game/fc/online/shop/item_temp/201700295.png",
+      "url": "https://shop.fconline.nexon.com/Shop/View?strPid=42892",
+      "period": "2023.05.01(월) 00:00 ~",
+      "limit": null,
+      "components": [
+        {
+          "item_id": "201700295",
+          "name": "시뮬레이션권 상자",
+          "qty": 1,
+          "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/201700295.png"
+        }
+      ]
+    },
+    {
+      "id": "31689",
+      "name": "[마일리지] BP 패키지",
+      "category": "mileage",
+      "price": 100000,
+      "currency": "MP",
+      "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/product/31689.png",
+      "url": "https://shop.fconline.nexon.com/Shop/View?strPid=31689",
+      "period": "2026.11.05(목) 08:00 ~ 01.01(금) 00:00",
+      "limit": null,
+      "components": [
+        {
+          "item_id": "200337127",
+          "name": "[마일리지] BP 카드 6000만",
+          "qty": 1,
+          "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/200337127.png"
+        },
+        {
+          "item_id": "200237330",
+          "name": "[마일리지][동일확률] 26UP Top Price 205 (1강)",
+          "qty": 1,
+          "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/playerPack/200237330.png"
+        }
+      ]
+    },
+    {
+      "id": "31690",
+      "name": "[마일리지] BP 카드 500만",
+      "category": "mileage",
+      "price": 10000,
+      "currency": "MP",
+      "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/200337128.png",
+      "url": "https://shop.fconline.nexon.com/Shop/View?strPid=31690",
+      "period": "2026.11.05(목) 08:00 ~ 01.01(금) 00:00",
+      "limit": null,
+      "components": [
+        {
+          "item_id": "200337128",
+          "name": "[마일리지] BP 카드 500만",
+          "qty": 1,
+          "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/200337128.png"
+        }
+      ]
+    },
+    {
+      "id": "31691",
+      "name": "[마일리지] BP 카드 1만 X 10",
+      "category": "mileage",
+      "price": 1000,
+      "currency": "MP",
+      "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/product/31691.png",
+      "url": "https://shop.fconline.nexon.com/Shop/View?strPid=31691",
+      "period": "2026.11.05(목) 08:00 ~ 01.01(금) 00:00",
+      "limit": null,
+      "components": [
+        {
+          "item_id": "200337129",
+          "name": "[마일리지] BP 카드 1만",
+          "qty": 10,
+          "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/200337129.png"
+        }
+      ]
+    },
+    {
+      "id": "31692",
+      "name": "[마일리지] BP 카드 1만",
+      "category": "mileage",
+      "price": 100,
+      "currency": "MP",
+      "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/200337129.png",
+      "url": "https://shop.fconline.nexon.com/Shop/View?strPid=31692",
+      "period": "2026.11.05(목) 08:00 ~ 01.01(금) 00:00",
+      "limit": null,
+      "components": [
+        {
+          "item_id": "200337129",
+          "name": "[마일리지] BP 카드 1만",
+          "qty": 1,
+          "image": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/200337129.png"
+        }
+      ]
+    }
+  ]
+}

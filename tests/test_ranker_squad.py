@@ -38,3 +38,14 @@ def test_not_collected_has_no_lineup(tmp_path, fixture_html, rank):
     storage, _, _ = setup(tmp_path, fixture_html, top=10)
     r = get(Toolbox(storage.conn, min_sample=1), rank)
     assert r["rank"] == rank and not r["lineup"] and "formation" not in r
+
+
+def test_get_ranker_squad_by_nickname_includes_nickname(tmp_path, fixture_html):
+    storage, as_of, targets = setup(tmp_path, fixture_html, top=10)
+    nick = storage.conn.execute(
+        "SELECT nickname FROM ranker_snapshot WHERE data_as_of = ? AND mode = '1vs1' AND rank = ?",
+        (as_of, targets[0].rank),
+    ).fetchone()[0]
+    tb = Toolbox(storage.conn, min_sample=1)
+    r = json.loads(tb.run("get_ranker_squad", {"nickname": nick})[0])
+    assert r["rank"] == targets[0].rank and r["nickname"] == nick and len(r["lineup"]) == 11

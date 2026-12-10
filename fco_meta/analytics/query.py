@@ -14,6 +14,7 @@ from itertools import groupby
 from dataclasses import dataclass
 from typing import Any
 
+from ..openapi import MATCH_TYPES, OFFICIAL_MATCH
 from ..storage import unfiltered_coverage
 from .rankers import SQUAD_VALUE_BAND_ORDER, squad_value_band_of
 from .usage import _POSITION_ROLE, ALL_RANKERS, UsageStore
@@ -184,7 +185,7 @@ def query_squads(
         return out
     prices, salaries = _card_values(conn, sp_ids)
     details = _card_details(conn, sp_ids) if q.stat else {}
-    top10000 = _top10000(conn, sp_ids) if q.match_stat and q.match_stat_source == "top10000" else {}
+    top10000 = _top10000(conn, sp_ids, match_type=MATCH_TYPES.get(q.mode, OFFICIAL_MATCH)) if q.match_stat and q.match_stat_source == "top10000" else {}
 
     teams: dict[int, set[int]] = defaultdict(set)
     if group_by == "team_color":
@@ -307,22 +308,38 @@ def _combine(stats: list[dict[str, Any]], field: str, per: str | None) -> float 
     return round(sum(s.get(field) or 0 for s in stats) / tries, 4) if tries else None
 
 
-def _top10000(conn: sqlite3.Connection, sp_ids: set[int]) -> dict[tuple[int, int], tuple[int, dict[str, Any]]]:
+def _top10000(conn: sqlite3.Connection, sp_ids: set[int], match_type: int = OFFICIAL_MATCH) -> dict[tuple[int, int], tuple[int, dict[str, Any]]]:
     """(spid, 포지션) → (TOP 10,000 랭커 경기 수, 경기당 평균 status)."""
-    marks = ",".join("?" * len(sp_ids))
+    if not sp_ids:
+        return {}
     try:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(ranker_stats)")}
+    except sqlite3.OperationalError:  # 랭커 스탯 수집 전
+        return {}
+    if not cols:
+        return {}
+    marks = ",".join("?" * len(sp_ids))
+    if "match_type" in cols:
+        rows = conn.execute(
+            f"SELECT sp_id, sp_position, match_count, stats FROM ranker_stats"
+            f" WHERE match_type = ? AND sp_id IN ({marks}) AND match_count > 0",
+            [match_type, *sorted(sp_ids)],
+        ).fetchall()
+    elif match_type == OFFICIAL_MATCH:
         rows = conn.execute(
             f"SELECT sp_id, sp_position, match_count, stats FROM ranker_stats WHERE sp_id IN ({marks}) AND match_count > 0",
             sorted(sp_ids),
         ).fetchall()
-    except sqlite3.OperationalError:  # 랭커 스탯 수집 전
+    else:
         return {}
     return {(sp, po): (count, json.loads(stats)) for sp, po, count, stats in rows}
 
 
-def ranker_stats_summary(conn: sqlite3.Connection, sp_ids: set[int], positions: set[int]) -> dict[str, Any] | None:
+def ranker_stats_summary(
+    conn: sqlite3.Connection, sp_ids: set[int], positions: set[int], match_type: int = OFFICIAL_MATCH
+) -> dict[str, Any] | None:
     """TOP 10,000 rankers' per-match averages of these cards at these positions, weighted by matches."""
-    pairs = [(n, s) for (sp, po), (n, s) in _top10000(conn, sp_ids).items() if po in positions] if sp_ids else []
+    pairs = [(n, s) for (sp, po), (n, s) in _top10000(conn, sp_ids, match_type=match_type).items() if po in positions] if sp_ids else []
     if not pairs:
         return None
     total = sum(n for n, _ in pairs)
@@ -352,6 +369,16 @@ def _card_details(conn: sqlite3.Connection, sp_ids: set[int]) -> dict[int, dict[
                "skill_moves": sm, "left_foot": lf, "right_foot": rf}
         for spid, stats, summary, h, w, sm, lf, rf in rows
     }  # fmt: skip
+
+
+def card_name(conn: sqlite3.Connection, sp_id: int, extra: dict[int, str] | None = None) -> str:
+    """선수 이름: DB 이름표 → extra(웹이 새로 받아 둔 메타데이터) → 같은 선수(sp_id 뒤 6자리 = pid)의 다른 시즌 카드 이름.
+    넥슨은 메타데이터에서 카드를 지우기도 하고(갖고 있던 유저 경기에는 계속 나온다) 새 카드는 다음 갱신까지 없다."""
+    row = conn.execute("SELECT name FROM meta_spid WHERE sp_id = ?", (sp_id,)).fetchone()
+    if not row and extra and sp_id in extra:
+        return extra[sp_id].strip()
+    row = row or conn.execute("SELECT name FROM meta_spid WHERE sp_id % 1000000 = ? LIMIT 1", (sp_id % 1_000_000,)).fetchone()
+    return row[0].strip() if row else "이름 미확인"
 
 
 def _card_values(conn: sqlite3.Connection, sp_ids: set[int]) -> tuple[dict[tuple[int, int], int], dict[int, int]]:

@@ -102,6 +102,8 @@ const assert = require('node:assert/strict');
     assert.equal(await page.locator('.trace-icon').last().evaluate(el => getComputedStyle(el).animationName), 'none');
     await page.screenshot({ path: '/tmp/fclm-trace-mobile.png', fullPage: true });
     await page.goto(base);
+    const reviewUrl = 'https://fifaonline4.inven.co.kr/dataninfo/player/?code=123';
+    const officialUrl = 'https://example.com/notice';
     let requests = 0;
     await page.route('**/api/chat', async route => {
       requests++;
@@ -111,7 +113,11 @@ const assert = require('node:assert/strict');
         { type: 'trace', kind: 'thought', text: '랭커 데이터를 확인합니다' },
         { type: 'trace', kind: 'tool', name: 'recommend_players' },
         { type: 'trace', kind: 'result', name: 'recommend_players', ok: true },
-        { type: 'delta', text: '테스트 답변입니다.' },
+        { type: 'trace', kind: 'tool', name: 'get_card_reviews' },
+        { type: 'links', urls: [], review_source: reviewUrl },
+        { type: 'trace', kind: 'result', name: 'get_card_reviews', ok: true, url: reviewUrl },
+        { type: 'links', urls: [officialUrl] },
+        { type: 'delta', text: `후기 요약. [공식 공지](${officialUrl})\n\n출처: [커뮤니티 후기](${reviewUrl})` },
         { type: 'done', ...(requests === 1 ? {} : { error: 'unavailable' }) },
       ];
       await new Promise(resolve => setTimeout(resolve, 800)); // 기다리는 머리줄을 볼 시간
@@ -129,6 +135,18 @@ const assert = require('node:assert/strict');
     assert.equal(await page.locator('.trace-head').getAttribute('aria-expanded'), 'false');
     assert.match(await page.locator('.trace').textContent(), /1 도구 호출 recommend_players\(\)\n2 도구 결과 recommend_players\(\)/);
     await page.waitForFunction(() => !document.querySelector('#send').hasAttribute('data-busy'));
+    await page.locator('.trace-head').click();
+    await page.getByRole('button', { name: '카드 후기 조회함' }).click();
+    const reviewLink = page.getByRole('link', { name: 'get_card_reviews()' });
+    assert.equal(await reviewLink.evaluate(a => a.previousSibling.textContent), '1 도구 호출 ');
+    await page.context().route(reviewUrl, route => route.fulfill({ body: '후기 원문' }));
+    const popup = page.waitForEvent('popup');
+    await reviewLink.click();
+    const sourcePage = await popup;
+    await sourcePage.waitForURL(reviewUrl);
+    await sourcePage.close();
+    assert.equal(await page.locator('.msg.bot.md').innerText(), '후기 요약. 공식 공지');
+    assert.equal(await page.locator('.msg.bot.md a').getAttribute('href'), officialUrl);
     await submit('/trace'); // 켬 → 끔
     await submit('리버풀 선수 추천'); // 두 번째 질문에 trace=false
     await page.waitForFunction(() => !document.querySelector('#send').hasAttribute('data-busy'));

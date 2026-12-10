@@ -985,6 +985,33 @@ def test_user_trace_shows_thoughts_and_tool_names_and_admin_keeps_everything():
     assert [keep.lines[2][key] for key in ("run_ms", "db_wait_ms", "format_ms")] == [20, 3, 1]
 
 
+def test_card_review_source_on_tool_call_in_live_and_cached_answers(db, tmp_path, monkeypatch):
+    from fco_meta.chatbot.llm import ToolCall, ToolResult, Turn
+    from fco_meta.chatbot.tools import for_model
+
+    sources = ["https://fifaonline4.inven.co.kr/dataninfo/player/?code=1", "https://fifaonline4.inven.co.kr/dataninfo/player/?code=2"]
+
+    class ReviewBot(Recorder):
+        def ask_stream(self, message, **options):
+            for source in sources:
+                result = {"source": source, "reviews": [{"text": "후기 내용"}]}
+                assert for_model("get_card_reviews", result) == {"reviews": result["reviews"]}
+                yield ToolCall("get_card_reviews", {})
+                yield ToolResult("get_card_reviews", True, "", result)
+            yield "카드 후기 요약"
+            return Turn("카드 후기 요약", [("get_card_reviews", {})], "STOP")
+
+    monkeypatch.setattr("fco_meta.web.app._luna_chat", lambda tools, reasoning: ReviewBot("luna", []))
+    client = TestClient(create_app(tmp_path / "db.sqlite", backend="llm"))
+    for cached, trace in [(False, True), (True, True), (True, False)]:
+        response = client.post("/api/chat", json={"message": "이 두 카드 후기는 어때?", "trace": trace})
+        events = [json.loads(line) for line in response.text.splitlines()]
+        assert events[-1].get("cached", False) == cached
+        assert [e["review_source"] for e in events if e["type"] == "links"] == sources
+        assert all(not e["urls"] for e in events if e["type"] == "links")
+        assert [e["url"] for e in events if e.get("kind") == "result"] == (sources if trace else [])
+
+
 def test_admin_locks_for_an_hour_after_many_wrong_passwords_from_any_ip():
     from fastapi import HTTPException
 
@@ -1895,3 +1922,1252 @@ def test_labs_turns_on_research_per_conversation_once_a_day_except_admin(db, tmp
     text, _ = ask(client, "/labs", admin["session_id"])
     ask(client, "공지 3", admin["session_id"])
     assert "껐어요" in text and enabled()[-1] is False
+
+
+def test_rankers_profile_tiers_and_picks_endpoints(tmp_path, fixture_html):
+    from test_manager_mode import add_manager_copy
+    from test_top_rankers import setup
+
+    storage, as_of, targets = setup(tmp_path, fixture_html, top=5)
+    for rank in range(1, 21):
+        storage.conn.execute(
+            "UPDATE ranker_snapshot SET tier_icon = ?, squad_value = ? WHERE data_as_of = ? AND rank = ?",
+            (0 if rank <= 3 else 1, rank * 1_000_000_000, as_of, rank),
+        )
+    storage.conn.commit()
+    add_manager_copy(storage.conn, formation="4-1-2-3")
+    storage.close()
+
+    client = TestClient(create_app(tmp_path / "db.sqlite"))
+
+    # 1. /api/rankers (공식 + 감독모드 + 구단가치 정렬 + 티어 필터)
+    off = client.get("/api/rankers", params={"sort_by": "squad_value", "order": "asc", "size": 5}).json()
+    assert off["total"] == 20 and off["rankers"][0]["rank"] == 1
+    assert off["rankers"][0]["squad_value_top_pct"] == 1.0 and off["rankers"][0]["has_squad"] is True
+    mgr = client.get("/api/rankers", params={"mode": "manager", "tier": "슈챔"}).json()
+    assert mgr["total"] == 3 and mgr["rankers"][0]["formation"] == "4-1-2-3"
+    assert client.get("/api/rankers", params={"tier": "없는등급"}).status_code == 400
+
+    # 2. /api/ranker (개인 프로필 + 404)
+    first_nick = off["rankers"][0]["nickname"]
+    prof = client.get("/api/ranker", params={"nickname": first_nick, "mode": "manager"}).json()
+    assert prof["ranked"] and prof["current"]["rank"] == 1 and len(prof["squad"]["lineup"]) == 11
+    assert client.get("/api/ranker", params={"nickname": "존재하지않는닉네임XYZ"}).status_code == 404
+    assert client.get("/api/ranker").status_code == 400
+
+    # 3. /api/tiers
+    tiers = client.get("/api/tiers", params={"mode": "manager"}).json()
+    assert [t["tier"] for t in tiers["tiers"]] == ["슈퍼 챔피언스", "챔피언스"]
+
+    # 4. /api/ranker-picks
+    picks = client.get("/api/ranker-picks", params={"formation": "4-1-2-3", "mode": "manager", "role": "전체"}).json()
+    assert picks["squads"] >= 1 and len(picks["rows"]) >= 1
+
+
+def test_tier_icon_url_and_sidebar_static_assets(client):
+    from fco_meta.tiers import tier_icon_url
+
+    assert tier_icon_url(0) == "https://ssl.nexon.com/s2/game/fo4/obt/rank/large/update_2026/ico_rank0.png"
+    assert tier_icon_url(6, mode="manager") == "https://ssl.nexon.com/s2/game/fo4/obt/rank/large/update_2026/ico_rank6_m.png"
+    assert tier_icon_url(99) is None and tier_icon_url(None) is None
+
+    home_html = client.get("/").text
+    for marker in ('id="sidebar-root"', 'id="mobile-nav"', 'id="view-record"', 'id="view-tools"', 'id="view-efficiency"'):
+        assert marker in home_html
+    for asset in ("/static/sidebar.js", "/static/record-view.js", "/static/tools-view.js", "/static/efficiency-view.js"):
+        res = client.get(asset)
+        assert res.status_code == 200, asset
+
+
+def test_training_ovr_and_fee_calculations():
+    from fco_meta.analytics.training import POSITION_OVR_WEIGHTS, calc_training_ovr, calc_transfer_fee
+
+    stats = {k: 100 for k in POSITION_OVR_WEIGHTS["ST"]}
+    stats["골 결정력"] = 105  # sum = 100*100 + 5*18 = 10090 → base 100, +10 to next threshold
+    base = calc_training_ovr(stats, "ST", grade=5, adapt=5, team_color_bonus=0, training={})
+    assert base["base_ovr"] == 100
+    assert base["ovr"] == 100 + 6 + 4  # +6 (5강) +4 (적응도5)
+    assert base["points_to_next"] == 10
+    assert base["max_points"] == 10
+
+    boosted = calc_training_ovr(stats, "ST", grade=11, adapt=1, training={"골 결정력": 1})
+    assert boosted["base_ovr"] == 101 and boosted["max_points"] == 12 and boosted["used_points"] == 1
+
+    # 10억 × 2명, PC방(30%) + TOP(20%) = 50% 할인 → 기본수수료 8억의 50%(4억) 할인, 쿠폰 30%(최대한도 1억/개 → 2억 한도)
+    fee = calc_transfer_fee(
+        [{"price": 1_000_000_000, "qty": 2, "coupon": 30, "max_discount": 100_000_000}],
+        pc_room=True,
+        top_class=True,
+    )
+    assert fee["gross_bp"] == 2_000_000_000
+    assert fee["base_fee_bp"] == 800_000_000
+    assert fee["common_discount_bp"] == 400_000_000
+    assert fee["coupon_discount_bp"] == 200_000_000
+    assert fee["final_fee_bp"] == 200_000_000
+    assert fee["net_bp"] == 1_800_000_000
+
+
+def test_tools_and_upgrade_efficiency_endpoints(db, tmp_path):
+    from fco_meta.analytics.efficiency import sell_multiplier
+    from fco_meta.market.models import Card, CardDetail
+    from fco_meta.market.storage import MarketStorage
+
+    assert sell_multiplier("pc", True, 40) == (0.96, 4.0)
+    assert sell_multiplier("use", False, 0) == (1.0, 0.0)
+
+    Toolbox(db.conn)
+    market = MarketStorage(tmp_path / "db.sqlite")
+    prices = {1: 10_000_000, 2: 25_000_000, 3: 60_000_000}
+    market.save_cards([
+        Card(spid=101000011, name="테스트스트라이커", season_code="ICON", main_position="ST", ovr=115, salary=25, rating=4.5, rating_count=10, prices=prices),
+        Card(spid=250000009, name="재료선수A", season_code="S250", main_position="CB", ovr=117, salary=20, rating=4.0, rating_count=5, prices={1: 1_000_000}),
+        Card(spid=300000009, name="재료선수B", season_code="S300", main_position="CB", ovr=117, salary=20, rating=4.0, rating_count=5, prices={1: 2_000_000}),
+    ], fetched_at="2026-10-01T00:00:00+00:00")
+    st_stats = {
+        "골 결정력": 120, "위치 선정": 115, "볼 컨트롤": 110, "슛 파워": 112, "헤더": 105,
+        "반응 속도": 108, "드리블": 110, "몸싸움": 100, "속력": 115, "짧은 패스": 102,
+        "가속력": 116, "중거리 슛": 108, "발리슛": 104,
+    }
+    market.save_card_detail(CardDetail(101000011, 1, {"ST": 112}, "1995-01-01", 185, 80, "보통", 5, 5, 5, "레전더리", [], {}, st_stats, []))
+    market.close()
+
+    client = TestClient(create_app(tmp_path / "db.sqlite"))
+
+    cards = client.get("/api/cards/search", params={"q": "테스트", "require_detail": True}).json()
+    assert len(cards["cards"]) == 1 and cards["cards"][0]["spid"] == 101000011
+
+    tr = client.get("/api/card/101000011/training").json()
+    assert tr["name"] == "테스트스트라이커" and tr["main_position"] == "ST" and "골 결정력" in tr["stats"]
+
+    upg = client.get("/api/efficiency/upgrade", params={"grade": 2, "sale_type": "use", "min_price": 0}).json()
+    assert upg["grade"] == 2 and len(upg["items"]) >= 1
+    first = upg["items"][0]
+    assert first["spid"] == 101000011
+    # 2→3 (81% 성공 시 6,000만, 실패 시 1강 1,000만), 현재가 2,500만 + 재료 5×(200만 또는 1,000만 fallback)
+    assert first["success_price_bp"] == 60_000_000 and first["current_price_bp"] == 25_000_000
+
+    card_upg = client.get("/api/efficiency/upgrade/card/101000011").json()
+    assert card_upg["prices"]["2"] == 25_000_000 and card_upg["success_rates"]["7"] == 0.07
+    assert client.get("/api/efficiency/upgrade/card/999999999").status_code == 404
+
+
+def test_shop_efficiency_engine_and_endpoint(db, tmp_path, client):
+    from fco_meta.analytics.shop import query_shop_efficiency
+    from fco_meta.market.models import Card
+    from fco_meta.market.storage import MarketStorage
+
+    # Empty catalog returns awaiting_sync cleanly
+    res_empty = query_shop_efficiency(db.conn, catalog_path=tmp_path / "missing.json")
+    assert res_empty["status"] == "awaiting_sync" and res_empty["products"] == []
+
+    ep = client.get("/api/efficiency/shop", params={"category": "fc", "metric": "median"}).json()
+    assert ep["category"] == "fc" and "products" in ep
+
+    market = MarketStorage(tmp_path / "db.sqlite")
+    market.save_cards([
+        Card(spid=101000021, name="슈퍼팩A", season_code="ICON", main_position="ST", ovr=120, salary=25, rating=None, rating_count=None, prices={1: 1_000_000_000}),
+        Card(spid=101000022, name="슈퍼팩B", season_code="ICON", main_position="ST", ovr=118, salary=24, rating=None, rating_count=None, prices={1: 100_000_000}),
+    ], fetched_at="2026-10-01T00:00:00+00:00")
+    market.close()
+
+    catalog = {
+        "updated_at": "2026-12-10",
+        "items": {
+            "bp_flat": {"type": "bp", "amount": 500_000_000},
+            "icon_pack": {"type": "player_pack", "seasons": ["ICON"], "grades": [1], "ovr_min": 115, "equal_prob": True},
+            "high_var_box": {"type": "box", "outcomes": [
+                {"bp": 5_000_000_000, "prob": 0.12},
+                {"item_id": "icon_pack", "prob": 0.40},
+                {"bp": 50_000_000, "prob": 0.48},
+            ]},
+        },
+        "products": [
+            {"id": 1, "name": "안정 BP 상자", "category": "fc", "price": 1000, "currency": "FC",
+             "components": [{"item_id": "bp_flat", "name": "고정 BP", "qty": 1}]},
+            {"id": 2, "name": "도박 상자", "category": "fc", "price": 1000, "currency": "FC",
+             "components": [{"item_id": "high_var_box", "name": "랜덤 박스", "qty": 1}]},
+        ],
+    }
+    cat_path = tmp_path / "shop.json"
+    cat_path.write_text(json.dumps(catalog), encoding="utf-8")
+
+    # By median/bottom10, 안정 BP 상자 (5억 확정) beats 도박 상자 (median 1억 / bottom10 5,000만)
+    med = query_shop_efficiency(db.conn, category="fc", metric="median", catalog_path=cat_path)
+    assert med["status"] == "ok" and [p["id"] for p in med["products"]] == [1, 2]
+    b10 = query_shop_efficiency(db.conn, category="fc", metric="bottom10", catalog_path=cat_path)
+    assert [p["id"] for p in b10["products"]] == [1, 2]
+
+    # By expected/top10, 도박 상자 (EV 8.44억 / top10 50억) beats 안정 BP 상자 (5억)
+    top10 = query_shop_efficiency(db.conn, category="fc", metric="top10", catalog_path=cat_path)
+    assert [p["id"] for p in top10["products"]] == [2, 1] and top10["products"][0]["top10_bp"] == 5_000_000_000
+    assert {p["id"]: p["risk"] for p in top10["products"]} == {1: "stable", 2: "gamble"}
+
+
+def test_shop_risk_type_thresholds():
+    from fco_meta.analytics.shop import risk_type
+
+    assert risk_type(100, 100, 100, 100) == "stable"      # BP 카드: 폭 0
+    assert risk_type(100, 92, 78, 136) == "balanced"      # 폭 0.58
+    assert risk_type(100, 55, 55, 181) == "gamble"        # 중간값이 평균의 55%
+    assert risk_type(0, 0, 0, 0) is None
+
+
+def test_coach_endpoint_db_fallback_and_live_api(db, tmp_path, monkeypatch):
+    import fco_meta.web.app as web_app
+
+    # 1. Without NEXON_API_KEY: DB ranker works cleanly, unknown user returns 404
+    db.conn.execute(
+        "UPDATE crawl_run SET status = 'ok', data_as_of = (SELECT MAX(data_as_of) FROM ranker_snapshot), rows_saved = 4 WHERE id = 1"
+    )
+    db.conn.execute("UPDATE ranker_snapshot SET tier_icon = 0, best_tier_icon = 0 WHERE nickname = 'A'")
+    db.conn.commit()
+    client = TestClient(create_app(tmp_path / "db.sqlite"))
+
+    r_db = client.get("/api/coach", params={"nickname": "A", "mode": "official"})
+    assert r_db.status_code == 200
+    d_db = r_db.json()
+    assert d_db["live_api"] is False and d_db["current_tier"]["rank"] == 1
+    assert d_db["current_tier"]["tier_icon_url"].endswith("ico_rank0.png")
+    assert d_db["max_tier"]["division"] == "슈퍼 챔피언스"
+    assert client.get("/api/coach", params={"nickname": "NoSuchUserXYZ"}).status_code == 404
+
+    # 2. With live mocked NEXON API (including non-ranker coach + manager mode maxdivision emblem)
+    class FakeCoachApi:
+        calls = 0
+
+        def get_ouid(self, nickname):
+            self.calls += 1
+            if nickname != "일반구단주":
+                from fco_meta.openapi.errors import NotFoundError
+                raise NotFoundError("not found")
+            return "ouid-live"
+
+        def user_basic(self, ouid):
+            return {"nickname": "일반구단주", "level": 412}
+
+        def user_maxdivision(self, ouid):
+            return [
+                {"matchType": 50, "division": 1100, "achievementDate": "2026-10-10T00:00:00"},
+                {"matchType": 52, "division": 900, "achievementDate": "2026-11-01T00:00:00"},
+            ]
+
+        def user_matches(self, ouid, matchtype=50, offset=0, limit=10):
+            return ["m-live-1"] if matchtype == 50 else []
+
+        def match_detail(self, match_id):
+            return {
+                "matchId": match_id,
+                "matchDate": "2026-12-01T12:00:00",
+                "matchInfo": [
+                    {
+                        "ouid": "ouid-live",
+                        "nickname": "일반구단주",
+                        "matchDetail": {"matchResult": "승", "matchEndType": 0, "possession": 54, "averageRating": 7.1, "controller": "gamepad"},
+                        "shoot": {"shootTotal": 10, "effectiveShootTotal": 6, "goalTotal": 3, "goalInPenalty": 3, "shootOutScore": 0},
+                        "pass": {"passTry": 100, "passSuccess": 88, "shortPassTry": 80, "shortPassSuccess": 74},
+                        "defence": {"tackleTry": 12, "tackleSuccess": 7, "blockTry": 5, "blockSuccess": 2},
+                        "player": [{"spId": 101000011, "spPosition": 25, "spGrade": 5, "status": {"goal": 2, "spRating": 8.4}}],
+                    },
+                    {
+                        "ouid": "ouid-opp",
+                        "nickname": "상대팀",
+                        "matchDetail": {"matchResult": "패", "matchEndType": 0},
+                        "shoot": {"shootTotal": 5, "effectiveShootTotal": 2, "goalTotal": 1, "shootOutScore": 0},
+                    },
+                ],
+            }
+
+    fake = FakeCoachApi()
+    monkeypatch.setenv("NEXON_API_KEY", "test-key")
+    monkeypatch.setattr(web_app, "_nexon", lambda: fake)
+    res1 = client.get("/api/coach", params={"nickname": "일반구단주", "mode": "official"})
+    assert res1.status_code == 200
+    body = res1.json()
+    assert body["live_api"] is True and body["level"] == 412 and body["current_tier"] is None
+    assert body["max_tier"]["division"] == "챌린저1" and body["max_tier"]["tier_icon_url"].endswith("ico_rank3.png")
+    assert body["max_division_all"]["manager"]["tier_icon_url"].endswith("ico_rank1_m.png")
+    assert body["stats"]["matches"] == 1 and body["stats"]["recent_matches"][0]["opponent"] == "상대팀"
+    assert len(body["squad"]["players"]) == 1 and body["squad"]["players"][0]["name"] == "볼란치L"
+    # Second request hits in-app cache without extra Nexon call
+    client.get("/api/coach", params={"nickname": "일반구단주", "mode": "official"})
+    assert fake.calls == 1
+
+
+def test_shop_crawler_parsers_and_spec_classification(tmp_path):
+    from fco_meta.crawler.shop import (
+        extract_item_id,
+        import_probability_file,
+        normalize_season_code,
+        parse_component_spec,
+        parse_korean_bp,
+        parse_probability_html,
+        parse_shop_list_html,
+        parse_shop_view_html,
+    )
+
+    assert parse_korean_bp("6000만 BP를 획득할 수 있습니다.") == 60_000_000
+    assert parse_korean_bp("1조 5000억 BP") == 1_500_000_000_000
+    assert parse_korean_bp("3천만 BP") == 30_000_000
+    assert parse_korean_bp("1.8억 BP") == 180_000_000
+    assert parse_korean_bp("900만~1500만 BP") is None
+
+    assert normalize_season_code("NO.7") == "NO7"
+    assert normalize_season_code("EVO-CU") == "EVO_CU"
+    assert normalize_season_code("26HEROES") == "26HR"
+    assert normalize_season_code("25 UCL") == "25UCL"
+    assert normalize_season_code("26TOTY-N") == "26TOTN"
+
+    assert extract_item_id("https://cdn/usePack/200337127.png", "BP") == "200337127"
+    assert extract_item_id(None, "A") == extract_item_id(None, "A")
+
+    list_html = """
+    <ul class="product">
+      <li>
+        <div class="thumb"><img src="https://cdn/product/31689.png" alt="BP 패키지"></div>
+        <div class="tag"><p class="state">구매제한월50회</p></div>
+        <p class="text">[마일리지] BP 패키지</p>
+        <div class="date"><p>2026.11.05 ~ 01.01</p></div>
+        <p class="price mp"><strong>100,000 MP</strong></p>
+        <a href="https://shop.fconline.nexon.com/Shop/View?strPid=31689">보기</a>
+      </li>
+    </ul>
+    """
+    listed = parse_shop_list_html(list_html, category="mileage", default_currency="MP")
+    assert len(listed) == 1
+    assert listed[0]["id"] == "31689" and listed[0]["price"] == 100_000 and listed[0]["currency"] == "MP"
+    assert listed[0]["limit"] == "구매제한월50회"
+
+    view_html = """
+    <div id="product_price" class="mp" data-price="100000" data-ptype="2">100,000 MP</div>
+    <li class="item">
+      <div class="thumb"><img src="https://cdn/usePack/200337127.png" alt="BP 카드"></div>
+      <p class="plus">x <strong>2</strong></p>
+      <p class="text"><strong>[마일리지] BP 카드 6000만</strong></p>
+      <p class="explain">6000만 BP를 획득할 수 있습니다.</p>
+    </li>
+    <li class="item">
+      <div class="thumb"><img src="https://cdn/playerPack/200237330.png" alt="26UP"></div>
+      <p class="text"><strong>[마일리지][동일확률] 26UP Top Price 205 (1강)</strong></p>
+      <p class="explain">생성 가능한 26UP, 26HEROES 클래스 선수 1강 기준가 순위 상위 205명 중 1명의 1강을 동일한 확률로 획득할 수 있습니다.</p>
+    </li>
+    <li class="item">
+      <div class="thumb"><img src="https://cdn/usePack/201711057.png" alt="확정 상자"></div>
+      <p class="text"><strong>10~11강 확정 상자</strong></p>
+      <p class="explain">아래 아이템 중 1종을 서로 다른 확률로 획득할 수 있습니다.<br><br><strong>구성품</strong><br>- DR Top Price 30<br>- 26KB 11강 + 10억 BP</p>
+    </li>
+    """
+    parsed = parse_shop_view_html(view_html)
+    assert parsed["price"] == 100_000 and parsed["currency"] == "MP"
+    assert parsed["components"][0]["qty"] == 2
+    assert parsed["items"]["200337127"] == {"type": "bp", "name": "[마일리지] BP 카드 6000만", "amount": 60_000_000}
+    assert parsed["items"]["200237330"]["type"] == "player_pack"
+    assert parsed["items"]["200237330"]["seasons"] == ["26UP", "26HR"]
+    assert parsed["items"]["200237330"]["top_price_n"] == 205
+    assert parsed["items"]["201711057"]["type"] == "unresolved"
+    assert parsed["items"]["201711057"]["sub_items"] == ["DR Top Price 30", "26KB 11강 + 10억 BP"]
+
+    # Multi-grade uniform pack must NOT fabricate equal grade probabilities
+    multi = parse_component_spec(
+        "200242603",
+        "[동일 확률] 26KB Top Price ALL (1~7강)",
+        "생성 가능한 26KB 클래스 선수 중 1명을 동일한 확률로 획득할 수 있습니다. 강화 단계는 1~7강 중 하나로 획득 가능합니다.",
+    )
+    assert multi["type"] == "unresolved" and multi["grade_range"] == [1, 7]
+
+    sim = parse_component_spec(
+        "201700295",
+        "시뮬레이션권 상자",
+        "아래 아이템 중 1개를 서로 다른 확률에 따라 획득할 수 있습니다.\n구성품\n- 시뮬레이션 권 x3\n- 시뮬레이션 권 x5",
+    )
+    assert sim["type"] == "non_bp"
+
+    prob_html = """
+    <section>
+      <h3>10~11강 확정 상자</h3>
+      <table>
+        <tr><td>BP 카드 10억 BP</td><td>25.00%</td></tr>
+        <tr><td>ICON 1강 팩</td><td>75.00%</td></tr>
+      </table>
+    </section>
+    """
+    parsed_prob = parse_probability_html(prob_html)
+    assert "10~11강 확정 상자" in parsed_prob
+    outcomes = parsed_prob["10~11강 확정 상자"]["outcomes"]
+    assert outcomes[0] == {"bp": 1_000_000_000, "prob": 0.25, "name": "BP 카드 10억 BP"}
+    assert outcomes[1] == {"item_name": "ICON 1강 팩", "prob": 0.75}
+
+    src_html = tmp_path / "prob.html"
+    src_html.write_text(prob_html, encoding="utf-8")
+    out_prob = tmp_path / "shop_probabilities.json"
+    merged = import_probability_file(src_html, out_prob)
+    assert out_prob.exists() and "10~11강 확정 상자" in merged["items"]
+
+
+def test_shop_efficiency_merges_probabilities_and_tracks_coverage(db, tmp_path):
+    from fco_meta.analytics.shop import query_shop_efficiency
+    from fco_meta.market.models import Card
+    from fco_meta.market.storage import MarketStorage
+
+    market = MarketStorage(tmp_path / "db.sqlite")
+    market.save_cards([
+        Card(spid=101000031, name="팩선수1", season_code="26HR", main_position="ST", ovr=118, salary=25, rating=None, rating_count=None, prices={1: 200_000_000}),
+    ], fetched_at="2026-10-01T00:00:00+00:00")
+    market.close()
+
+    catalog = {
+        "updated_at": "2026-12-10",
+        "items": {
+            "2001": {"type": "unresolved", "name": "비밀 상자", "sub_items": ["BP 카드 5억", "26HR 1강 팩"]},
+            "2002": {"type": "player_pack", "name": "26HR 1강 팩", "seasons": ["26HEROES"], "grades": [1]},
+            "2003": {"type": "bp", "name": "고정 1억", "amount": 100_000_000},
+            "2004": {"type": "non_bp", "name": "시뮬 상자"},
+            "2005": {"type": "unresolved", "name": "미해결 상자", "sub_items": ["미확인 팩"]},
+        },
+        "products": [
+            {"id": "p_pending", "name": "대기 상품", "category": "fc", "price": 500, "currency": "FC",
+             "components": [{"item_id": "2001", "name": "비밀 상자", "qty": 1}]},
+            {"id": "p_partial", "name": "부분 상품", "category": "fc", "price": 1000, "currency": "FC",
+             "components": [
+                 {"item_id": "2003", "name": "고정 1억", "qty": 1},
+                 {"item_id": "2005", "name": "미해결 상자", "qty": 1},
+             ]},
+            {"id": "p_non_bp", "name": "시뮬레이션 패키지", "category": "fc", "price": 100, "currency": "FC",
+             "components": [{"item_id": "2004", "name": "시뮬 상자", "qty": 1}]},
+        ],
+    }
+    cat_path = tmp_path / "shop_products.json"
+    cat_path.write_text(json.dumps(catalog), encoding="utf-8")
+
+    # Without probability overrides: partial comes first, then pending_prob, then non_bp
+    before = query_shop_efficiency(db.conn, category="fc", catalog_path=cat_path)
+    assert [p["id"] for p in before["products"]] == ["p_partial", "p_pending", "p_non_bp"]
+    assert [p["coverage"] for p in before["products"]] == ["partial", "pending_prob", "non_bp"]
+    assert before["partial_count"] == 1 and before["pending_count"] == 1 and before["non_bp_count"] == 1
+
+    # Merge probability override keyed by Korean item name (plus item_name reference + special product)
+    probs = {
+        "updated_at": "2026-12-10T15:00:00",
+        "items": {
+            "비밀 상자": {
+                "type": "box",
+                "name": "비밀 상자",
+                "outcomes": [
+                    {"bp": 600_000_000, "prob": 0.5},
+                    {"item_name": "26HR 1강 팩", "prob": 0.5},
+                ],
+            }
+        },
+        "products": [
+            {"id": "sp1", "name": "스페셜 패키지", "category": "special", "price": 500, "currency": "FC",
+             "components": [{"item_id": "2003", "name": "고정 1억", "qty": 2}]},
+        ],
+    }
+    prob_path = tmp_path / "shop_probabilities.json"
+    prob_path.write_text(json.dumps(probs), encoding="utf-8")
+
+    after = query_shop_efficiency(db.conn, category="fc", catalog_path=cat_path, prob_path=prob_path)
+    # 0.5 * 6억 + 0.5 * 2억 = 4억 (800,000 BP / FC) beats partial 1억 (100,000 BP / FC)
+    assert after["products"][0]["id"] == "p_pending"
+    assert after["products"][0]["coverage"] == "exact"
+    assert after["products"][0]["expected_bp"] == 400_000_000
+    assert after["exact_count"] == 1
+
+    sp = query_shop_efficiency(db.conn, category="special", catalog_path=cat_path, prob_path=prob_path)
+    assert len(sp["products"]) == 1 and sp["products"][0]["expected_bp"] == 200_000_000
+
+
+def test_manager_mode_squad_panel_and_best_eleven_fallback(db):
+    from fco_meta.analytics.formation_view import best_eleven
+    from fco_meta.chatbot.llm import ToolResult
+    from fco_meta.web.app import _relay
+    from fco_meta.web.squadfeed import squad_view
+
+    roles = ["GK", "RB", "CB", "CB", "LB", "DM", "CM", "CM", "CAM", "RAM", "LAM"]
+    res = {
+        "mode": "감독모드",
+        "team_color": "맨체스터 유나이티드",
+        "formation": "4-1-2-3",
+        "lineup": [
+            {"role": r, "player": f"선수{i}", "pid": i, "ovr": 130, "card": {"sp_id": 100_000_000 + i, "most_used_grade": 5}}
+            for i, r in enumerate(roles)
+        ],
+    }
+    view = squad_view(res)
+    assert view["mode"] == "manager" and [p["code"] for p in view["players"]] == [0, 3, 4, 6, 7, 10, 13, 15, 17, 18, 19]
+    events = [json.loads(e) for e in _relay(iter([ToolResult("recommend_squad", True, "…", res)]), False)]
+    assert len(events) == 1 and events[0]["type"] == "squad" and events[0]["mode"] == "manager"
+
+    # Populate manager 4-2-4 where 12 rankers play RF/CF/LF/ST (formation_match=0) and 0 match strictly:
+    as_of = "2026-12-10T09:00:00+09:00"
+    layout = [0, 3, 4, 6, 7, 9, 11, 20, 21, 22, 25]
+    for rk in range(1, 13):
+        mid = f"mgr-424-{rk}"
+        ouid = f"o-{rk}"
+        db.conn.execute(
+            "INSERT INTO ranker_snapshot (data_as_of, mode, rank, run_id, nickname, formation)"
+            " VALUES (?, 'manager', ?, 1, ?, '4-2-4')",
+            (as_of, rk, f"감모{rk}"),
+        )
+        db.conn.execute(
+            "INSERT INTO ranker_squad (data_as_of, mode, rank, match_order, ouid, match_id, inferred_formation, formation_match, accepted)"
+            " VALUES (?, 'manager', ?, 0, ?, ?, '4-2-3-1', 0, 1)",
+            (as_of, rk, ouid, mid),
+        )
+        for idx, pos in enumerate(layout):
+            sp_id = 101000000 + idx + 1
+            db.conn.execute(
+                "INSERT OR IGNORE INTO match_player (match_id, ouid, sp_id, season_id, pid, sp_position, sp_grade, starter)"
+                " VALUES (?, ?, ?, 101, ?, ?, 5, 1)",
+                (mid, ouid, sp_id, idx + 1, pos),
+            )
+    db.conn.commit()
+    best = best_eleven(db.conn, "4-2-4", "manager")
+    assert best is not None and best["layout"] == layout and len(best["players"]) == 11
+
+
+def test_shop_iteminfo_extractor_and_import_pipeline(db, tmp_path):
+    from fco_meta.analytics.shop import query_shop_efficiency
+    from fco_meta.crawler.shop import build_extractor_js, import_probability_file, parse_iteminfo_export
+    from fco_meta.market.models import Card
+    from fco_meta.market.storage import MarketStorage
+
+    market = MarketStorage(tmp_path / "db.sqlite")
+    market.save_cards([
+        Card(spid=878000010, name="특급선수A", season_code="26UP", main_position="ST", ovr=118, salary=26, rating=None, rating_count=None, prices={1: 100_000_000, 2: 300_000_000}),
+        Card(spid=878000011, name="특급선수B", season_code="26UP", main_position="CAM", ovr=116, salary=24, rating=None, rating_count=None, prices={1: 50_000_000, 2: 150_000_000}),
+    ], fetched_at="2026-10-01T00:00:00+00:00")
+    market.close()
+
+    catalog = {
+        "updated_at": "2026-12-10",
+        "items": {
+            "201711060": {"type": "unresolved", "name": "[11강 20%] 11강팩 or BP 상자", "sub_items": ["행운의 BP 카드 (900만~1500만) x55", "26UP Top Price 120 (1~2강)"]},
+            "200242603": {"type": "unresolved", "name": "26UP Top Price ALL (1~2강)", "seasons": ["26UP"], "grade_range": [1, 2]},
+            "200299999": {"type": "unresolved", "name": "선수 확률표 팩"},
+        },
+        "products": [
+            {
+                "id": "b1", "name": "행운 상자 패키지", "category": "fc", "price": 1000, "currency": "FC",
+                "components": [
+                    {"item_id": "201711060", "name": "[11강 20%] 11강팩 or BP 상자", "qty": 1},
+                    {"item_id": "200242603", "name": "26UP Top Price ALL (1~2강)", "qty": 1},
+                ],
+            },
+            {
+                "id": "b2", "name": "지정 선수 패키지", "category": "fc", "price": 500, "currency": "FC",
+                "components": [{"item_id": "200299999", "name": "선수 확률표 팩", "qty": 1}],
+            },
+        ],
+    }
+    cat_path = tmp_path / "shop_products.json"
+    cat_path.write_text(json.dumps(catalog, ensure_ascii=False), encoding="utf-8")
+
+    js = build_extractor_js(cat_path)
+    assert "fco_prob_export.json" in js and "행운의 BP 카드 (900만~1500만)" in js and "26UP Top Price ALL (1~2강)" in js
+
+    export_payload = {
+        "source": "https://iteminfo.nexon.com/probability/fco",
+        "exported_at": "2026-12-10T07:00:00Z",
+        "pages": [
+            {
+                "sn": "25821",
+                "title": "[11강 20%] 11강팩 or BP 상자",
+                "tables": [
+                    {
+                        "title": "구성품",
+                        "headers": ["아이템명", "확률"],
+                        "rows": [
+                            ["[3칸] BP 카드 2억", "25.0%"],
+                            ["[3칸] BP 카드 2억", "25.0%"],
+                            ["행운의 BP 카드 (900만~1500만) x55", "50.0%"],
+                        ],
+                    }
+                ],
+            },
+            {
+                "sn": "25806",
+                "title": "26UP Top Price ALL (1~2강)",
+                "tables": [
+                    {
+                        "title": "강화 단계 확률",
+                        "headers": ["강화 단계", "확률"],
+                        "rows": [["1강", "60.0%"], ["2강", "40.0%"]],
+                    }
+                ],
+            },
+            {
+                "sn": "25999",
+                "title": "선수 확률표 팩",
+                "tables": [
+                    {
+                        "title": "등급 확률",
+                        "className": "type_0",
+                        "headers": ["강화 단계", "확률"],
+                        "rows": [["1강", "50%"], ["2강", "50%"]],
+                    },
+                    {
+                        "title": "획득 선수",
+                        "className": "type_1",
+                        "headers": ["클래스", "선수", "확률"],
+                        "rows": [["26UP", "특급선수A", "60%"], ["26UP", "특급선수B", "40%"]],
+                    },
+                ],
+            },
+        ],
+    }
+    specs = parse_iteminfo_export(export_payload, catalog=catalog)
+    assert specs["26UP Top Price ALL (1~2강)"]["type"] == "player_pack"
+    assert specs["26UP Top Price ALL (1~2강)"]["grades"] == {"1": 0.6, "2": 0.4}
+    assert specs["선수 확률표 팩"]["type"] == "player_table"
+
+    export_file = tmp_path / "fco_prob_export.json"
+    export_file.write_text(json.dumps(export_payload, ensure_ascii=False), encoding="utf-8")
+    prob_path = tmp_path / "shop_probabilities.json"
+    import_probability_file(export_file, prob_path, catalog_path=cat_path)
+
+    evaluated = query_shop_efficiency(db.conn, category="fc", catalog_path=cat_path, prob_path=prob_path)
+    assert evaluated["exact_count"] == 2 and evaluated["pending_count"] == 0
+    by_id = {p["id"]: p for p in evaluated["products"]}
+    assert by_id["b1"]["coverage"] == "exact" and by_id["b2"]["coverage"] == "exact"
+    # b1: 0.5*2억 + 0.5*(1200만*55=6.6억) = 4.3억 + 26UP pack (0.6*75M + 0.4*225M = 1.35억) = 5.65억
+    assert abs(by_id["b1"]["expected_bp"] - 565_000_000) < 5_000_000
+    # b2: 0.6*(0.5*100M+0.5*300M) + 0.4*(0.5*50M+0.5*150M) = 1.2억 + 0.4억 = 1.6억
+    assert by_id["b2"]["expected_bp"] == 160_000_000
+
+
+def test_shop_real_iteminfo_rank_pack_bundle_and_bp_tables(db, tmp_path):
+    from fco_meta.analytics.shop import query_shop_efficiency
+    from fco_meta.crawler.shop import import_probability_file, parse_iteminfo_export
+    from fco_meta.market.models import Card
+    from fco_meta.market.storage import MarketStorage
+
+    market = MarketStorage(tmp_path / "db.sqlite")
+    market.save_cards([
+        Card(spid=880000001, name="아이콘선수", season_code="ICONTM", main_position="ST", ovr=120, salary=28, rating=None, rating_count=None, prices={11: 4_000_000_000}),
+        Card(spid=880000002, name="세븐선수", season_code="NO7", main_position="CAM", ovr=118, salary=26, rating=None, rating_count=None, prices={11: 3_000_000_000}),
+        Card(spid=880000003, name="히어로선수", season_code="26HR", main_position="LW", ovr=117, salary=25, rating=None, rating_count=None, prices={11: 2_000_000_000}),
+        Card(spid=880000004, name="유피선수", season_code="26UP", main_position="RW", ovr=116, salary=24, rating=None, rating_count=None, prices={11: 1_000_000_000}),
+    ], fetched_at="2026-12-10T00:00:00+00:00")
+    market.close()
+
+    catalog = {
+        "updated_at": "2026-12-10",
+        "items": {
+            "9001": {"type": "unresolved", "name": "복합 테스트 상자"},
+            "9002": {"type": "unresolved", "name": "박씨 이벤트 상자"},
+            "9003": {"type": "unresolved", "name": "26KB Top Price 100 (11강, 118+)"},
+        },
+        "products": [
+            {
+                "id": "p_real",
+                "name": "확정 번들+상자 패키지",
+                "category": "fc",
+                "price": 1000,
+                "currency": "FC",
+                "components": [{"item_id": "9001", "name": "복합 테스트 상자", "qty": 1}],
+            },
+            {
+                "id": "p_token",
+                "name": "박씨 상자 패키지",
+                "category": "fc",
+                "price": 500,
+                "currency": "FC",
+                "components": [{"item_id": "9002", "name": "박씨 이벤트 상자", "qty": 1}],
+            },
+            {
+                "id": "p_missing",
+                "name": "시세 부족 팩",
+                "category": "fc",
+                "price": 300,
+                "currency": "FC",
+                "components": [{"item_id": "9003", "name": "26KB Top Price 100 (11강, 118+)", "qty": 1}],
+            },
+        ],
+    }
+    cat_path = tmp_path / "shop_products.json"
+    cat_path.write_text(json.dumps(catalog, ensure_ascii=False), encoding="utf-8")
+
+    # 100 ranks for missing-coverage guard check
+    sparse_rows = [["26KB", f"개봉일 0~1시 사이 기준가 TOP {i}", "1", "1.0%"] for i in range(1, 101)]
+    export_payload = {
+        "source": "https://iteminfo.nexon.com/probability/fco",
+        "exported_at": "2026-12-10T07:00:00Z",
+        "pages": [
+            {
+                "sn": "25821",
+                "title": "복합 테스트 상자",
+                "tables": [{
+                    "headers": ["아이템", "개수", "확률"],
+                    "rows": [
+                        ["26UP 11강 + 10억 BP", "1", "50.0%"],
+                        ["행운의 BP 카드 (900만~1500만)", "55", "50.0%"],
+                    ],
+                }],
+            },
+            {
+                "sn": "25819",
+                "title": "26UP 11강 + 10억 BP",
+                "tables": [{
+                    "headers": ["아이템", "개수", "확률"],
+                    "rows": [
+                        ["[1칸] ICON TM 포함 Top Price 4 (11강, 116+)", "1", "100.0%"],
+                        ["BP 카드 10억", "1", "100.0%"],
+                    ],
+                }],
+            },
+            {
+                "sn": "25903",
+                "title": "BP 카드 10억",
+                "tables": [{
+                    "headers": ["등급", "아이템", "개수", "확률"],
+                    "rows": [["BP", "1000000000", "1", "100.0%"]],
+                }],
+            },
+            {
+                "sn": "25810",
+                "title": "행운의 BP 카드 (900만~1500만)",
+                "tables": [{
+                    "headers": ["등급", "아이템", "개수", "확률"],
+                    "rows": [
+                        ["BP", "15000000", "1", "15.0%"],
+                        ["BP", "12000000", "1", "30.0%"],
+                        ["BP", "9000000", "1", "55.0%"],
+                    ],
+                }],
+            },
+            {
+                "sn": "25941",
+                "title": "[1칸] ICON TM 포함 Top Price 4 (11강, 116+)",
+                "tables": [{
+                    "headers": ["등급", "아이템", "개수", "확률"],
+                    "rows": [
+                        ["ICON TM, NO.7, 26HEROES, 26UP", "개봉일 0~1시 사이 기준가 TOP 1", "1", "10.0%"],
+                        ["ICON TM, NO.7, 26HEROES, 26UP", "개봉일 0~1시 사이 기준가 TOP 2", "1", "20.0%"],
+                        ["ICON TM, NO.7, 26HEROES, 26UP", "개봉일 0~1시 사이 기준가 TOP 3", "1", "35.0%"],
+                        ["ICON TM, NO.7, 26HEROES, 26UP", "개봉일 0~1시 사이 기준가 TOP 4", "1", "35.0%"],
+                    ],
+                }],
+            },
+            {
+                "sn": "25824",
+                "title": "박씨 이벤트 상자",
+                "tables": [{
+                    "headers": ["아이템", "개수", "확률"],
+                    "rows": [
+                        ["[★★★] ICON TM 포함 Top Price 4 (11강, 116+)", "1", "40.0%"],
+                        ["[26.11] 제비가 물어다준 박씨 (박씨 2개=대박)(~27.01.07 점검 전)", "1", "60.0%"],
+                    ],
+                }],
+            },
+            {
+                "sn": "25999",
+                "title": "26KB Top Price 100 (11강, 118+)",
+                "tables": [{
+                    "headers": ["등급", "아이템", "개수", "확률"],
+                    "rows": sparse_rows,
+                }],
+            },
+        ],
+    }
+
+    specs = parse_iteminfo_export(export_payload, catalog=catalog)
+    assert specs["BP 카드 10억"] == {"type": "bp", "name": "BP 카드 10억", "amount": 1_000_000_000}
+    assert specs["행운의 BP 카드 (900만~1500만)"]["type"] == "fixed_dist"
+    assert specs["26UP 11강 + 10억 BP"]["type"] == "bundle"
+    assert len(specs["26UP 11강 + 10억 BP"]["components"]) == 2
+    assert specs["복합 테스트 상자"]["outcomes"][0]["item_name"] == "26UP 11강 + 10억 BP"
+
+    rp = specs["[1칸] ICON TM 포함 Top Price 4 (11강, 116+)"]
+    assert rp["type"] == "rank_pack"
+    assert rp["seasons"] == ["ICONTM", "NO7", "26HR", "26UP"]
+    assert rp["grades"] == [11] and rp["ovr_min"] == 116
+    assert rp["rank_runs"] == [[1, 0.1], [1, 0.2], [2, 0.35]]
+
+    # Non-BP event token inside box
+    assert any(o.get("non_bp") for o in specs["박씨 이벤트 상자"]["outcomes"])
+
+    export_file = tmp_path / "fco_prob_export.json"
+    export_file.write_text(json.dumps(export_payload, ensure_ascii=False), encoding="utf-8")
+    prob_path = tmp_path / "shop_probabilities.json"
+    import_probability_file(export_file, prob_path, catalog_path=cat_path)
+
+    res = query_shop_efficiency(db.conn, category="fc", catalog_path=cat_path, prob_path=prob_path)
+    by_id = {p["id"]: p for p in res["products"]}
+
+    # p_real: 50% * (10억 + (0.1*40억 + 0.2*30억 + 0.35*20억 + 0.35*10억 = 20.5억) = 30.5억)
+    #       + 50% * (55 * (0.15*1500만 + 0.3*1200만 + 0.55*900만 = 1080만) = 5.94억)
+    #       = 15.25억 + 2.97억 = 18.22억
+    assert by_id["p_real"]["coverage"] == "exact"
+    assert by_id["p_real"]["expected_bp"] == 1_822_000_000
+    assert by_id["p_real"]["bottom10_bp"] <= by_id["p_real"]["median_bp"] <= by_id["p_real"]["top10_bp"]
+
+    # p_token: slot-prefixed "[★★★] ICON TM 포함..." resolves via stripped title -> exact 20.5억 * 40% = 8.2억; non-BP marks partial with 0 unresolved!
+    assert by_id["p_token"]["coverage"] == "partial"
+    assert by_id["p_token"]["unresolved_count"] == 0
+    assert by_id["p_token"]["expected_bp"] == 820_000_000
+
+    # p_missing: 0 matching cards in 26KB vs 100 rank rows -> no_price_data guard
+    assert by_id["p_missing"]["coverage"] == "pending_prob"
+    assert by_id["p_missing"]["components"][0]["status"] == "no_price_data"
+
+
+def test_admin_shop_sync_and_import_prob_endpoints(db, tmp_path):
+    from fco_meta.market.models import Card
+    from fco_meta.market.storage import MarketStorage
+
+    market = MarketStorage(tmp_path / "db.sqlite")
+    market.save_cards([
+        Card(spid=881000001, name="자동선수A", season_code="26UP", main_position="ST", ovr=118, salary=26, rating=None, rating_count=None, prices={11: 2_000_000_000}),
+        Card(spid=881000002, name="자동선수B", season_code="26UP", main_position="CAM", ovr=117, salary=25, rating=None, rating_count=None, prices={11: 1_000_000_000}),
+    ], fetched_at="2026-12-10T00:00:00+00:00")
+    market.close()
+
+    catalog = {
+        "updated_at": "2026-12-10T00:00:00+00:00",
+        "items": {
+            "7001": {
+                "type": "unresolved",
+                "name": "자동 테스트 상자",
+                "sub_items": ["자동 테스트 팩 (11강)", "BP 카드 10억"],
+            },
+        },
+        "products": [
+            {
+                "id": "auto1",
+                "name": "자동화 테스트 패키지",
+                "category": "fc",
+                "price": 1000,
+                "currency": "FC",
+                "components": [{"item_id": "7001", "name": "자동 테스트 상자", "qty": 1}],
+            },
+        ],
+    }
+    cat_path = tmp_path / "shop_products.json"
+    prob_path = tmp_path / "shop_probabilities.json"
+    cat_path.write_text(json.dumps(catalog, ensure_ascii=False), encoding="utf-8")
+
+    client = TestClient(
+        create_app(tmp_path / "db.sqlite", admin_key="secret-k", shop_catalog_path=cat_path, shop_prob_path=prob_path)
+    )
+    auth = {"X-Admin-Key": "secret-k"}
+
+    # Missing / wrong X-Admin-Key -> 401
+    for method, url in (
+        ("get", "/api/admin/shop/status"),
+        ("post", "/api/admin/shop/sync?skip_crawl=true"),
+        ("post", "/api/admin/shop/import-prob"),
+    ):
+        assert getattr(client, method)(url).status_code == 401
+    assert client.get("/api/admin/shop/status", headers={"X-Admin-Key": "wrong"}).status_code == 401
+
+    # Before import: 1 pending product
+    st0 = client.get("/api/admin/shop/status", headers=auth)
+    assert st0.status_code == 200 and st0.json()["needs_extraction"] is True
+    assert client.get("/api/efficiency/shop?category=fc").json()["pending_count"] == 1
+
+    sync1 = client.post("/api/admin/shop/sync?skip_crawl=true", headers=auth)
+    assert sync1.status_code == 200
+    d1 = sync1.json()
+    assert d1["needs_extraction"] is True
+    assert d1["missing_targets"] == ["자동 테스트 상자", "자동 테스트 팩 (11강)"]
+    js = d1["extractor_js"]
+    assert js and "SKIP_KNOWN" in js and "cloudflare_challenge" in js and "alert(" not in js
+
+    # Bad JSON / invalid payload -> 400
+    assert client.post("/api/admin/shop/import-prob", headers=auth, content=b"{bad").status_code == 400
+    assert client.post("/api/admin/shop/import-prob", headers=auth, json={"foo": 1}).status_code == 400
+
+    # Import real pages payload via API -> immediately live without app restart
+    export_payload = {
+        "source": "https://iteminfo.nexon.com/probability/fco",
+        "exported_at": "2026-12-10T08:00:00Z",
+        "pages": [
+            {
+                "sn": "30001",
+                "title": "자동 테스트 상자",
+                "tables": [{
+                    "headers": ["아이템", "개수", "확률"],
+                    "rows": [
+                        ["자동 테스트 팩 (11강)", "1", "50.0%"],
+                        ["BP 카드 10억", "1", "50.0%"],
+                    ],
+                }],
+            },
+            {
+                "sn": "30002",
+                "title": "자동 테스트 팩 (11강)",
+                "tables": [{
+                    "headers": ["등급", "아이템", "개수", "확률"],
+                    "rows": [
+                        ["26UP", "개봉일 0~1시 사이 기준가 TOP 1", "1", "50.0%"],
+                        ["26UP", "개봉일 0~1시 사이 기준가 TOP 2", "1", "50.0%"],
+                    ],
+                }],
+            },
+            {
+                "sn": "30003",
+                "title": "BP 카드 10억",
+                "tables": [{
+                    "headers": ["등급", "아이템", "개수", "확률"],
+                    "rows": [["BP", "1000000000", "1", "100.0%"]],
+                }],
+            },
+        ],
+    }
+    imp = client.post("/api/admin/shop/import-prob", headers=auth, json=export_payload)
+    assert imp.status_code == 200
+    imp_d = imp.json()
+    assert imp_d["ok"] is True
+    assert imp_d["imported_items"] == 3
+    assert imp_d["remaining_missing_targets"] == []
+    assert imp_d["needs_extraction"] is False
+    assert imp_d["fc"]["exact"] == 1 and imp_d["fc"]["pending"] == 0
+
+    # Public endpoint picks up imported probabilities immediately: 0.5*(0.5*20억 + 0.5*10억 = 15억) + 0.5*10억 = 12.5억
+    live = client.get("/api/efficiency/shop?category=fc").json()
+    assert live["pending_count"] == 0 and live["exact_count"] == 1
+    assert live["products"][0]["expected_bp"] == 1_250_000_000
+
+    # Delta sync now detects 0 missing items; force=true re-includes them
+    sync2 = client.post("/api/admin/shop/sync?skip_crawl=true", headers=auth).json()
+    assert sync2["needs_extraction"] is False and sync2["missing_targets"] == [] and sync2["extractor_js"] is None
+    sync3 = client.post("/api/admin/shop/sync?skip_crawl=true&force=true", headers=auth).json()
+    assert sync3["needs_extraction"] is True and "자동 테스트 상자" in sync3["missing_targets"]
+
+
+def test_question_mode_ignores_injected_view_context_lines():
+    from fco_meta.chatbot.tools import question_mode
+
+    assert question_mode("[현재 화면: 감독모드 · ○○님 전적]\n\n아스널 스쿼드 짜줘") is None
+    assert question_mode("[현재 화면: 공식경기 · 4-2-3-1]\n[콕 집은 통계: 실점 경로 (section=concede_routes)]\n\n감독모드 스쿼드 짜줘") == "manager"
+    assert question_mode("[기준 팀(고정): @내팀 (감독모드 · 4-2-3-1)]\n[현재 화면: 감독모드 · 테스터님 전적]\n\n공식경기도 볼래") is None
+
+
+def test_view_context_and_control_panel_three_turn_flow(db, tmp_path, monkeypatch):
+    import fco_meta.web.app as web_app
+    from fco_meta.chatbot.llm import ToolCall, ToolResult, Turn
+
+    # Seed official + manager ranker rows with squad_value = 150억 (15_000_000_000) and ok unfiltered crawl_runs
+    as_of = "2026-12-10T09:00:00+09:00"
+    db.conn.execute("UPDATE ranker_snapshot SET squad_value = 15000000000, formation = '4-2-3-1' WHERE mode = '1vs1'")
+    db.conn.execute(
+        "UPDATE crawl_run SET status = 'ok', rows_saved = 4,"
+        " data_as_of = (SELECT MAX(data_as_of) FROM ranker_snapshot WHERE mode = '1vs1')"
+        " WHERE id = 1"
+    )
+    db.conn.execute(
+        "INSERT INTO crawl_run (id, started_at, finished_at, mode, query_json, pages_fetched, rows_saved, total_count, data_as_of, status)"
+        " VALUES (2, 'x', 'x', 'manager', '{}', 1, 1, 1, ?, 'ok')",
+        (as_of,),
+    )
+    db.conn.execute(
+        "INSERT INTO ranker_snapshot (data_as_of, mode, rank, run_id, nickname, formation, squad_value, elo, win_rate)"
+        " VALUES (?, 'manager', 1, 2, '매니저랭커', '4-1-2-3', 15000000000, 2200, 0.72)",
+        (as_of,),
+    )
+    db.conn.commit()
+
+    class FakeCoachApi:
+        def get_ouid(self, nickname):
+            return "ouid-tester" if nickname == "테스터" else "ouid-other"
+
+        def user_basic(self, ouid):
+            return {"nickname": "테스터", "level": 350}
+
+        def user_maxdivision(self, ouid):
+            return [
+                {"matchType": 50, "division": 1100, "achievementDate": "2026-11-01T00:00:00"},
+                {"matchType": 52, "division": 900, "achievementDate": "2026-12-01T00:00:00"},
+            ]
+
+        def user_matches(self, ouid, matchtype=50, offset=0, limit=10):
+            return [f"6938a00000000000000000{matchtype:02d}"] if matchtype in (50, 52) else []
+
+        def match_detail(self, match_id):
+            mt = 52 if match_id.endswith("52") else 50
+            return {
+                "matchId": match_id,
+                "matchType": mt,
+                "matchDate": "2026-12-10T10:00:00",
+                "matchInfo": [
+                    {
+                        "ouid": "ouid-tester",
+                        "nickname": "테스터",
+                        "matchDetail": {"matchResult": "패", "matchEndType": 0, "possession": 52, "averageRating": 6.4, "controller": "gamepad"},
+                        "shoot": {"shootTotal": 6, "effectiveShootTotal": 3, "goalTotal": 1, "goalInPenalty": 1, "shootOutScore": 0},
+                        "pass": {"passTry": 90, "passSuccess": 78, "shortPassTry": 70, "shortPassSuccess": 64},
+                        "defence": {"tackleTry": 10, "tackleSuccess": 6, "blockTry": 4, "blockSuccess": 2},
+                        "player": [{"spId": 101000011, "spPosition": 25, "spGrade": 5, "status": {"goal": 1, "spRating": 7.2}}],
+                    },
+                    {
+                        "ouid": "ouid-opp",
+                        "nickname": "상대",
+                        "matchDetail": {"matchResult": "승", "matchEndType": 0},
+                        "shoot": {"shootTotal": 9, "effectiveShootTotal": 5, "goalTotal": 2, "goalInPenalty": 2, "goalHeading": 1, "shootOutScore": 0},
+                    },
+                ],
+            }
+
+    monkeypatch.setenv("NEXON_API_KEY", "test-key")
+    monkeypatch.setattr(web_app, "_nexon", lambda: FakeCoachApi())
+
+    seen_prompts: list[str] = []
+    tool_outputs: list[dict] = []
+    scripted_calls = iter([
+        ("control_panel", {"action": "open_coach", "nickname": "테스터", "mode": "manager"}),
+        ("get_current_view", {"section": "concede_routes"}),
+        ("control_panel", {"action": "open_coach", "mode": "official"}),
+        ("control_panel", {"action": "open_distribution", "mode": "manager", "sv_min": 100, "sv_max": 200}),
+        ("control_panel", {"action": "open_distribution", "mode": "official", "preserve_filters": True}),
+        ("control_panel", {"action": "open_nav", "nav": "tools", "sub_tab": "fee"}),
+    ])
+
+    class ScriptedBot:
+        model = last_model = "scripted"
+
+        def __init__(self, tools):
+            self.tools = tools
+            self.contents = []
+
+        def remember(self, q, a):
+            self.contents += [q, a]
+
+        def ask_stream(self, message, **_):
+            seen_prompts.append(message)
+            name, args = next(scripted_calls)
+            yield ToolCall(name, args)
+            content, is_err = self.tools.run(name, args)
+            parsed = json.loads(content)
+            tool_outputs.append({"name": name, "is_err": is_err, "data": parsed})
+            yield ToolResult(name, not is_err, content[:80], parsed)
+            ans = f"처리 완료: {name}"
+            yield ans
+            return Turn(ans, [(name, args)], "STOP")
+
+    monkeypatch.setattr(web_app, "_luna_chat", lambda tools, reasoning: ScriptedBot(tools))
+    client = TestClient(create_app(tmp_path / "db.sqlite", backend="llm"))
+
+    def chat_turn(msg, *, sid=None, vc=None):
+        res = client.post("/api/chat", json={"message": msg, "session_id": sid, "view_context": vc})
+        assert res.status_code == 200
+        events = [json.loads(line) for line in res.text.splitlines()]
+        ui = [e for e in events if e["type"] == "ui_action"]
+        return events[0]["session_id"], ui
+
+    # Pin @테스터 first so Turn 2+ verify [기준 팀(고정)] coexists with [현재 화면]
+    t_res = client.post("/api/team", json={"nickname": "테스터", "mode": "official"})
+    assert t_res.status_code == 200
+    sid = t_res.json()["session_id"]
+
+    # Turn 1: open manager coach without attaching view_context
+    sid, ui1 = chat_turn("테스터 감독모드 전적 보여줘", sid=sid)
+    assert "[현재 화면:" not in seen_prompts[0]
+    assert len(ui1) == 1 and ui1[0]["action"] == "open_coach" and ui1[0]["mode"] == "manager" and ui1[0]["auto_open"] is True
+    assert ui1[0]["nickname"] == "테스터" and ui1[0]["coach_data"]["stats"]["matches"] == 1
+
+    # Turn 2: ask about visible section (concede_routes) with % view_context attached
+    vc_record_mgr = {"nav": "record", "mode": "manager", "coach": "테스터", "focus": {"section": "concede_routes", "label": "실점 경로"}, "summary": "감독모드 · 테스터님 전적"}
+    sid, ui2 = chat_turn("이 사람은 주로 어떻게 실점해?", sid=sid, vc=vc_record_mgr)
+    assert "[기준 팀(고정): @테스터" in seen_prompts[1]
+    assert "[현재 화면: 감독모드 · 테스터님 전적" in seen_prompts[1]
+    assert "[콕 집은 통계: 실점 경로 (section=concede_routes)]" in seen_prompts[1]
+    assert tool_outputs[1]["data"]["focused_data"]["박스 안"] == "100%"
+    assert ui2[0]["auto_open"] is False and ui2[0]["highlight"] == "concede_routes"
+
+    # Turn 3: switch coach mode without repeating nickname or re-attaching %
+    sid, ui3 = chat_turn("공식경기도 볼래", sid=sid)
+    assert "[현재 화면:" not in seen_prompts[2]
+    assert ui3[0]["action"] == "open_coach" and ui3[0]["mode"] == "official" and ui3[0]["nickname"] == "테스터"
+
+    # Turn 4: open filtered manager distribution (100억~200억)
+    sid, ui4 = chat_turn("감독모드 100억~200억 포메이션 보여줘", sid=sid)
+    assert ui4[0]["action"] == "open_distribution" and ui4[0]["mode"] == "manager"
+    assert ui4[0]["sv_min"] == 100 and ui4[0]["sv_max"] == 200 and ui4[0]["selected"] == "4-1-2-3"
+
+    # Turn 5: switch to official keeping filters via last_panel_context even when vc=None
+    sid, ui5 = chat_turn("공식경기도 같은 조건으로 보여줘", sid=sid)
+    assert "[현재 화면:" not in seen_prompts[4]
+    assert ui5[0]["action"] == "open_distribution" and ui5[0]["mode"] == "official"
+    assert ui5[0]["sv_min"] == 100 and ui5[0]["sv_max"] == 200 and ui5[0]["selected"] == "4-2-3-1"
+
+    # Turn 6: open tools/fee via nav command + verify SITE_FEATURES metadata
+    sid, ui6 = chat_turn("수수료 계산기 열어줘", sid=sid)
+    assert ui6[0]["action"] == "open_nav" and ui6[0]["nav"] == "tools" and ui6[0]["sub_tab"] == "fee"
+    assert tool_outputs[5]["data"]["feature"]["sub_tabs"]["fee"] == "수수료 계산기"
+
+
+def test_overview_tools_emit_open_distribution_and_replay_from_cache(db, tmp_path, monkeypatch):
+    import fco_meta.web.app as web_app
+    from fco_meta.chatbot.llm import ToolCall, ToolResult, Turn
+
+    as_of = "2026-12-10T09:00:00+09:00"
+    db.conn.execute("UPDATE ranker_snapshot SET squad_value = 15000000000, formation = '4-2-3-1' WHERE mode = '1vs1'")
+    db.conn.execute(
+        "UPDATE crawl_run SET status = 'ok', rows_saved = 4,"
+        " data_as_of = (SELECT MAX(data_as_of) FROM ranker_snapshot WHERE mode = '1vs1')"
+        " WHERE id = 1"
+    )
+    db.conn.execute(
+        "INSERT INTO crawl_run (id, started_at, finished_at, mode, query_json, pages_fetched, rows_saved, total_count, data_as_of, status)"
+        " VALUES (2, 'x', 'x', 'manager', '{}', 1, 1, 1, ?, 'ok')",
+        (as_of,),
+    )
+    db.conn.execute(
+        "INSERT INTO ranker_snapshot (data_as_of, mode, rank, run_id, nickname, formation, squad_value, elo, win_rate)"
+        " VALUES (?, 'manager', 1, 2, '매니저4141', '4-1-4-1', 15000000000, 2200, 0.72)",
+        (as_of,),
+    )
+    db.conn.commit()
+
+    scripted_calls = iter([
+        ("get_formation_overview", {"formation": "4-1-4-1", "mode": "manager"}),
+        ("get_team_color_overview", {"team_color": "아스널", "mode": "official", "squad_value_min": "100억", "squad_value_max": "200억"}),
+    ])
+    bot_ask_count = 0
+
+    class ScriptedBot:
+        model = last_model = "scripted"
+
+        def __init__(self, tools):
+            self.tools = tools
+
+        def remember(self, q, a):
+            pass
+
+        def ask_stream(self, message, **_):
+            nonlocal bot_ask_count
+            bot_ask_count += 1
+            name, args = next(scripted_calls)
+            yield ToolCall(name, args)
+            content, is_err = self.tools.run(name, args)
+            parsed = json.loads(content)
+            yield ToolResult(name, not is_err, content[:80], parsed)
+            ans = f"조회 결과: {name}"
+            yield ans
+            return Turn(ans, [(name, args)], "STOP")
+
+    monkeypatch.setattr(web_app, "_luna_chat", lambda tools, reasoning: ScriptedBot(tools))
+    client = TestClient(create_app(tmp_path / "db.sqlite", backend="llm"))
+
+    def ask_once(msg):
+        res = client.post("/api/chat", json={"message": msg})
+        assert res.status_code == 200
+        events = [json.loads(line) for line in res.text.splitlines()]
+        ui = [e for e in events if e["type"] == "ui_action"]
+        done = [e for e in events if e["type"] == "done"][0]
+        return ui, done
+
+    # 1. First-turn overview question opens manager 4-1-4-1 distribution tab automatically
+    ui1, done1 = ask_once("4141 포메이션 감독모드에서 어때?")
+    assert bot_ask_count == 1 and not done1.get("cached")
+    assert len(ui1) == 1
+    assert ui1[0]["action"] == "open_distribution"
+    assert ui1[0]["auto_open"] is True
+    assert ui1[0]["mode"] == "manager"
+    assert ui1[0]["dist_mode"] == "formation"
+    assert ui1[0]["selected"] == "4-1-4-1"
+    assert ui1[0]["label"] == "감독모드 · 4-1-4-1 보기"
+
+    # 2. Repeated first-turn question hits answers cache AND replays the same ui_action
+    ui2, done2 = ask_once("4141 포메이션 감독모드에서 어때?")
+    assert bot_ask_count == 1 and done2.get("cached") is True
+    assert len(ui2) == 1 and ui2[0]["mode"] == "manager" and ui2[0]["selected"] == "4-1-4-1"
+
+    # 3. Team color overview with squad_value range emits open_distribution with team + sv_min/sv_max
+    ui3, _ = ask_once("100억~200억 아스널 팀컬러 어때?")
+    assert bot_ask_count == 2
+    assert len(ui3) == 1
+    assert ui3[0]["action"] == "open_distribution"
+    assert ui3[0]["mode"] == "official"
+    assert ui3[0]["dist_mode"] == "team"
+    assert ui3[0]["sv_min"] == 100 and ui3[0]["sv_max"] == 200
+    assert ui3[0]["selected"] == "아스널"
+
+
+def test_selected_players_with_context_team_passed_to_model(db, tmp_path, monkeypatch):
+    import fco_meta.web.app as web_app
+    from fco_meta.chatbot.llm import Turn
+    from fco_meta.chatbot.tools import question_mode
+
+    seen_prompts: list[str] = []
+
+    class RecordingBot:
+        model = last_model = "recorded"
+
+        def __init__(self, tools):
+            self.tools = tools
+
+        def remember(self, q, a):
+            pass
+
+        def ask_stream(self, message, **_):
+            seen_prompts.append(message)
+            ans = f"응답 #{len(seen_prompts)}"
+            yield ans
+            return Turn(ans, [], "STOP")
+
+    monkeypatch.setattr(web_app, "_luna_chat", lambda tools, reasoning: RecordingBot(tools))
+    client = TestClient(create_app(tmp_path / "db.sqlite", backend="llm"))
+
+    team_ctx = {
+        "source": "최상위 랭커 스쿼드",
+        "title": "1위 랭커",
+        "mode": "manager",
+        "formation": "4-2-3-1",
+        "team_color": "대한민국 · ICON",
+        "salary": 240,
+        "squad_value": 15_000_000_000,
+        "lineup": [
+            {"sp_id": 101000011, "name": "손흥민", "season": "ICON", "position": "ST", "grade": 5, "salary": 24, "price": 900_000_000},
+            {"sp_id": 101000022, "name": "차범근", "season": "ICON", "position": "CAM", "grade": 5, "salary": 25, "price": 1_200_000_000},
+        ],
+    }
+    p_son = {"sp_id": 101000011, "name": "손흥민", "season": "ICON", "position": "ST", "grade": 5, "salary": 24, "price": 900_000_000, "team": team_ctx}
+    p_cha = {"sp_id": 101000022, "name": "차범근", "season": "ICON", "position": "CAM", "grade": 5, "salary": 25, "price": 1_200_000_000, "team": team_ctx}
+    p_ron = {
+        "sp_id": 101000033,
+        "name": "호날두",
+        "season": "ICON",
+        "position": "ST",
+        "grade": 5,
+        "salary": 26,
+        "price": 1_500_000_000,
+        "team": {**team_ctx, "lineup": [{"sp_id": 101000033, "name": "호날두", "season": "ICON", "position": "ST", "grade": 5}]},
+    }
+
+    # 1. Manager player + context team puts compact [참고 팀 컨텍스트] before [선택한 선수], keeps manager mode, and bypasses cache
+    r1 = client.post("/api/chat", json={"message": "이 선수 어때?", "selected_players": [p_son]})
+    assert r1.status_code == 200
+    p1 = seen_prompts[0]
+    assert "[참고 팀 컨텍스트: 최상위 랭커 스쿼드 · 1위 랭커 · 감독모드 · 4-2-3-1" in p1
+    assert "함께 뛰는 선발: ST 손흥민(ICON, 선택), CAM 차범근(ICON)" in p1
+    assert "[선택한 선수]" in p1 and "- ST 손흥민 (ICON, 5강, 급여 24, 9억)" in p1
+    assert p1.index("[참고 팀 컨텍스트:") < p1.index("[선택한 선수]")
+    assert p1.count("9억") == 1  # full card details appear only under [선택한 선수], not dumped on teammates
+    assert question_mode(p1) == "manager"
+
+    r2 = client.post("/api/chat", json={"message": "이 선수 어때?", "selected_players": [p_ron]})
+    assert r2.status_code == 200 and len(seen_prompts) == 2  # different player skips cache
+    assert "호날두" in seen_prompts[1]
+
+    # 2. Selecting 2 players from same team deduplicates [참고 팀 컨텍스트:] and marks both with 선택
+    r3 = client.post("/api/chat", json={"message": "둘 같이 쓰면 어때?", "selected_players": [p_son, p_cha]})
+    assert r3.status_code == 200 and len(seen_prompts) == 3
+    p3 = seen_prompts[2]
+    assert p3.count("[참고 팀 컨텍스트:") == 1
+    assert p3.count(", 선택)") == 2
+    assert "ST 손흥민" in p3 and "CAM 차범근" in p3
+
+    # 3. Explicit official question with manager team attached does not force manager mode
+    r4 = client.post("/api/chat", json={"message": "공식경기에서는 어때?", "selected_players": [p_son]})
+    assert r4.status_code == 200 and len(seen_prompts) == 4
+    assert question_mode(seen_prompts[3]) is None
+
+
+
+
+
+
+
+
+

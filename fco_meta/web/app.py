@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import anyio
+import httpx
 
 from ..chatbot import research
 from fastapi import FastAPI, Header, HTTPException, Query, Request
@@ -32,18 +33,46 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field
 
+from ..analytics import (
+    ALL_RANKERS,
+    DEFAULT_SHOP_CATALOG,
+    DEFAULT_SHOP_PROBABILITIES,
+    card_training_info,
+    position_picks,
+    query_shop_efficiency,
+    ranker_profile,
+    search_cards_for_tools,
+    search_rankers,
+    tier_cutlines,
+    upgrade_card_detail,
+    upgrade_top,
+)
 from ..analytics.rankers import SQUAD_VALUE_BAND_MAP
 from ..beta_keys import key_hash
 from ..chatbot.llm import LUNA_MODEL, RESET, Cancelled, Recheck, ResearchStep, Thought, ToolCall, ToolResult, describe_error
 from ..chatbot.router import REFUSAL, Route, classify, jev_ready
 from ..chatbot.rules import RuleBot
-from ..chatbot.tools import ToolError, Toolbox
+from ..chatbot.tools import MODES, ToolError, Toolbox, _parse_squad_value_range, normalize_formation
+from ..market.money import format_bp
 from ..pipeline.formation import DEFAULT_TABLE_PATH
+from ..pipeline.ranker_stats import ensure_ranker_stats_schema
+from ..storage import Storage
+from ..tiers import division_name, resolve_tier_icon, tier_icon_url
 from .chatlog import ChatLog
 from .playercompare import compare_players
 from .squadfeed import FeedError, attached_view, panel_snapshot, recorded_view, squad_link, squad_view
-from .team import Team, TeamNotFound, fetch_feed, fetch_team
+from .team import MANAGER_MATCH_TYPE, SUB, Team, TeamNotFound, fetch_feed, fetch_team
+from ..cloud import push_shop_files
 from ..config import KST
+from ..crawler.shop import (
+    PROBABILITY_PAGE_URL,
+    _collect_extractor_targets,
+    build_extractor_js,
+    collect_known_prob_titles,
+    collect_missing_targets,
+    import_probability_payload,
+    sync_webshop,
+)
 
 log = logging.getLogger(__name__)
 
@@ -284,6 +313,10 @@ class _Session:
         self.team: Team | None = None  # @닉네임으로 붙인 팀: 다음 질문 하나가 가져간다 (멘션처럼)
         self.attached: Team | None = None  # 붙인 팀 (떼기 전까지): 플레이스타일 분석이 그 구단주의 경기를 찾는다
         self.views: dict[str, dict[str, Any]] = {}  # 대화에서 확인한 원본 선발 (ref → 패널 데이터)
+        self.view_context: dict[str, Any] | None = None  # 이번 턴에 연결(%)된 왼쪽 패널 상태 좌표
+        self.last_panel_context: dict[str, Any] | None = None  # % 또는 control_panel로 마지막에 다룬 왼쪽 패널 상태
+        self.last_coach: str | None = None  # 최근 전적검색에서 본 구단주 닉네임
+        self.turn_ui_actions: list[dict[str, Any]] = []  # 이번 턴 도구가 발생시킨 왼쪽 화면 조작 이벤트
         self.last: str | None = None  # 마지막 질문 (팀 블록 없이, Jev가 이어지는 질문인지 볼 때)
         self.squad: dict[str, Any] | None = None  # 마지막으로 짠 스쿼드의 recommend_squad 인자 (기록엔 답 글만 남아 다음 질문에 붙인다)
         self.before_lineup: list[dict[str, Any]] | None = None
@@ -292,12 +325,24 @@ class _Session:
         self.lineup: list[dict[str, Any]] | None = None  # 마지막으로 답한 스쿼드의 선발 (다시 짜면 바뀐 자리를 도구 결과에 붙인다)
         self.turn_lineup: list[dict[str, Any]] | None = None  # 이번 질문에서 짠 선발 (답을 마치면 lineup이 된다)
 
-    def take(self, message: str, visible_squad: str | None = None) -> tuple[str, Team | None]:
+    def take(
+        self,
+        message: str,
+        visible_squad: str | None = None,
+        view_context: dict[str, Any] | None = None,
+        selected_players: list[dict[str, Any]] | None = None,
+    ) -> tuple[str, Team | None]:
         """What the model gets for this question: the attached team ahead of it, used up by this question
         (its block stays in the history, so follow-ups still know the team)."""
         team, self.team = self.team, None
         self.turn_lineup = None  # 실패한 앞 질문의 선발은 버린다
         self.turn_squad = None
+        self.turn_ui_actions = []
+        self.view_context = dict(view_context) if view_context else None
+        if view_context:
+            self.last_panel_context = dict(view_context)
+            if view_context.get("coach"):
+                self.last_coach = str(view_context["coach"])
         if self.squad:  # "WG 말고 UC로" 같은 이어지는 바람이 앞 조건(예산 등)을 잃지 않게
             message += f"\n\n(앞서 짠 스쿼드의 recommend_squad 인자: {json.dumps(self.squad, ensure_ascii=False)})"
             if self.before:
@@ -308,11 +353,32 @@ class _Session:
                 message += "\n[되돌릴 스쿼드: " + json.dumps(self.before_lineup, ensure_ascii=False) + "]"
         if team and (view := attached_view(team)):
             self.views[view["ref"]] = view
+        ctx_headers: list[str] = []
         if self.views:
             choices = [{"ref": ref, "팀": ("추천 · " if v.get("recommended") else "") + v["title"], **({"화면에 열림": True} if ref == visible_squad else {})}
                        for ref, v in self.views.items()]
-            message = "[열 수 있는 스쿼드] " + json.dumps(choices, ensure_ascii=False) + "\n\n" + message
-        return (f"{team.for_model()}\n\n{message}" if team else message), team
+            ctx_headers.append("[열 수 있는 스쿼드] " + json.dumps(choices, ensure_ascii=False))
+        if view_context and self.attached and not team:
+            att_mode = "감독모드" if self.attached.mode == "manager" else "공식경기"
+            att_color = ", ".join(self.attached.colors[:1]) if self.attached.colors else "팀컬러 미상"
+            ctx_headers.append(f"[기준 팀(고정): {self.attached.mark}{self.attached.nickname} ({att_mode} · {self.attached.formation or '-'} · {att_color})]")
+        if view_context:
+            coords = {k: v for k, v in view_context.items() if k not in ("summary", "focus") and v is not None}
+            summary = view_context.get("summary") or f"{view_context.get('nav')} ({view_context.get('mode')})"
+            ctx_headers.append(f"[현재 화면: {summary} | {json.dumps(coords, ensure_ascii=False)}]")
+            if focus := view_context.get("focus"):
+                t_bit = f", target={focus['target']}" if focus.get("target") else ""
+                ctx_headers.append(f"[콕 집은 통계: {focus.get('label')} (section={focus.get('section')}{t_bit})]")
+        blocks: list[str] = []
+        if team:
+            blocks.append(team.for_model())
+        if selected_players:
+            blocks.append(_format_selected_players(selected_players))
+        if ctx_headers:
+            blocks.append("\n".join(ctx_headers))
+        if blocks:
+            message = "\n\n".join(blocks) + "\n\n" + message
+        return message, team
 
     def bot(self, key: str, make: Callable[[], Any]) -> Any:
         entry = self.bots.get(key)
@@ -342,6 +408,7 @@ class _TraceLog:
     def __init__(self) -> None:
         self.started, self.lines, self.answer = time.monotonic(), [], None
         self.panels: list[dict[str, Any]] = []  # 첫 질문 캐시에 답과 함께 남기는 패널 이벤트
+        self.ui_actions: list[dict[str, Any]] = []  # 첫 질문 캐시에 함께 남기는 화면 전환 이벤트
         self.comparison: dict[str, Any] | None = None
         self.sent = ""  # 사용자에게 보낸 답 글 (끊긴 질문도 어디까지 썼는지 남긴다)
 
@@ -437,10 +504,15 @@ def _relay(stream: Any, trace: bool, keep: _TraceLog | None = None, session: _Se
             line = {"kind": "thought", "text": piece.text}
         elif isinstance(piece, ToolResult):
             line = {"kind": "result", "name": piece.name, "ok": piece.ok and (piece.result or {}).get("ok", True), "text": piece.preview}
+            if piece.name == "get_card_reviews":
+                source = (piece.result or {}).get("source")
+                if line["ok"] and isinstance(source, str) and source.startswith("https://"):
+                    line["url"] = source
+                    yield _event(type="links", urls=[], review_source=source, **extra)
+            elif piece.ok and piece.result and (urls := _URL.findall(json.dumps(piece.result, ensure_ascii=False))):
+                yield _event(type="links", urls=sorted(set(urls)), **extra)
             if piece.name == "escalate" and piece.result and piece.result.get("steps"):
                 line["steps"] = piece.result["steps"]
-            if piece.ok and piece.result and (urls := _URL.findall(json.dumps(piece.result, ensure_ascii=False))):
-                yield _event(type="links", urls=sorted(set(urls)), **extra)  # 답의 링크는 도구 결과에 있던 주소만 누를 수 있게
             if piece.run_ms is not None:
                 line.update(run_ms=piece.run_ms, db_wait_ms=piece.db_wait_ms, format_ms=piece.format_ms)
             if piece.ok and piece.name in SQUAD_TOOLS and piece.result and piece.result.get("ok", True):  # 짜는 중인 스쿼드도 왼쪽 칸에 바로 그린다
@@ -463,8 +535,22 @@ def _relay(stream: Any, trace: bool, keep: _TraceLog | None = None, session: _Se
                         panel = {**view, "open": result.get("panel_open", True)}
                         keep.panels.append(panel)
                         yield _event(type="squad", **panel, **extra)
+                elif piece.name == "get_ranker_profile" and result.get("lineup"):
+                    who = f"{result['rank']}위 {result['nickname']}" if result.get("nickname") else f"{result['rank']}위 랭커"
+                    view = recorded_view(who, result["lineup"], result.get("played_formation"), result.get("team_color"))
+                    if view:
+                        session.views[view["ref"]] = view
+                        panel = {**view, "open": result.get("panel_open", True)}
+                        keep.panels.append(panel)
+                        yield _event(type="squad", **panel, **extra)
                 elif piece.name == "show_squad" and (view := session.views.get(result.get("ref"))):
                     yield _event(type="squad", open=True, **view, **extra)
+            if session and piece.ok and session.turn_ui_actions:
+                for act in session.turn_ui_actions:
+                    if "coach_data" not in act:
+                        keep.ui_actions.append(act)
+                    yield _event(type="ui_action", **act, **extra)
+                session.turn_ui_actions.clear()
         else:
             if not started:
                 started = True
@@ -474,7 +560,7 @@ def _relay(stream: Any, trace: bool, keep: _TraceLog | None = None, session: _Se
         if line:
             keep.add(**line)
             if trace and line["kind"] == "result":  # 도구는 이름·성공 여부만 (인자·결과는 /admin에만)
-                yield _event(type="trace", kind="result", name=line["name"], ok=line["ok"], **extra)
+                yield _event(type="trace", kind="result", name=line["name"], ok=line["ok"], **({"url": line["url"]} if line.get("url") else {}), **extra)
             elif trace and line["kind"] == "thought":  # 모델의 생각은 그대로
                 yield _event(type="trace", kind="thought", text=line["text"], **extra)
 
@@ -598,8 +684,308 @@ class Visit(BaseModel):
     ref: str = Field(default="", max_length=300)  # document.referrer (서버가 호스트만 남긴다). 비콘의 Referer 헤더는 늘 이 사이트라서 쓸 수 없다
 
 
+SITE_FEATURES: dict[str, dict[str, Any]] = {
+    "home": {
+        "label": "홈 (랭커 분포)",
+        "summary": "공식경기·감독모드 상위 10,000명 랭커의 포메이션·팀컬러 사용률, 승률, 베스트11, 구단가치 범위별 통계를 확인합니다.",
+        "sub_tabs": {"formation": "포메이션 분포", "team": "팀컬러 분포"},
+    },
+    "record": {
+        "label": "전적검색",
+        "summary": "구단주 닉네임으로 공식경기·감독모드 티어(최고/현재), 30일 ELO 추이, 최근 15경기 득실점 경로·패스·최다 득점자·선발 스쿼드를 봅니다.",
+    },
+    "tools": {
+        "label": "편의 기능",
+        "summary": "이적시장 수수료 계산기(PC방·TOP CLASS·쿠폰)와 선수 스탯 집중훈련 계산기를 제공합니다.",
+        "sub_tabs": {"fee": "수수료 계산기", "training": "집중훈련 계산기"},
+    },
+    "efficiency": {
+        "label": "효율 분석",
+        "summary": "강화 단계별 회수율/기대 손익 시뮬레이터와 넥슨 공식 확률표 기반 웹상점 패키지 효율(기댓값·중간값·상/하위 10%) 순위를 봅니다.",
+        "sub_tabs": {"upgrade": "강화 효율", "shop": "상점 효율"},
+    },
+}
+
+
+def _format_sv_label(sv_min: int | None, sv_max: int | None) -> str:
+    if sv_min is None and sv_max is None:
+        return ""
+    if sv_min is None:
+        return f"{sv_max:,}억 미만"
+    if sv_max is None:
+        return f"{sv_min:,}억 이상"
+    return f"{sv_min:,}억 ~ {sv_max:,}억"
+
+
+def _tool_sv_eok(tool_input: dict[str, Any]) -> tuple[int | None, int | None]:
+    try:
+        lo_bp, hi_bp = _parse_squad_value_range(tool_input.get("squad_value_min"), tool_input.get("squad_value_max"))
+    except ToolError:
+        return None, None
+    sv_min = round(lo_bp / 100_000_000) if lo_bp is not None else None
+    sv_max = round(hi_bp / 100_000_000) if hi_bp is not None else None
+    if sv_min is not None and not (0 <= sv_min <= 100_000):
+        sv_min = None
+    if sv_max is not None and not (1 <= sv_max <= 100_000):
+        sv_max = None
+    if sv_min is not None and sv_max is not None and sv_min >= sv_max:
+        return None, None
+    return sv_min, sv_max
+
+
+def _fmt_attached_price(v: int | str | None) -> str | None:
+    if isinstance(v, bool) or v is None:
+        return None
+    if isinstance(v, (int, float)):
+        iv = round(v)
+        return format_bp(iv) if iv > 0 else None
+    s = str(v).strip()
+    return s[:30] if s else None
+
+
+def _selected_players_summary(selected: list[dict[str, Any]] | None) -> str | None:
+    if not selected:
+        return None
+    bits: list[str] = []
+    for p in selected[:4]:
+        head = " ".join(
+            part for part in (
+                p.get("season"),
+                p.get("name"),
+                f"+{p['grade']}" if p.get("grade") else None,
+            ) if part
+        )
+        t = p.get("team") or {}
+        src = t.get("title") or t.get("source")
+        bits.append(f"{head} ({src})" if src else head)
+    return ("선택 선수: " + ", ".join(b for b in bits if b)) if bits else None
+
+
+def _format_player_meta(p: dict[str, Any]) -> list[str]:
+    meta: list[str] = []
+    if p.get("season"):
+        meta.append(str(p["season"]))
+    if p.get("grade"):
+        meta.append(f"{p['grade']}강")
+    if p.get("salary") is not None:
+        meta.append(f"급여 {p['salary']}")
+    if price_txt := _fmt_attached_price(p.get("price")):
+        meta.append(price_txt)
+    if p.get("ovr") is not None:
+        meta.append(f"OVR {p['ovr']}")
+    if p.get("rating") is not None:
+        r = p["rating"]
+        meta.append(f"평점 {r:.1f}" if isinstance(r, (int, float)) else f"평점 {r}")
+    if p.get("owned"):
+        meta.append("보유 카드")
+    return meta
+
+
+def _format_selected_players(selected: list[dict[str, Any]]) -> str:
+    raw_players: list[tuple[str, dict[str, Any] | None]] = []
+    teams: list[tuple[tuple[Any, ...], dict[str, Any], list[dict[str, Any]]]] = []
+    team_index: dict[tuple[Any, ...], int] = {}
+
+    for p in selected:
+        pos = p.get("position")
+        name = p.get("name") or "?"
+        head = f"- {pos} {name}" if pos else f"- {name}"
+        meta = _format_player_meta(p)
+        line = f"{head} ({', '.join(meta)})" if meta else head
+        t = p.get("team")
+        if t:
+            lineup = t.get("lineup") or []
+            key = (
+                t.get("source"),
+                t.get("title"),
+                t.get("mode"),
+                t.get("formation"),
+                t.get("team_color"),
+                t.get("nickname"),
+                tuple((m.get("sp_id"), m.get("name"), m.get("position")) for m in lineup),
+            )
+            idx = team_index.get(key)
+            if idx is None:
+                team_index[key] = len(teams)
+                teams.append((key, t, [p]))
+            else:
+                teams[idx][2].append(p)
+        raw_players.append((line, t))
+
+    multi_teams = len(teams) > 1
+    player_lines = [
+        f"{line} ({t.get('title') or t.get('source')})" if (multi_teams and t and (t.get("title") or t.get("source"))) else line
+        for line, t in raw_players
+    ]
+    player_block = "[선택한 선수]\n" + "\n".join(player_lines) + "\n[/선택한 선수]"
+
+    team_blocks: list[str] = []
+    for _, t, chosen in teams:
+        head_bits = [
+            t.get("source"),
+            t.get("title") if t.get("title") != t.get("source") else None,
+            "감독모드" if t.get("mode") == "manager" else None,
+            t.get("formation"),
+            f"팀컬러 {t['team_color']}" if t.get("team_color") else None,
+            f"총 급여 {t['salary']}" if t.get("salary") is not None else None,
+        ]
+        if price_txt := _fmt_attached_price(t.get("price")):
+            head_bits.append(f"총액 {price_txt}")
+        elif sv_txt := _fmt_attached_price(t.get("squad_value")):
+            head_bits.append(f"구단가치 {sv_txt}")
+        mate_strs: list[str] = []
+        for m in t.get("lineup") or []:
+            m_pos = m.get("position")
+            m_name = m.get("name") or "?"
+            m_head = f"{m_pos} {m_name}" if m_pos else m_name
+            is_chosen = any(
+                (
+                    m.get("sp_id") is not None
+                    and sp.get("sp_id") is not None
+                    and (m.get("sp_id"), m.get("position")) == (sp.get("sp_id"), sp.get("position"))
+                )
+                or (
+                    (m.get("sp_id") is None or sp.get("sp_id") is None)
+                    and (m.get("name"), m.get("season"), m.get("position"))
+                    == (sp.get("name"), sp.get("season"), sp.get("position"))
+                )
+                for sp in chosen
+            )
+            tags = [part for part in (m.get("season"), "선택" if is_chosen else None) if part]
+            mate_strs.append(f"{m_head}({', '.join(tags)})" if tags else m_head)
+        head_str = " · ".join(str(b) for b in head_bits if b)
+        block = f"[참고 팀 컨텍스트: {head_str}]"
+        if mate_strs:
+            block += "\n함께 뛰는 선발: " + ", ".join(mate_strs)
+        block += "\n[/참고 팀 컨텍스트]"
+        team_blocks.append(block)
+
+    return "\n\n".join([*team_blocks, player_block])
+
+
+def _coach_for_model(payload: dict[str, Any], focus_section: str | None = None) -> dict[str, Any]:
+    stats = payload.get("stats") or {}
+    sq = payload.get("squad") or {}
+    compact_squad = None
+    if sq.get("players"):
+        compact_squad = {
+            "source": sq.get("source"),
+            "formation": sq.get("formation"),
+            "salary": sq.get("salary"),
+            "price": sq.get("price"),
+            "colors": sq.get("colors") or [],
+            "players": [
+                {k: p[k] for k in ("name", "season", "position", "grade", "rating") if p.get(k) is not None}
+                for p in sq["players"]
+            ],
+        }
+    compact_stats = None
+    if stats:
+        compact_stats = {
+            "matches": stats.get("matches"),
+            "period": stats.get("period"),
+            "record": stats.get("record"),
+            "possession_avg": stats.get("possession_avg"),
+            "goals": stats.get("goals"),
+            "passing": stats.get("passing"),
+            "defence": stats.get("defence"),
+            "top_scorers": stats.get("top_scorers"),
+            "recent_matches": (stats.get("recent_matches") or [])[:10],
+        }
+    out: dict[str, Any] = {
+        "ok": True,
+        "nickname": payload.get("nickname"),
+        "mode": "감독모드" if payload.get("mode") == "manager" else "공식경기",
+        "level": payload.get("level"),
+        "note": payload.get("note"),
+        "current_tier": payload.get("current_tier"),
+        "max_tier": payload.get("max_tier"),
+        "summary_30d": payload.get("summary_30d"),
+        "season_history": (payload.get("season_history") or [])[:5],
+        "stats": compact_stats,
+        "squad": compact_squad,
+    }
+    if focus_section:
+        goals = (compact_stats or {}).get("goals") or {}
+        focus_map = {
+            "concede_routes": goals.get("실점 경로"),
+            "score_routes": goals.get("득점 경로"),
+            "passing": {"passing": (compact_stats or {}).get("passing"), "defence": (compact_stats or {}).get("defence")},
+            "scorers": (compact_stats or {}).get("top_scorers"),
+            "recent_matches": (compact_stats or {}).get("recent_matches"),
+            "coach_squad": compact_squad,
+        }
+        out["focused_section"] = focus_section
+        if focus_section in focus_map:
+            out["focused_data"] = focus_map[focus_section]
+    return out
+
+
+class ViewFocus(BaseModel):
+    section: str = Field(min_length=1, max_length=40)
+    label: str = Field(min_length=1, max_length=80)
+    target: str | None = Field(default=None, max_length=80)
+
+
+class ViewContext(BaseModel):
+    nav: Literal["home", "record", "tools", "efficiency"] = "home"
+    mode: RankingMode = "official"
+    dist_mode: Literal["formation", "team"] | None = None
+    sv_min: int | None = Field(default=None, ge=0, le=100_000)
+    sv_max: int | None = Field(default=None, ge=1, le=100_000)
+    selected: str | None = Field(default=None, max_length=60)
+    coach: str | None = Field(default=None, max_length=40)
+    sub_tab: str | None = Field(default=None, max_length=24)
+    focus: ViewFocus | None = None
+    summary: str | None = Field(default=None, max_length=160)
+
+
+class AttachedSquadMember(BaseModel):
+    sp_id: int | None = None
+    name: str = Field(min_length=1, max_length=60)
+    season: str | None = Field(default=None, max_length=40)
+    position: str | None = Field(default=None, max_length=12)
+    grade: int | None = Field(default=None, ge=1, le=13)
+    salary: int | None = Field(default=None, ge=0, le=99)
+    price: int | str | None = None
+    ovr: int | None = Field(default=None, ge=1, le=200)
+    rating: float | None = None
+    owned: bool | None = None
+
+
+class AttachedTeamContext(BaseModel):
+    source: str = Field(min_length=1, max_length=40)
+    title: str | None = Field(default=None, max_length=100)
+    mode: RankingMode | None = None
+    nickname: str | None = Field(default=None, max_length=40)
+    formation: str | None = Field(default=None, max_length=20)
+    team_color: str | None = Field(default=None, max_length=120)
+    salary: int | None = Field(default=None, ge=0, le=999)
+    price: int | str | None = None
+    squad_value: int | str | None = None
+    ref: str | None = Field(default=None, max_length=64)
+    lineup: list[AttachedSquadMember] = Field(default_factory=list, max_length=18)
+
+
+class AttachedPlayer(BaseModel):
+    sp_id: int | None = None
+    pid: int | None = None
+    name: str = Field(min_length=1, max_length=60)
+    season: str | None = Field(default=None, max_length=40)
+    position: str | None = Field(default=None, max_length=12)
+    grade: int | None = Field(default=None, ge=1, le=13)
+    salary: int | None = Field(default=None, ge=0, le=99)
+    price: int | str | None = None
+    ovr: int | None = Field(default=None, ge=1, le=200)
+    rating: float | None = None
+    owned: bool | None = None
+    team: AttachedTeamContext | None = None
+
+
 class ChatRequest(BaseModel):
     visible_squad: str | None = Field(default=None, max_length=64)
+    view_context: ViewContext | None = None
+    selected_players: list[AttachedPlayer] | None = Field(default=None, max_length=4)
     message: str = Field(min_length=1, max_length=500)
     session_id: str | None = Field(default=None, max_length=64)
     # auto(/model 없이: Jev 판단으로 GPT-6 Luna 생각 끔·켬) · deep(DeepSeek 생각 끔) · deep_r(DeepSeek + think)
@@ -609,8 +995,15 @@ class ChatRequest(BaseModel):
 
 
 def _open_readonly(db_path: Path) -> sqlite3.Connection:
-    # 웹은 조회만 한다. 테이블(CREATE IF NOT EXISTS)은 쓰기 연결로 한 번 보장한 뒤 읽기 전용으로 연다
-    Toolbox(sqlite3.connect(str(db_path))).conn.close()
+    # 웹은 조회만 한다. 테이블·인덱스·마이그레이션(season_archive, ranker_stats.match_type)은 쓰기 연결로 보장한 뒤 읽기 전용으로 연다
+    Storage(db_path).close()
+    w = sqlite3.connect(str(db_path))
+    try:
+        ensure_ranker_stats_schema(w)
+        Toolbox(w).conn.close()
+    except Exception:
+        w.close()
+        raise
     return sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, check_same_thread=False)
 
 
@@ -621,11 +1014,16 @@ def create_app(
     limit: RateLimit | None = None,
     chat_log: ChatLog | None = None,
     admin_key: str | None = None,
+    shop_catalog_path: Path | None = None,
+    shop_prob_path: Path | None = None,
 ) -> FastAPI:
     """`admin_key` (기본: 환경 변수 ADMIN_KEY) 가 있으면 /admin 에서 답변 기록을 볼 수 있다.
     환경 변수 BETA_KEY_HASHES (쉼표로 구분한 키 SHA-256, 없으면 베타 꺼짐)·BETA_PER_DAY (키당 하루 질문, 30)·BETA_CLOSED (1이면 질문 거절)로
     클로즈드 베타, CHAT_TOTAL_PER_DAY로 서비스 전체 하루 질문 수(300)."""
     db_path = Path(db_path)
+    shop_cat = Path(shop_catalog_path) if shop_catalog_path is not None else DEFAULT_SHOP_CATALOG
+    shop_prob = Path(shop_prob_path) if shop_prob_path is not None else DEFAULT_SHOP_PROBABILITIES
+    shop_lock = threading.Lock()
     limit = limit or RateLimit(total_per_day=int(os.environ.get("CHAT_TOTAL_PER_DAY", "300")))
     admin_key = admin_key if admin_key is not None else os.environ.get("ADMIN_KEY", "")
     beta = BetaGate(os.environ.get("BETA_KEY_HASHES", "").split(","), int(os.environ.get("BETA_PER_DAY", "30")), os.environ.get("BETA_CLOSED") == "1", admin_key=admin_key,
@@ -660,7 +1058,10 @@ def create_app(
             return labs_used[ident]
     feedback_limit = HourlyLimit(FEEDBACK_PER_HOUR)
     visit_limit = HourlyLimit(VISIT_PER_HOUR)
+    COACH_PER_HOUR = 30
     teams: dict[str, tuple[float, Team]] = {}  # 닉네임 → (가져온 시각, 팀)
+    coaches: OrderedDict[tuple[str, str], tuple[float, dict[str, Any]]] = OrderedDict()
+    coach_limit = HourlyLimit(COACH_PER_HOUR)
     team_lock = _NEXON_LOCK  # 넥슨 API 클라이언트는 한 번에 하나씩 (플레이스타일 분석과 같이 쓴다)
     squads: OrderedDict[str, tuple[str, dict[str, Any]]] = OrderedDict()  # 답 id → 그 답의 스쿼드 도구 호출 (최근 것만)
     restored = threading.Lock()  # 첫 베타 질문에서 한 번만 오늘 기록으로 키별 카운터를 채운다 (잡은 채로 둠 = 끝)
@@ -742,6 +1143,16 @@ def create_app(
                 content, is_error = toolbox.run(name, tool_input)
             if is_error:
                 raise HTTPException(status_code=400, detail=json.loads(content)["error"])
+            pages.put(key, content, expected_version=version)
+        return json.loads(content)
+
+    def cached_query(name: str, params_obj: dict[str, Any], fn: Callable[[], Any]) -> Any:
+        key = name + json.dumps(params_obj, ensure_ascii=False, sort_keys=True)
+        if (content := pages.get(key)) is None:
+            version = pages.version
+            with lock:
+                data = fn()
+            content = json.dumps(data, ensure_ascii=False)
             pages.put(key, content, expected_version=version)
         return json.loads(content)
 
@@ -857,6 +1268,574 @@ def create_app(
         """팀컬러 하나의 종합 정보 (사용률·승률·포메이션·순위 구간·최상위 랭커 스쿼드·베스트 11)."""
         return tool("get_team_color_overview", {"team_color": name, **_panel_args(mode, squad_value, sv_min, sv_max)})
 
+    def _resolve_scope_args(
+        mode: RankingMode,
+        squad_value: ValueBand,
+        sv_min: int | None,
+        sv_max: int | None,
+        team_color: str | None = None,
+        formation: str | None = None,
+    ) -> tuple[str, int, str | None, int | None, int | None]:
+        p = _panel_args(mode, squad_value, sv_min, sv_max)
+        db_mode = MODES[mode]
+        tc_id = ALL_RANKERS
+        if team_color:
+            try:
+                tc_id, _ = toolbox._scope(team_color)
+            except ToolError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from None
+        fm = normalize_formation(formation) if formation else None
+        return db_mode, tc_id, fm, p.get("squad_value_min"), p.get("squad_value_max")
+
+    @app.get("/api/rankers")
+    def api_rankers(
+        mode: RankingMode = Query(default="official"),
+        nickname: str | None = Query(default=None, max_length=40),
+        team_color: str | None = Query(default=None, max_length=40),
+        formation: str | None = Query(default=None, max_length=20),
+        tier: str | None = Query(default=None, max_length=30),
+        squad_value: ValueBand = Query(default=""),
+        sv_min: int | None = Query(default=None, ge=0, le=100_000),
+        sv_max: int | None = Query(default=None, ge=1, le=100_000),
+        rank_min: int | None = Query(default=None, ge=1, le=100_000),
+        rank_max: int | None = Query(default=None, ge=1, le=100_000),
+        sort_by: Literal["rank", "elo", "win_rate", "squad_value", "games"] = Query(default="rank"),
+        order: Literal["asc", "desc"] | None = Query(default=None),
+        page: int = Query(default=1, ge=1, le=1000),
+        size: int = Query(default=20, ge=1, le=100),
+    ) -> dict[str, Any]:
+        """구단주 랭킹 검색·필터·정렬 (백분위 포함)."""
+        db_mode, tc_id, fm, lo, hi = _resolve_scope_args(mode, squad_value, sv_min, sv_max, team_color, formation)
+        tier_icon = resolve_tier_icon(tier) if tier else None
+        if tier and tier_icon is None:
+            raise HTTPException(status_code=400, detail=f"알 수 없는 등급이에요: {tier}")
+        key_args = {
+            "mode": db_mode, "nickname": nickname or None, "tc": tc_id, "fm": fm, "tier": tier_icon,
+            "lo": lo, "hi": hi, "rmin": rank_min, "rmax": rank_max,
+            "sort_by": sort_by, "order": order, "page": page, "size": size,
+        }
+        return cached_query(
+            "api_rankers",
+            key_args,
+            lambda: search_rankers(
+                conn, mode=db_mode, nickname=nickname, team_color_id=tc_id, formation=fm,
+                tier_icon=tier_icon, squad_value_min=lo, squad_value_max=hi,
+                rank_min=rank_min, rank_max=rank_max, sort_by=sort_by, order=order, page=page, size=size,
+            ),
+        )
+
+    @app.get("/api/ranker")
+    def api_ranker(
+        mode: RankingMode = Query(default="official"),
+        nickname: str | None = Query(default=None, max_length=40),
+        rank: int | None = Query(default=None, ge=1, le=100_000),
+    ) -> dict[str, Any]:
+        """구단주 개인 프로필·백분위·30일 ELO 추이·시즌 이력·스쿼드."""
+        if rank is None and not (nickname and nickname.strip()):
+            raise HTTPException(status_code=400, detail="nickname 또는 rank가 필요해요.")
+        db_mode = MODES[mode]
+        out = cached_query(
+            "api_ranker",
+            {"mode": db_mode, "nickname": nickname.strip() if nickname else None, "rank": rank},
+            lambda: ranker_profile(conn, nickname=nickname, rank=rank, mode=db_mode),
+        )
+        if out is None:
+            raise HTTPException(status_code=404, detail="해당 구단주의 랭킹 기록을 찾지 못했어요.")
+        return out
+
+    @app.get("/api/ranker-picks")
+    def api_ranker_picks(
+        mode: RankingMode = Query(default="official"),
+        team_color: str | None = Query(default=None, max_length=40),
+        formation: str | None = Query(default=None, max_length=20),
+        role: str | None = Query(default=None, max_length=20),
+        squad_value: ValueBand = Query(default=""),
+        sv_min: int | None = Query(default=None, ge=0, le=100_000),
+        sv_max: int | None = Query(default=None, ge=1, le=100_000),
+        limit: int = Query(default=15, ge=1, le=50),
+    ) -> dict[str, Any]:
+        """포지션별·팀컬러·포메이션·구단가치별 랭커 픽률."""
+        db_mode, tc_id, fm, lo, hi = _resolve_scope_args(mode, squad_value, sv_min, sv_max, team_color, formation)
+        return cached_query(
+            "api_ranker_picks",
+            {"mode": db_mode, "tc": tc_id, "fm": fm, "role": role, "lo": lo, "hi": hi, "limit": limit},
+            lambda: position_picks(
+                conn, mode=db_mode, team_color_id=tc_id, formation=fm, role=role,
+                squad_value_min=lo, squad_value_max=hi, limit=limit,
+            ),
+        )
+
+    @app.get("/api/tiers")
+    def api_tiers(
+        mode: RankingMode = Query(default="official"),
+        team_color: str | None = Query(default=None, max_length=40),
+        formation: str | None = Query(default=None, max_length=20),
+        squad_value: ValueBand = Query(default=""),
+        sv_min: int | None = Query(default=None, ge=0, le=100_000),
+        sv_max: int | None = Query(default=None, ge=1, le=100_000),
+    ) -> dict[str, Any]:
+        """등급별 분포 및 ELO·순위 컷라인."""
+        db_mode, tc_id, fm, lo, hi = _resolve_scope_args(mode, squad_value, sv_min, sv_max, team_color, formation)
+        return cached_query(
+            "api_tiers",
+            {"mode": db_mode, "tc": tc_id, "fm": fm, "lo": lo, "hi": hi},
+            lambda: tier_cutlines(conn, mode=db_mode, team_color_id=tc_id, formation=fm, squad_value_min=lo, squad_value_max=hi),
+        )
+
+    def _season_imgs(sp_ids: list[int]) -> dict[int, str]:
+        sids = sorted({sp // 1_000_000 for sp in sp_ids})
+        if not sids:
+            return {}
+        marks = ",".join("?" * len(sids))
+        try:
+            return {
+                int(sid): img
+                for sid, img in conn.execute(
+                    f"SELECT season_id, season_img FROM meta_season WHERE season_id IN ({marks}) AND season_img IS NOT NULL",
+                    sids,
+                )
+            }
+        except sqlite3.OperationalError:
+            return {}
+
+    def _pitch_players_from_team_lineup(lineup: list[dict[str, Any]], ratings: dict[int, float] | None = None) -> list[dict[str, Any]]:
+        imgs = _season_imgs([int(p["sp_id"]) for p in lineup])
+        out = []
+        for p in lineup:
+            sp = int(p["sp_id"])
+            out.append({
+                "sp_id": sp,
+                "pid": sp % 1_000_000,
+                "position": int(p["code"]),
+                "name": p["player"],
+                "season": p.get("season"),
+                "season_img": imgs.get(sp // 1_000_000),
+                "grade": p.get("grade"),
+                "salary": p.get("salary"),
+                "price": p.get("price"),
+                **({"rating": ratings[sp]} if ratings and sp in ratings else {}),
+            })
+        return out
+
+    def _db_ranker_squad_view(rp: dict[str, Any] | None) -> dict[str, Any] | None:
+        sq = (rp or {}).get("squad")
+        if not sq or not sq.get("lineup"):
+            return None
+        lineup = sq["lineup"]
+        imgs = _season_imgs([int(p["sp_id"]) for p in lineup])
+        salaries: dict[int, int] = {}
+        prices: dict[tuple[int, int], int] = {}
+        sp_ids = [int(p["sp_id"]) for p in lineup]
+        marks = ",".join("?" * len(sp_ids))
+        try:
+            for sp, sal in conn.execute(f"SELECT spid, salary FROM card WHERE spid IN ({marks})", sp_ids):
+                if sal is not None:
+                    salaries[int(sp)] = int(sal)
+            for sp, gr, pr in conn.execute(
+                f"SELECT spid, grade, price FROM card_price_latest WHERE spid IN ({marks}) AND price IS NOT NULL", sp_ids
+            ):
+                prices[(int(sp), int(gr))] = int(pr)
+        except sqlite3.OperationalError:
+            pass
+        from ..market.money import format_bp
+
+        players = []
+        total_sal = 0
+        total_bp = 0
+        for p in lineup:
+            sp = int(p["sp_id"])
+            gr = int(p.get("grade") or 1)
+            sal = salaries.get(sp)
+            bp = prices.get((sp, gr))
+            if sal is not None:
+                total_sal += sal
+            if bp is not None:
+                total_bp += bp
+            players.append({
+                "sp_id": sp,
+                "pid": sp % 1_000_000,
+                "position": int(p["code"]),
+                "name": p["player"],
+                "season": p.get("season"),
+                "season_img": imgs.get(sp // 1_000_000),
+                "grade": gr,
+                "salary": sal,
+                "price": format_bp(bp) if bp else None,
+            })
+        return {
+            "formation": sq.get("played_formation") or sq.get("formation"),
+            "source": "랭커 수집",
+            "played_at": sq.get("data_as_of"),
+            "salary": total_sal or None,
+            "price": format_bp(total_bp) if total_bp else None,
+            "colors": [sq["team_color"]] if sq.get("team_color") else [],
+            "players": players,
+        }
+
+    def _fetch_coach_data(
+        nick: str,
+        mode: RankingMode = "official",
+        *,
+        visitor: str | None = None,
+    ) -> dict[str, Any]:
+        from ..openapi.errors import NotFoundError
+        from ..pipeline.formation import FormationTable
+        from ..pipeline.squads import match_id_time
+        from ..pipeline.store import parse_match_date
+        from .playstyle import player_names, recent_matches, summarize
+        from .team import _lineup, _team_colors, _totals
+
+        clean_nick = (nick or "").strip()
+        if not clean_nick:
+            raise HTTPException(status_code=400, detail="구단주명을 입력해 주세요.")
+        db_mode = MODES[mode]
+        cache_key = (mode, clean_nick.lower())
+        now_ts = time.time()
+        with lock:
+            hit = coaches.get(cache_key)
+            if hit and now_ts - hit[0] < TEAM_CACHE_SECONDS:
+                coaches.move_to_end(cache_key)
+                return hit[1]
+            try:
+                rp = ranker_profile(conn, nickname=clean_nick, mode=db_mode)
+            except sqlite3.OperationalError:
+                rp = None
+
+        resolved_nick = (rp or {}).get("nickname") or clean_nick
+        level: int | None = ((rp or {}).get("current") or {}).get("level")
+        max_div_all: dict[str, dict[str, Any]] = {}
+        stats: dict[str, Any] | None = None
+        live_squad: dict[str, Any] | None = None
+        live_api = False
+        note: str | None = None
+
+        if os.environ.get("NEXON_API_KEY"):
+            if visitor is not None and not coach_limit.check(visitor):
+                raise HTTPException(status_code=429, detail=f"전적검색은 1시간에 {COACH_PER_HOUR}번까지 할 수 있어요.")
+            try:
+                with team_lock:
+                    api = _nexon()
+                    ouid = api.get_ouid(clean_nick)
+                    try:
+                        basic = api.user_basic(ouid) or {}
+                        if basic.get("nickname"):
+                            resolved_nick = str(basic["nickname"])
+                        if basic.get("level") is not None:
+                            level = int(basic["level"])
+                    except Exception:
+                        pass
+                    try:
+                        for item in api.user_maxdivision(ouid) or []:
+                            mt = item.get("matchType")
+                            m_key = "manager" if mt == MANAGER_MATCH_TYPE else "official" if mt == 50 else None
+                            if not m_key:
+                                continue
+                            div_id = item.get("division")
+                            t_icon = resolve_tier_icon(div_id)
+                            max_div_all[m_key] = {
+                                "division_id": div_id,
+                                "division": division_name(div_id) or str(div_id or "-"),
+                                "tier_icon": t_icon,
+                                "tier_icon_url": tier_icon_url(t_icon, mode=m_key),
+                                "date": (item.get("achievementDate") or "")[:10] or None,
+                            }
+                    except Exception:
+                        pass
+                    match_refs = recent_matches(api, ouid, mode=mode)[:15]
+                    details: list[tuple[str, dict[str, Any]]] = []
+                    for mid, kind in match_refs:
+                        try:
+                            details.append((kind, api.match_detail(mid)))
+                        except Exception:
+                            continue
+                live_api = True
+                sp_ids = {
+                    int(p["spId"])
+                    for _, d in details
+                    for i in d.get("matchInfo") or []
+                    if i.get("ouid") == ouid
+                    for p in i.get("player") or []
+                }
+                with lock:
+                    names = player_names(conn, sorted(sp_ids))
+                    stats = summarize(ouid, details, names, mode=mode, recent_limit=15)
+                    for kind, d in details:
+                        info = next((i for i in d.get("matchInfo") or [] if i.get("ouid") == ouid), None)
+                        raw_players = (info or {}).get("player") or []
+                        starters = [
+                            (int(p["spId"]), int(p["spPosition"]), max(1, int(p.get("spGrade") or 1)))
+                            for p in raw_players
+                            if int(p.get("spPosition", -1)) != SUB
+                        ]
+                        if not starters:
+                            continue
+                        ratings = {
+                            int(p["spId"]): float((p.get("status") or {}).get("spRating"))
+                            for p in raw_players
+                            if (p.get("status") or {}).get("spRating") is not None
+                        }
+                        lineup = _lineup(conn, starters)
+                        totals = _totals(lineup)
+                        colors = _team_colors(conn, toolbox.catalog, toolbox.team_color_info, lineup)
+                        played_dt = parse_match_date(d["matchDate"]) if d.get("matchDate") else match_id_time(d.get("matchId") or "")
+                        live_squad = {
+                            "formation": FormationTable.load().infer(pos for _, pos, _ in starters),
+                            "source": kind,
+                            "played_at": played_dt.astimezone(KST).isoformat(timespec="minutes") if played_dt else None,
+                            "salary": totals["salary"],
+                            "price": totals["price"],
+                            "colors": colors,
+                            "players": _pitch_players_from_team_lineup(lineup, ratings),
+                        }
+                        break
+            except NotFoundError:
+                if rp is None:
+                    raise HTTPException(status_code=404, detail="이 구단주명의 유저를 찾지 못했어요.") from None
+                note = "실시간 계정을 찾지 못해 수집된 랭킹 데이터를 표시해요."
+            except Exception as exc:
+                if rp is None:
+                    log.warning("coach lookup failed: %s", exc)
+                    raise HTTPException(status_code=503, detail="넥슨 서버에서 전적을 가져오지 못했어요. 잠시 후 다시 해 주세요.") from None
+                log.warning("coach live lookup degraded to DB for %s: %s", clean_nick, exc)
+                note = "넥슨 API 응답이 지연되어 수집된 랭킹 데이터를 표시해요."
+        elif rp is None:
+            raise HTTPException(status_code=404, detail="이 구단주명의 랭킹 기록을 찾지 못했어요.")
+        else:
+            note = "랭커 수집 데이터 기준으로 표시해요."
+
+        with lock:
+            if not live_squad:
+                live_squad = _db_ranker_squad_view(rp)
+
+        cur = (rp or {}).get("current")
+        max_tier = max_div_all.get(mode)
+        if max_tier is None and cur and cur.get("best_tier"):
+            bt_icon = cur.get("best_tier_icon") or resolve_tier_icon(cur["best_tier"])
+            max_tier = {
+                "division_id": None,
+                "division": cur["best_tier"],
+                "tier_icon": bt_icon,
+                "tier_icon_url": tier_icon_url(bt_icon, mode=mode),
+                "date": None,
+            }
+
+        payload = {
+            "nickname": resolved_nick,
+            "level": level,
+            "mode": mode,
+            "live_api": live_api,
+            "current_tier": {
+                "tier": cur["tier"],
+                "tier_icon": cur["tier_icon"],
+                "tier_icon_url": cur.get("tier_icon_url") or tier_icon_url(cur.get("tier_icon"), mode=mode),
+                "rank": cur["rank"],
+                "elo": cur["elo"],
+                "wins": cur["wins"],
+                "draws": cur["draws"],
+                "losses": cur["losses"],
+                "win_rate": cur["win_rate"],
+                "win_rate_top_pct": cur.get("win_rate_top_pct"),
+                "squad_value": cur.get("squad_value"),
+                "squad_value_top_pct": cur.get("squad_value_top_pct"),
+                "formation": cur.get("formation"),
+                "team_color": cur.get("team_color"),
+            } if cur else None,
+            "max_tier": max_tier,
+            "max_division_all": max_div_all,
+            "history_30d": (rp or {}).get("history_30d") or [],
+            "summary_30d": (rp or {}).get("summary_30d") or {},
+            "season_history": (rp or {}).get("season_history") or [],
+            "stats": stats,
+            "squad": live_squad,
+            "note": note,
+        }
+        with lock:
+            coaches[cache_key] = (time.time(), payload)
+            while len(coaches) > MAX_SESSIONS:
+                coaches.popitem(last=False)
+        return payload
+
+    def _distribution_for_model(
+        mode: RankingMode,
+        dist_mode: str,
+        sv_min: int | None,
+        sv_max: int | None,
+        selected: str | None = None,
+    ) -> tuple[dict[str, Any], str | None]:
+        dm = "team" if dist_mode == "team" else "formation"
+        p_args = _panel_args(mode, "", sv_min, sv_max)
+        if dm == "team":
+            dist = tool("query_rankers", {"group_by": "team_color", "limit": 30, **p_args})
+            rows = dist.get("rows") or []
+            keys = [r["team_color"] for r in rows if r.get("team_color")]
+            resolved = None
+            if selected:
+                clean_sel = selected.strip()
+                resolved = next(
+                    (k for k in keys if k == clean_sel or k.removesuffix("(국가)") == clean_sel),
+                    clean_sel,
+                )
+            elif keys:
+                resolved = keys[0]
+            detail: dict[str, Any] = {}
+            if resolved:
+                try:
+                    detail = tool("get_team_color_overview", {"team_color": resolved, **p_args})
+                except HTTPException:
+                    if keys and resolved != keys[0]:
+                        resolved = keys[0]
+                        detail = tool("get_team_color_overview", {"team_color": resolved, **p_args})
+        else:
+            dist = tool("list_formations", {"team_color": None, **p_args})
+            rows = dist.get("formations") or []
+            keys = [r["formation"] for r in rows if r.get("formation")]
+            resolved = None
+            if selected:
+                norm_sel = normalize_formation(selected) or selected.strip()
+                resolved = next((k for k in keys if k == norm_sel), norm_sel)
+            elif keys:
+                resolved = keys[0]
+            detail = {}
+            if resolved:
+                try:
+                    detail = tool("get_formation_overview", {"formation": resolved, **p_args})
+                except HTTPException:
+                    if keys and resolved != keys[0]:
+                        resolved = keys[0]
+                        detail = tool("get_formation_overview", {"formation": resolved, **p_args})
+
+        def _compact_xi(xi: dict[str, Any] | None) -> dict[str, Any] | None:
+            if not xi or not xi.get("players"):
+                return xi
+            return {
+                k: v
+                for k, v in xi.items()
+                if k != "players"
+            } | {
+                "players": [
+                    {pk: p[pk] for pk in ("name", "season", "position", "role", "grade") if p.get(pk) is not None}
+                    for p in xi["players"]
+                ]
+            }
+
+        out: dict[str, Any] = {
+            "ok": True,
+            "mode": "감독모드" if mode == "manager" else "공식경기",
+            "dist_mode": dm,
+            "sv_min_eok": sv_min,
+            "sv_max_eok": sv_max,
+            "sv_label": _format_sv_label(sv_min, sv_max) or "전체",
+            "scope": dist.get("ranking_scope") or dist.get("scope"),
+            "rows": rows[:15],
+            "note": dist.get("note"),
+            "selected": resolved,
+        }
+        if detail:
+            out["detail"] = {
+                "ranking": detail.get("ranking"),
+                "matchups": detail.get("matchups"),
+                "team_colors": detail.get("team_colors"),
+                "formations": detail.get("formations"),
+                "rank_bands": detail.get("rank_bands"),
+                "best_eleven": _compact_xi(detail.get("best_eleven")),
+                "top_ranker_squad": _compact_xi(detail.get("top_ranker_squad")),
+                "note": detail.get("note"),
+            }
+        return out, resolved
+
+    @app.get("/api/coach")
+    def api_coach(
+        request: Request,
+        nickname: str = Query(min_length=1, max_length=40),
+        mode: RankingMode = Query(default="official"),
+    ) -> dict[str, Any]:
+        """구단주 전적검색 (역대 최고/현재 티어 아이콘·최근 경기·통계·30일 랭킹 추이·스쿼드)."""
+        return _fetch_coach_data(nickname, mode, visitor=_visitor(request))
+
+    @app.get("/api/cards/search")
+    def api_cards_search(
+        q: str = Query(default="", max_length=40),
+        limit: int = Query(default=15, ge=1, le=40),
+        require_detail: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        """집중훈련·강화 시뮬레이터용 선수 카드 검색."""
+        return cached_query(
+            "api_cards_search",
+            {"q": q.strip().lower(), "limit": limit, "require_detail": require_detail},
+            lambda: {"cards": search_cards_for_tools(conn, q, limit=limit, require_detail=require_detail)},
+        )
+
+    @app.get("/api/card/{spid}/training")
+    def api_card_training(spid: int) -> dict[str, Any]:
+        """집중훈련 계산기용 선수 상세 능력치·가중치·강화별 시세."""
+        out = cached_query("api_card_training", {"spid": spid}, lambda: card_training_info(conn, spid))
+        if out is None:
+            raise HTTPException(status_code=404, detail="이 선수의 세부 능력치 정보를 찾지 못했어요.")
+        return out
+
+    @app.get("/api/efficiency/upgrade")
+    def api_upgrade_efficiency(
+        grade: int = Query(default=7, ge=1, le=12),
+        sale_type: Literal["pc", "home", "use"] = Query(default="pc"),
+        top_class: bool = Query(default=True),
+        coupon: int = Query(default=40, ge=0, le=100),
+        sort: Literal["return_rate", "profit"] = Query(default="return_rate"),
+        min_price: int = Query(default=1_000_000, ge=0, le=10_000_000_000_000),
+        limit: int = Query(default=30, ge=1, le=100),
+    ) -> dict[str, Any]:
+        """강화 단계별 회수율·기대 수익률 순위."""
+        key = {
+            "grade": grade, "sale_type": sale_type, "top_class": top_class,
+            "coupon": coupon, "sort": sort, "min_price": min_price, "limit": limit,
+        }
+        return cached_query(
+            "api_upgrade_efficiency",
+            key,
+            lambda: upgrade_top(
+                conn, grade=grade, sale_type=sale_type, top_class=top_class,
+                coupon=coupon, sort=sort, min_price=min_price, limit=limit,
+            ),
+        )
+
+    @app.get("/api/efficiency/upgrade/card/{spid}")
+    def api_upgrade_card(spid: int) -> dict[str, Any]:
+        """개별 선수 강화 효율 시뮬레이터 데이터."""
+        out = cached_query("api_upgrade_card", {"spid": spid}, lambda: upgrade_card_detail(conn, spid))
+        if out is None:
+            raise HTTPException(status_code=404, detail="이 선수의 강화 시세 정보를 찾지 못했어요.")
+        return out
+
+    @app.get("/api/efficiency/shop")
+    def api_shop_efficiency(
+        category: Literal["fc", "mileage", "special"] = Query(default="fc"),
+        metric: Literal["expected", "median", "top10", "bottom10"] = Query(default="expected"),
+        per_currency: bool = Query(default=True),
+        q: str | None = Query(default=None, max_length=50),
+    ) -> dict[str, Any]:
+        """상점 효율 (기댓값·중간값·상위 10%·하위 10%)."""
+        mtime = shop_cat.stat().st_mtime_ns if shop_cat.exists() else None
+        prob_mtime = shop_prob.stat().st_mtime_ns if shop_prob.exists() else None
+        return cached_query(
+            "api_shop_efficiency",
+            {
+                "category": category,
+                "metric": metric,
+                "per_currency": per_currency,
+                "q": (q or "").strip().lower(),
+                "mtime": mtime,
+                "prob_mtime": prob_mtime,
+            },
+            lambda: query_shop_efficiency(
+                conn,
+                category=category,
+                metric=metric,
+                per_currency=per_currency,
+                q=q,
+                catalog_path=shop_cat,
+                prob_path=shop_prob,
+            ),
+        )
+
     def session_for(session_id: str) -> _Session:
         with lock:
             session = sessions.get(session_id)
@@ -866,8 +1845,18 @@ def create_app(
                 session = sessions[session_id] = _Session()
             return session
 
-    def make_bot(key: str, session: _Session | None = None) -> Callable[[], Any]:
-        tools = _SessionTools(locked_tools, session) if session else locked_tools
+    def make_bot(key: str, session: _Session | None = None, *, visitor: str | None = None) -> Callable[[], Any]:
+        tools = (
+            _SessionTools(
+                locked_tools,
+                session,
+                fetch_coach=lambda nick, m="official": _fetch_coach_data(nick, m, visitor=visitor),
+                fetch_distribution=_distribution_for_model,
+                fetch_rankers=lambda m: tool("search_rankers", {"mode": m, "limit": 10}),
+            )
+            if session
+            else locked_tools
+        )
         if key in LUNA_LABEL:
             return lambda: _luna_chat(tools, reasoning=key == "luna_r")
         return lambda: _deepseek_chat(tools, reasoning=key == "deep_r")
@@ -995,12 +1984,15 @@ def create_app(
             # 모델을 기다리는 동안 DB 잠금을 잡지 않는다 (도구 실행 때만 locked_tools가 잡는다).
             # 같은 대화의 질문은 차례로. 사용자가 정지하면 이 생성기가 닫히고 그 질문은 기록에서 빠진다
             with _held(session.lock, SESSION_WAIT):
-                ask, team = session.take(req.message, req.visible_squad)
+                vc_dict = req.view_context.model_dump(exclude_none=True) if req.view_context else None
+                sp_list = [p.model_dump(exclude_none=True) for p in req.selected_players] if req.selected_players else None
+                ask, team = session.take(req.message, req.visible_squad, view_context=vc_dict, selected_players=sp_list)
                 if team:
                     entry["team"] = team.mark + team.nickname
                 first = not session.history  # 대화의 첫 질문만 캐시한다
-                cacheable = not research_enabled and first and req.mode == "auto" and not session.attached and not session.views and not session.unlimited
-                route = _jev_route(req.message, session.last, session.attached)
+                cacheable = not research_enabled and first and req.mode == "auto" and not session.attached and not session.views and not session.unlimited and not vc_dict and not sp_list
+                route_view = " | ".join(part for part in (vc_dict.get("summary") if vc_dict else None, _selected_players_summary(sp_list)) if part) or None
+                route = _jev_route(req.message, session.last, session.attached, route_view)
                 if route and route.blocked:  # 범위 밖·프롬프트 공격 → LLM 없이 거절 문구
                     session.answered(None, req.message, REFUSAL)
                     entry.update(outcome="blocked", route=f"{route.scope} ({route.describe()})")
@@ -1021,11 +2013,28 @@ def create_app(
                         entry.update(outcome="cached", chars=len(answer))
                         keep.add("route", text="같은 첫 질문의 저장된 답 (모델 호출 없음)")
                         keep.answer = answer
+                        for source in saved.get("review_sources", []):
+                            yield _event(type="links", urls=[], review_source=source)
+                            if req.trace:
+                                yield _event(type="trace", kind="tool", name="get_card_reviews")
+                                yield _event(type="trace", kind="result", name="get_card_reviews", ok=True, url=source)
                         for panel in saved["panels"]:
                             session.views[panel["ref"]] = {k: v for k, v in panel.items() if k != "open"}
                             yield _event(type="squad", **panel)
                         if comparison := saved.get("comparison"):
                             yield _event(type="comparison", **comparison)
+                        for act in saved.get("ui_actions") or []:
+                            if act.get("action") == "open_distribution":
+                                session.last_panel_context = {
+                                    "nav": "home",
+                                    "mode": act.get("mode") or "official",
+                                    "dist_mode": act.get("dist_mode") or "formation",
+                                    "sv_min": act.get("sv_min"),
+                                    "sv_max": act.get("sv_max"),
+                                    "selected": act.get("selected"),
+                                    "summary": (act.get("label") or "").removesuffix(" 보기"),
+                                }
+                            yield _event(type="ui_action", **act)
                         save_export(entry["id"], saved["export"])
                         yield _event(type="delta", text=answer)
                         yield _event(type="done", tool_calls=[], cached=True, id=entry["id"], squad=bool(saved["export"]))
@@ -1040,7 +2049,7 @@ def create_app(
                     # 2026-11-21 기본을 GPT-6 Luna → DeepSeek V4.1 Flash Eco로: OpenGateway 상시 할인가로 질문당 비용이 약 1/3~1/4
                     # (할인이 끝나면 정가가 Luna보다 비싸다 — 그때는 OPENGATEWAY_API_KEY를 빼면 Luna로 돌아간다)
                     # 생각 끔은 세션 첫 질문 · 팀(@·#) 없음 · Jev가 단순 조회(light)라고 확신할 때만. 나머지는 모두 생각 켬
-                    light = bool(route and route.light and first and not team)
+                    light = bool(route and route.light and first and not team and not sp_list)
                     key = ("deep" if light else "deep_r") if deep else ("luna" if light else "luna_r")
                     options = {"deadline": LONG_DEADLINE, "wrap_after": WRAP_UP_AFTER}
                     why = f"{route.describe() if route else 'Jev 없음'} → {(DEEP_LABEL if deep else LUNA_LABEL)[key]}"
@@ -1064,7 +2073,7 @@ def create_app(
                     options["research_enabled"] = True
                 options["cancel"] = cancel
                 keep.add("route", text=why)
-                bot = session.bot(key, make_bot(key, session))
+                bot = session.bot(key, make_bot(key, session, visitor=who))
                 tokens_before = sum(sum(used.values()) for used in getattr(bot, "billed", {}).values())
                 stream = bot.ask_stream(ask, **options)
                 try:
@@ -1095,7 +2104,9 @@ def create_app(
                 if cacheable and turn.finish_reason == "STOP" and not drawn:
                     panels = [p for p in keep.panels if p["ref"] in session.views]
                     answers.put(req.message, json.dumps({"answer": turn.text, "squad": session.squad, "lineup": session.lineup,
-                                                         "panels": panels, "comparison": keep.comparison, "export": squad}, ensure_ascii=False))
+                                                         "panels": panels, "ui_actions": keep.ui_actions, "comparison": keep.comparison,
+                                                         "review_sources": [line["url"] for line in keep.lines if line.get("url")],
+                                                         "export": squad}, ensure_ascii=False))
             # 근거 줄과 대체 모델은 서버 로그에만 남기고 사용자 답에는 넣지 않는다
             log.info("answered with %s; evidence: %s", bot.last_model, turn.evidence)
             entry.update(outcome="unverified_squad" if turn.finish_reason == "unverified_squad" else "ok", model=bot.last_model, provider=getattr(bot, "last_provider", None), tools=[n for n, _ in turn.tool_calls],
@@ -1226,6 +2237,125 @@ def create_app(
             raise HTTPException(status_code=404, detail="저장한 기록이 아니에요.")
         return {"ok": True}
 
+    def _shop_coverage_summary(category: str) -> dict[str, int]:
+        with lock:
+            res = query_shop_efficiency(conn, category=category, catalog_path=shop_cat, prob_path=shop_prob)
+        return {
+            "total": int(res.get("total") or 0),
+            "exact": int(res.get("exact_count") or 0),
+            "partial": int(res.get("partial_count") or 0),
+            "pending": int(res.get("pending_count") or 0),
+            "non_bp": int(res.get("non_bp_count") or 0),
+        }
+
+    @app.get("/api/admin/shop/status", include_in_schema=False)
+    def admin_shop_status(request: Request, x_admin_key: str | None = Header(default=None)) -> dict[str, Any]:
+        admin.check(_visitor(request), x_admin_key)
+        with shop_lock:
+            cat_exists = shop_cat.exists()
+            prob_exists = shop_prob.exists()
+            cat_updated = json.loads(shop_cat.read_text(encoding="utf-8")).get("updated_at") if cat_exists else None
+            prob_updated = json.loads(shop_prob.read_text(encoding="utf-8")).get("updated_at") if prob_exists else None
+            missing = collect_missing_targets(shop_cat, shop_prob)
+            fc = _shop_coverage_summary("fc")
+            mileage = _shop_coverage_summary("mileage")
+        return {
+            "catalog_exists": cat_exists,
+            "prob_exists": prob_exists,
+            "catalog_updated_at": cat_updated,
+            "prob_updated_at": prob_updated,
+            "missing_targets": missing,
+            "needs_extraction": bool(missing),
+            "fc": fc,
+            "mileage": mileage,
+            "probability_url": PROBABILITY_PAGE_URL,
+        }
+
+    @app.post("/api/admin/shop/sync", include_in_schema=False)
+    def admin_shop_sync(
+        request: Request,
+        force: bool = Query(default=False),
+        skip_crawl: bool = Query(default=False),
+        x_admin_key: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        admin.check(_visitor(request), x_admin_key)
+        with shop_lock:
+            if not skip_crawl:
+                try:
+                    catalog = sync_webshop(out_path=shop_cat)
+                except httpx.HTTPError as exc:
+                    raise HTTPException(status_code=502, detail=f"넥슨 웹상점 동기화 실패: {exc}") from exc
+            else:
+                catalog = json.loads(shop_cat.read_text(encoding="utf-8")) if shop_cat.exists() else {}
+
+            missing = _collect_extractor_targets(shop_cat) if force else collect_missing_targets(shop_cat, shop_prob)
+            known = [] if force else collect_known_prob_titles(shop_prob)
+            extractor_js = (
+                build_extractor_js(shop_cat, targets=missing, known_titles=known, download=False, delay_ms=400, max_pages=45)
+                if missing
+                else None
+            )
+            hf_sync = (
+                push_shop_files([shop_cat])
+                if shop_cat == DEFAULT_SHOP_CATALOG and not skip_crawl
+                else {"uploaded": [], "skipped": "isolated_or_skip_crawl"}
+            )
+        return {
+            "ok": True,
+            "updated_at": catalog.get("updated_at"),
+            "products_count": len(catalog.get("products") or []),
+            "items_count": len(catalog.get("items") or {}),
+            "needs_extraction": bool(missing),
+            "missing_targets": missing,
+            "known_titles_count": len(known),
+            "probability_url": PROBABILITY_PAGE_URL,
+            "extractor_js": extractor_js,
+            "hf_sync": hf_sync,
+        }
+
+    @app.post("/api/admin/shop/import-prob", include_in_schema=False)
+    async def admin_shop_import_prob(
+        request: Request,
+        x_admin_key: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        admin.check(_visitor(request), x_admin_key)
+        body = await request.body()
+        if len(body) > 10 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="요청 본문이 10MB를 초과했어요.")
+        try:
+            payload = json.loads(body)
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise HTTPException(status_code=400, detail=f"올바른 JSON이 아니에요: {exc}") from exc
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=400, detail="JSON 최상위 값은 객체여야 합니다.")
+
+        def _apply_import() -> dict[str, Any]:
+            with shop_lock:
+                try:
+                    merged, imported_count = import_probability_payload(payload, out_path=shop_prob, catalog_path=shop_cat)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+                hf_sync = (
+                    push_shop_files([shop_cat, shop_prob])
+                    if shop_prob == DEFAULT_SHOP_PROBABILITIES
+                    else {"uploaded": [], "skipped": "isolated"}
+                )
+                remaining = collect_missing_targets(shop_cat, shop_prob)
+                fc = _shop_coverage_summary("fc")
+                mileage = _shop_coverage_summary("mileage")
+            return {
+                "ok": True,
+                "imported_items": imported_count,
+                "total_items": len(merged.get("items") or {}),
+                "remaining_missing_targets": remaining,
+                "needs_extraction": bool(remaining),
+                "fc": fc,
+                "mileage": mileage,
+                "hf_sync": hf_sync,
+            }
+
+        return await anyio.to_thread.run_sync(_apply_import)
+
     return app
 
 
@@ -1256,9 +2386,20 @@ class _SessionTools(_LockedTools):
 
     squad_panel = True
 
-    def __init__(self, inner: _LockedTools, session: _Session):
+    def __init__(
+        self,
+        inner: _LockedTools,
+        session: _Session,
+        *,
+        fetch_coach: Callable[..., dict[str, Any]] | None = None,
+        fetch_distribution: Callable[..., tuple[dict[str, Any], str | None]] | None = None,
+        fetch_rankers: Callable[[str], dict[str, Any]] | None = None,
+    ):
         super().__init__(inner.toolbox, inner.lock)
         self.session = session
+        self.fetch_coach = fetch_coach
+        self.fetch_distribution = fetch_distribution
+        self.fetch_rankers = fetch_rankers
         self.last_db_wait_ms: float | None = None
 
     @contextmanager
@@ -1268,8 +2409,279 @@ class _SessionTools(_LockedTools):
             self.last_db_wait_ms = round((time.perf_counter() - started) * 1000, 2)
             yield
 
+    def _current_view(self, tool_input: dict[str, Any]) -> tuple[str, bool]:
+        vc = self.session.view_context or self.session.last_panel_context
+        if not vc:
+            return json.dumps({"error": "현재 연결된 화면이 없어요. 입력창 + 버튼의 % (보고 있는 화면 연결)로 화면을 연결하거나, 조회할 구단주명·조건을 알려 주세요."}, ensure_ascii=False), True
+        nav = vc.get("nav") or "home"
+        focus = vc.get("focus") or {}
+        section = tool_input.get("section") or focus.get("section")
+
+        if nav == "record" and vc.get("coach") and self.fetch_coach:
+            m = vc.get("mode") if vc.get("mode") in MODES else "official"
+            nick = str(vc["coach"])
+            try:
+                data = self.fetch_coach(nick, m)
+            except HTTPException as exc:
+                return json.dumps({"error": str(exc.detail)}, ensure_ascii=False), True
+            resolved_nick = str(data.get("nickname") or nick)
+            self.session.last_coach = resolved_nick
+            mode_label = "감독모드" if m == "manager" else "공식경기"
+            label_Suffix = f" ({focus['label']})" if focus.get("label") else ""
+            self.session.turn_ui_actions.append({
+                "action": "open_coach",
+                "auto_open": False,
+                "mode": m,
+                "nickname": resolved_nick,
+                "highlight": section,
+                "label": f"{mode_label} · {resolved_nick}님 전적 보기{label_Suffix}",
+            })
+            return json.dumps(_coach_for_model(data, focus_section=section), ensure_ascii=False), False
+
+        if nav == "home" and self.fetch_distribution:
+            m = vc.get("mode") if vc.get("mode") in MODES else "official"
+            dm = "team" if vc.get("dist_mode") == "team" else "formation"
+            sv_min, sv_max = vc.get("sv_min"), vc.get("sv_max")
+            target_selected = focus.get("target") or vc.get("selected")
+            try:
+                out, resolved_selected = self.fetch_distribution(m, dm, sv_min, sv_max, target_selected)
+            except HTTPException as exc:
+                return json.dumps({"error": str(exc.detail)}, ensure_ascii=False), True
+            mode_label = "감독모드" if m == "manager" else "공식경기"
+            sv_label = _format_sv_label(sv_min, sv_max)
+            bits = [mode_label, sv_label or None, resolved_selected or ("팀컬러 분포" if dm == "team" else "포메이션 분포")]
+            self.session.turn_ui_actions.append({
+                "action": "open_distribution",
+                "auto_open": False,
+                "mode": m,
+                "dist_mode": dm,
+                "sv_min": sv_min,
+                "sv_max": sv_max,
+                "selected": resolved_selected,
+                "highlight": resolved_selected or section,
+                "label": " · ".join(b for b in bits if b) + " 보기",
+            })
+            if section:
+                out["focused_section"] = section
+            return json.dumps(out, ensure_ascii=False), False
+
+        m = vc.get("mode") if vc.get("mode") in MODES else "official"
+        info: dict[str, Any] = {
+            "ok": True,
+            "nav": nav,
+            "mode": m,
+            "sub_tab": vc.get("sub_tab"),
+            "summary": vc.get("summary"),
+            "feature": SITE_FEATURES.get(nav),
+            "all_features": SITE_FEATURES,
+        }
+        if nav == "record" and not vc.get("coach") and self.fetch_rankers:
+            info["rankers_preview"] = self.fetch_rankers(m)
+        return json.dumps(info, ensure_ascii=False), False
+
+    def _control_panel(self, tool_input: dict[str, Any]) -> tuple[str, bool]:
+        vc = dict(self.session.view_context or self.session.last_panel_context or {})
+        action = str(tool_input.get("action") or "").strip()
+
+        if action == "open_coach":
+            if not self.fetch_coach:
+                return json.dumps({"error": "전적검색 기능을 사용할 수 없어요."}, ensure_ascii=False), True
+            nick = str(tool_input.get("nickname") or vc.get("coach") or self.session.last_coach or "").strip()
+            if not nick:
+                return json.dumps({"error": "전적을 열 구단주 닉네임을 먼저 알려 주세요."}, ensure_ascii=False), True
+            req_mode = tool_input.get("mode")
+            m = req_mode if req_mode in MODES else (vc.get("mode") if vc.get("mode") in MODES else "official")
+            try:
+                data = self.fetch_coach(nick, m)
+            except HTTPException as exc:
+                return json.dumps({"error": str(exc.detail)}, ensure_ascii=False), True
+            resolved_nick = str(data.get("nickname") or nick)
+            highlight = tool_input.get("highlight")
+            self.session.last_coach = resolved_nick
+            self.session.view_context = {
+                "nav": "record",
+                "mode": m,
+                "coach": resolved_nick,
+                "summary": f"{'감독모드' if m == 'manager' else '공식경기'} · {resolved_nick}님 전적",
+            }
+            self.session.last_panel_context = dict(self.session.view_context)
+            mode_label = "감독모드" if m == "manager" else "공식경기"
+            self.session.turn_ui_actions.append({
+                "action": "open_coach",
+                "auto_open": True,
+                "mode": m,
+                "nickname": resolved_nick,
+                "highlight": highlight,
+                "label": f"{mode_label} · {resolved_nick}님 전적 보기",
+                "coach_data": data,
+            })
+            return json.dumps(_coach_for_model(data, focus_section=highlight), ensure_ascii=False), False
+
+        if action == "open_distribution":
+            if not self.fetch_distribution:
+                return json.dumps({"error": "랭커 분포 기능을 사용할 수 없어요."}, ensure_ascii=False), True
+            preserve = tool_input.get("preserve_filters", True) is not False
+            same_home = vc.get("nav") == "home"
+            req_mode = tool_input.get("mode")
+            m = req_mode if req_mode in MODES else (vc.get("mode") if vc.get("mode") in MODES else "official")
+            req_dm = tool_input.get("dist_mode")
+            dm = req_dm if req_dm in ("formation", "team") else (vc.get("dist_mode") if same_home and vc.get("dist_mode") in ("formation", "team") else "formation")
+
+            if tool_input.get("clear_sv"):
+                sv_min, sv_max = None, None
+            elif "sv_min" in tool_input or "sv_max" in tool_input:
+                sv_min = tool_input.get("sv_min")
+                sv_max = tool_input.get("sv_max")
+            elif preserve and same_home:
+                sv_min, sv_max = vc.get("sv_min"), vc.get("sv_max")
+            else:
+                sv_min, sv_max = None, None
+
+            same_scope = (
+                same_home
+                and m == vc.get("mode")
+                and dm == vc.get("dist_mode")
+                and (sv_min, sv_max) == (vc.get("sv_min"), vc.get("sv_max"))
+            )
+            sel = tool_input.get("selected") or (vc.get("selected") if preserve and same_scope else None)
+            try:
+                out, resolved_selected = self.fetch_distribution(m, dm, sv_min, sv_max, sel)
+            except HTTPException as exc:
+                return json.dumps({"error": str(exc.detail)}, ensure_ascii=False), True
+
+            highlight = tool_input.get("highlight") or resolved_selected
+            mode_label = "감독모드" if m == "manager" else "공식경기"
+            sv_label = _format_sv_label(sv_min, sv_max)
+            dm_label = "팀컬러" if dm == "team" else "포메이션"
+            summary = " · ".join(b for b in [mode_label, dm_label, sv_label or None, resolved_selected] if b)
+            self.session.view_context = {
+                "nav": "home",
+                "mode": m,
+                "dist_mode": dm,
+                "sv_min": sv_min,
+                "sv_max": sv_max,
+                "selected": resolved_selected,
+                "summary": summary,
+            }
+            self.session.last_panel_context = dict(self.session.view_context)
+            label_bits = [mode_label, sv_label or None, resolved_selected or dm_label]
+            self.session.turn_ui_actions.append({
+                "action": "open_distribution",
+                "auto_open": True,
+                "mode": m,
+                "dist_mode": dm,
+                "sv_min": sv_min,
+                "sv_max": sv_max,
+                "selected": resolved_selected,
+                "highlight": highlight,
+                "label": " · ".join(b for b in label_bits if b) + " 보기",
+            })
+            return json.dumps(out, ensure_ascii=False), False
+
+        if action == "open_nav":
+            nav = str(tool_input.get("nav") or "").strip()
+            if nav not in SITE_FEATURES:
+                return json.dumps({"error": f"알 수 없는 화면이에요: {nav}"}, ensure_ascii=False), True
+            sub_tab = str(tool_input.get("sub_tab") or "").strip() or None
+            feat = SITE_FEATURES[nav]
+            sub_label = (feat.get("sub_tabs") or {}).get(sub_tab) if sub_tab else None
+            label = sub_label or feat["label"]
+            self.session.view_context = {
+                "nav": nav,
+                "mode": vc.get("mode") or "official",
+                "sub_tab": sub_tab,
+                "summary": label,
+            }
+            self.session.last_panel_context = dict(self.session.view_context)
+            self.session.turn_ui_actions.append({
+                "action": "open_nav",
+                "auto_open": True,
+                "nav": nav,
+                "sub_tab": sub_tab,
+                "label": f"{label} 열기",
+            })
+            return json.dumps({
+                "ok": True,
+                "nav": nav,
+                "sub_tab": sub_tab,
+                "feature": feat,
+                "all_features": SITE_FEATURES,
+            }, ensure_ascii=False), False
+
+        return json.dumps({"error": f"지원하지 않는 control_panel action이에요: {action}"}, ensure_ascii=False), True
+
+    def _sync_panel_from_tool(self, name: str, tool_input: dict[str, Any], result: dict[str, Any]) -> None:
+        dm: str | None = None
+        selected: str | None = None
+        label_target: str | None = None
+
+        if name == "get_formation_overview":
+            form = result.get("formation")
+            if form and any(result.get(k) for k in ("ranking", "best_eleven", "top_ranker_squad")):
+                dm, selected, label_target = "formation", form, form
+        elif name == "get_team_color_overview":
+            tc = result.get("team_color")
+            if tc and any(result.get(k) for k in ("ranking", "best_eleven", "top_ranker_squad")):
+                dm, selected, label_target = "team", tc, tc.removesuffix("(국가)")
+        elif name == "list_formations":
+            rows = result.get("formations") or []
+            if not tool_input.get("team_color") and rows:
+                dm = "formation"
+                selected = rows[0].get("formation")
+                label_target = "포메이션 분포"
+        elif name == "query_rankers":
+            group_by = tool_input.get("group_by")
+            rows = result.get("rows") or []
+            if (
+                group_by in ("formation", "team_color")
+                and not tool_input.get("team_color")
+                and not tool_input.get("formation")
+                and tool_input.get("rank_min") is None
+                and tool_input.get("rank_max") is None
+                and tool_input.get("elo_min") is None
+                and not tool_input.get("controller")
+                and rows
+            ):
+                dm = "team" if group_by == "team_color" else "formation"
+                selected = rows[0].get("team_color" if dm == "team" else "formation")
+                label_target = "팀컬러 분포" if dm == "team" else "포메이션 분포"
+
+        if not dm:
+            return
+        m = "manager" if (result.get("mode") == "감독모드" or tool_input.get("mode") == "manager") else "official"
+        mode_label = "감독모드" if m == "manager" else "공식경기"
+        sv_min, sv_max = _tool_sv_eok(tool_input)
+        sv_label = _format_sv_label(sv_min, sv_max)
+        dm_label = "팀컬러" if dm == "team" else "포메이션"
+        summary = " · ".join(b for b in [mode_label, dm_label, sv_label or None, selected] if b)
+        self.session.last_panel_context = {
+            "nav": "home",
+            "mode": m,
+            "dist_mode": dm,
+            "sv_min": sv_min,
+            "sv_max": sv_max,
+            "selected": selected,
+            "summary": summary,
+        }
+        label_bits = [mode_label, sv_label or None, label_target]
+        self.session.turn_ui_actions.append({
+            "action": "open_distribution",
+            "auto_open": True,
+            "mode": m,
+            "dist_mode": dm,
+            "sv_min": sv_min,
+            "sv_max": sv_max,
+            "selected": selected,
+            "highlight": selected,
+            "label": " · ".join(b for b in label_bits if b) + " 보기",
+        })
+
     def run(self, name: str, tool_input: dict[str, Any]) -> tuple[str, bool]:
         self.last_db_wait_ms = None
+        if name == "get_current_view":
+            return self._current_view(tool_input)
+        if name == "control_panel":
+            return self._control_panel(tool_input)
         if name == "show_squad":
             ref = tool_input.get("ref")
             view = self.session.views.get(ref) if isinstance(ref, str) else None
@@ -1286,6 +2698,13 @@ class _SessionTools(_LockedTools):
                 return json.dumps({"error": str(exc)}, ensure_ascii=False), True
             return json.dumps(result, ensure_ascii=False), False
         content, is_error = super().run(name, tool_input)
+        if not is_error and name in ("get_formation_overview", "get_team_color_overview", "list_formations", "query_rankers"):
+            try:
+                parsed = json.loads(content)
+            except json.JSONDecodeError:
+                parsed = None
+            if isinstance(parsed, dict):
+                self._sync_panel_from_tool(name, tool_input, parsed)
         if name == "squad_candidates" or name in SQUAD_TOOLS:
             self.session.turn_lineup = None
         if name == "recommend_squad":
@@ -1341,7 +2760,26 @@ class _SessionTools(_LockedTools):
         sp_ids = {int(p["spId"]) for _, d in details for i in d.get("matchInfo") or [] if i.get("ouid") == team.ouid for p in i.get("player") or []}
         with self._db_lock():
             names = player_names(self.toolbox.conn, sorted(sp_ids))
+            try:
+                rp = ranker_profile(self.toolbox.conn, nickname=team.nickname, mode=MODES.get(team.mode, "1vs1"))
+            except sqlite3.OperationalError:
+                rp = None
+        extra_profile: dict[str, Any] = {}
+        if getattr(team, "profile", None):
+            extra_profile.update(team.profile)
+        if rp:
+            if rp.get("current"):
+                extra_profile["ranker"] = {
+                    k: rp["current"][k]
+                    for k in ("rank", "tier", "elo", "win_rate", "wins", "draws", "losses", "squad_value", "squad_value_top_pct", "win_rate_top_pct")
+                    if k in rp["current"]
+                }
+            if rp.get("summary_30d") and rp["summary_30d"].get("days"):
+                extra_profile["summary_30d"] = rp["summary_30d"]
+            if rp.get("season_history"):
+                extra_profile["season_history"] = rp["season_history"]
         result = {"owner": team.mark + team.nickname, **summarize(team.ouid, details, names, mode=team.mode),
+                  **({"profile": extra_profile} if extra_profile else {}),
                   "note": "넥슨 기록은 약 2시간 전 경기까지. 답에 분석한 경기 수·종류·기간을 밝힐 것"}  # fmt: skip
         content = json.dumps(result, ensure_ascii=False)
         _PLAYSTYLE[(team.ouid, team.mode)] = (time.time(), content)
@@ -1385,12 +2823,12 @@ def _http() -> Any:
     return _HTTP
 
 
-def _jev_route(question: str, previous: str | None, team: Team | None = None) -> Route | None:
+def _jev_route(question: str, previous: str | None, team: Team | None = None, view: str | None = None) -> Route | None:
     """Jev's routing for this question, or None (no OPENROUTER_API_KEY, error or timeout → nothing is blocked)."""
     if not jev_ready():
         return None
     try:
-        return classify(_http(), question, previous, team=team.mark + team.nickname if team else None)
+        return classify(_http(), question, previous, team=team.mark + team.nickname if team else None, view=view)
     except Exception as exc:
         log.warning("jev routing failed, using keywords: %s", exc)
         return None

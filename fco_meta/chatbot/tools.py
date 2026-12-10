@@ -32,6 +32,7 @@ from ..analytics import (
     MATCH_STATS,
     RANKER_GROUP_BY,
     RANKER_SORT_BY,
+    SEARCH_SORT_BY,
     SORT_BY,
     SQUAD_VALUE_BANDS,
     STAT_NAMES,
@@ -41,11 +42,16 @@ from ..analytics import (
     best_eleven,
     player_roles,
     query_rankers,
+    ranker_profile,
     ranker_stats_summary,
     resolve_stat,
     role_slots,
+    scope_match_metrics,
+    search_rankers,
+    snapshot_trend_deltas,
     squad_range,
     squad_snapshot,
+    tier_cutlines,
     top_players,
     ranker_squad,
     top_ranker_squad,
@@ -65,7 +71,9 @@ from ..market.roles import ROLES, resolve_roles
 from ..market.storage import SCHEMA as MARKET_SCHEMA
 from ..openapi import MATCH_TYPES
 from ..pipeline.formation import FORMATIONS, FormationTable
+from ..pipeline.ranker_stats import ensure_ranker_stats_schema
 from ..storage import latest_unfiltered_snapshot, unfiltered_coverage
+from ..tiers import resolve_tier_icon
 
 log = logging.getLogger(__name__)
 
@@ -476,8 +484,15 @@ _ISO_TIME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::\d{2}(?:\.\d+)
 
 
 def _is_rate(key: str) -> bool:
-    # avg_season_win_rate_of_users·win_rate_of_those_matches처럼 rate가 중간에 있는 이름도 비율
-    return "rate" in key or "share" in key or key.endswith("coverage") or key == "change"
+    # avg_season_win_rate_of_users·win_rate_of_those_matches·_top_pct처럼 비율·상위% 필드
+    return (
+        "rate" in key
+        or "share" in key
+        or key.endswith("coverage")
+        or key == "change"
+        or key.endswith("_pct")
+        or key in ("shot_accuracy", "goal_conversion", "in_penalty", "out_penalty", "heading", "freekick", "penalty")
+    )
 
 
 def model_view(value: Any, key: str = "") -> Any:
@@ -508,6 +523,8 @@ def for_model(name: str, result: Any) -> Any:
     """A tool result as the model gets it: model_view without screen-only values (image URLs, ids, fetch times, BP
     integers next to their formatted price), short season names ("25 UCL"), and get_player_detail cut to what answers
     use. The web and the number check keep the full result."""
+    if name == "get_card_reviews" and isinstance(result, dict):
+        result = {key: value for key, value in result.items() if key != "source"}
     if name == "escalate" and isinstance(result, dict):
         result = {key: value for key, value in result.items() if key != "steps"}
     if name == "get_player_detail" and isinstance(result, dict):
@@ -530,7 +547,8 @@ def _top_matchups(matchups: dict[str, Any]) -> dict[str, Any]:
 def _strip(value: Any, key: str = "") -> Any:
     if isinstance(value, dict):
         return {k: _strip(v, k) for k, v in value.items()
-                if k not in SCREEN_ONLY and not (k == "price_bp" and "price" in value)}  # fmt: skip
+                if k not in SCREEN_ONLY and not (k == "price_bp" and "price" in value)
+                and not (k == "squad_value_bp" and "squad_value" in value)}  # fmt: skip
     if isinstance(value, list):
         return [_strip(v, key) for v in value]
     if key == "season" and isinstance(value, str):
@@ -986,7 +1004,7 @@ TOOLS: list[dict[str, Any]] = [
             {
                 "group_by": {
                     "type": "string", "enum": list(RANKER_GROUP_BY),
-                    "description": "team_color, formation, rank_band(순위 구간, band명 단위), controller(패드·키보드, 모르면 unknown), squad_value_band(구단가치 구간)",
+                    "description": "team_color, formation, rank_band(순위 구간, band명 단위), controller(패드·키보드, 모르면 unknown), squad_value_band(구단가치 구간), tier(등급별 분포·컷라인)",
                 },
                 "sort_by": {
                     "type": "string", "enum": list(RANKER_SORT_BY),
@@ -1056,18 +1074,140 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "get_ranker_squad",
         "description": (
-            "랭킹 N위 한 명의 선발 11명(자리·시즌·강화)·포메이션·팀컬러. '랭킹 59등 스쿼드', '1등 선발' 같이 순위를 콕 집어 물을 때 이것 하나만 부른다. "
+            "랭킹 N위 또는 닉네임 한 명의 선발 11명(자리·시즌·강화)·포메이션·팀컬러. '랭킹 59등 스쿼드', '1등 선발' 같이 순위를 콕 집어 물을 때 이것 하나만 부른다. "
             "수집하지 않은 순위는 lineup이 없고 그 순위가 없다고 답한다 — 다른 랭커로 대신하거나 다른 도구로 채우지 않는다."
         ),
         "input_schema": _schema({
             "rank": {"type": "integer", "description": "랭킹 순위 (1위=1)"},
+            "nickname": {"type": "string", "description": "구단주 닉네임 (rank 대신 사용 가능)"},
             "show": {"type": "boolean", "description": "선발을 보여 달라면 true(기본). 비교·분석 참고용 조회는 false(보기 버튼만 제공)."},
-        }, ["rank"]),
+        }, []),
+    },
+    {
+        "name": "search_rankers",
+        "description": (
+            "랭킹 상위 10,000명에서 닉네임 검색·최저/최고 구단가치 랭커 찾기·조건별 랭커 순위를 조회한다. "
+            "각 랭커의 순위·닉네임·티어·점수(ELO)·전적·구단가치·상위 백분위(구단가치·승률)를 준다. "
+            "예: '아스널 최저 구단가치 랭커', '감독모드 승률 높은 랭커', '구단주 OO 순위/점수'."
+        ),
+        "input_schema": _schema({
+            "nickname": {"type": "string", "description": "구단주명 검색어(일부 포함)"},
+            "team_color": {"type": "string", "description": "이 팀컬러 랭커만"},
+            "formation": {"type": "string", "description": "이 포메이션 랭커만"},
+            "tier": {"type": "string", "description": "등급 이름/약칭 (예: 슈퍼 챔피언스, 슈챔, 챔피언스, 슈챌)"},
+            "squad_value_min": {"type": "string", "description": "구단가치 하한 이상 (예: '30억')"},
+            "squad_value_max": {"type": "string", "description": "구단가치 상한 미만 (예: '100억')"},
+            "rank_min": {"type": "integer", "description": "이 순위부터"},
+            "rank_max": {"type": "integer", "description": "이 순위까지"},
+            "sort_by": {"type": "string", "enum": list(SEARCH_SORT_BY),
+                        "description": "정렬 기준: rank(기본), elo, win_rate, squad_value, games"},
+            "order": {"type": "string", "enum": ["asc", "desc"],
+                      "description": "정렬 방향 (기본: rank는 asc, 나머지는 desc. 최저 구단가치는 squad_value + asc)"},
+            "limit": {"type": "integer", "description": "결과 수 (기본 10, 최대 30)"},
+        }, []),
+    },
+    {
+        "name": "get_ranker_profile",
+        "description": (
+            "특정 구단주(닉네임 또는 순위)의 종합 프로필: 현재 순위·티어·ELO·전적·구단가치, 상위 백분위(구단가치·승률), "
+            "최근 30일 ELO/순위/티어 추이, 과거 시즌 마감 순위 기록, 수집된 최근 선발 스쿼드를 함께 준다."
+        ),
+        "input_schema": _schema({
+            "nickname": {"type": "string", "description": "구단주 닉네임"},
+            "rank": {"type": "integer", "description": "랭킹 순위 (nickname 대신 사용 가능)"},
+            "show": {"type": "boolean", "description": "수집된 스쿼드가 있으면 화면에 열지 여부 (기본 true)"},
+        }, []),
     },
     {
         "name": "show_squad",
         "description": "대화에서 이미 확인한 스쿼드를 원래 선발 그대로 화면에 연다. 질문에 제공된 목록의 ref를 사용한다.",
         "input_schema": _schema({"ref": {"type": "string", "description": "보여 줄 스쿼드의 ref"}}, ["ref"]),
+    },
+    {
+        "name": "get_current_view",
+        "description": (
+            "사용자가 지금 왼쪽 화면에서 보고 있는 패널(전적검색의 구단주 티어·최근 경기·득점/실점 경로·패스·스쿼드, "
+            "또는 홈 분포의 순위·구단가치 필터·상세 정보)의 정확한 수치를 가져온다. "
+            "'이 사람', '지금 보고 있는', '이 통계', '이 포메이션'처럼 현재 화면 대상을 가리키는 질문에 사용한다."
+        ),
+        "input_schema": _schema(
+            {
+                "section": {
+                    "type": "string",
+                    "description": (
+                        "확인할 세부 영역: concede_routes | score_routes | passing | scorers | "
+                        "recent_matches | coach_squad | dist_row | detail_matchups | overview"
+                    ),
+                },
+            },
+            [],
+        ),
+    },
+    {
+        "name": "control_panel",
+        "description": (
+            "왼쪽 화면을 직접 열어 주면서 같은 데이터를 조회한다. 구단주 전적 열기('○○ 감독모드 전적 보여줘', '공식경기도 볼래'), "
+            "포메이션/팀컬러 분포·구단가치 필터 변경('감독모드 100억~200억 포메이션 보여줘', '공식경기도 같은 조건으로'), "
+            "메뉴/도구 열기('수수료 계산기 열어줘', '상점 효율 보여줘')에 사용한다."
+        ),
+        "input_schema": _schema(
+            {
+                "action": {
+                    "type": "string",
+                    "enum": ["open_coach", "open_distribution", "open_nav"],
+                    "description": "수행할 화면 전환: open_coach(전적검색), open_distribution(홈 분포/필터), open_nav(사이드바 탭·계산기·효율)",
+                },
+                "mode": {
+                    "type": "string",
+                    "enum": ["official", "manager"],
+                    "description": "공식경기(official) 또는 감독모드(manager). 생략하면 현재 화면 모드를 이어받는다",
+                },
+                "nickname": {
+                    "type": "string",
+                    "description": "open_coach용 구단주 닉네임. 생략하면 현재 보고 있거나 직전에 본 구단주 사용",
+                },
+                "dist_mode": {
+                    "type": "string",
+                    "enum": ["formation", "team"],
+                    "description": "open_distribution용 분포 종류: formation(포메이션) 또는 team(팀컬러)",
+                },
+                "sv_min": {
+                    "type": "integer",
+                    "description": "open_distribution 최소 구단가치 (억 단위, 예: 100 = 100억)",
+                },
+                "sv_max": {
+                    "type": "integer",
+                    "description": "open_distribution 최대 구단가치 (억 단위, 예: 200 = 200억)",
+                },
+                "clear_sv": {
+                    "type": "boolean",
+                    "description": "true면 구단가치 필터를 전체로 초기화한다",
+                },
+                "selected": {
+                    "type": "string",
+                    "description": "open_distribution에서 선택·상세 조회할 포메이션(예: '4-2-3-1') 또는 팀컬러명",
+                },
+                "highlight": {
+                    "type": "string",
+                    "description": "화면에서 강조할 섹션 키(concede_routes 등) 또는 분포 행 이름",
+                },
+                "preserve_filters": {
+                    "type": "boolean",
+                    "description": "true(기본)면 모드만 바꿀 때 기존 구단가치 필터·분포 종류를 유지한다",
+                },
+                "nav": {
+                    "type": "string",
+                    "enum": ["home", "record", "tools", "efficiency"],
+                    "description": "open_nav용 사이드바 탭",
+                },
+                "sub_tab": {
+                    "type": "string",
+                    "enum": ["fee", "training", "upgrade", "shop"],
+                    "description": "open_nav 하위 탭: fee(수수료), training(집중훈련), upgrade(강화 효율), shop(상점 효율)",
+                },
+            },
+            ["action"],
+        ),
     },
     {
         "name": "get_card_reviews",
@@ -1204,8 +1344,8 @@ MANAGER_RE = re.compile(r"감독\s*모드|(?<![가-힣])감모")
 OFFICIAL_RE = re.compile(r"공식\s*경기|1\s*vs\s*1|1\s*on\s*1", re.I)
 MODE_TOOLS = (
     "list_available_data", "list_formations", "recommend_players", "recommend_squad", "squad_candidates", "check_squad",
-    "diagnose_team", "compare_players", "get_player_detail", "get_meta_trends", "get_ranker_squad", "query_squads", "query_rankers",
-    "get_formation_overview", "get_team_color_overview", "get_daily_chart",
+    "diagnose_team", "compare_players", "get_player_detail", "get_meta_trends", "get_ranker_squad", "search_rankers", "get_ranker_profile",
+    "query_squads", "query_rankers", "get_formation_overview", "get_team_color_overview", "get_daily_chart",
 )  # fmt: skip
 _MODE_ARG = {"type": "string", "enum": list(MODES),
              "description": "official = 공식경기 랭커 데이터(기본), manager = 감독모드 랭커 데이터. 감독모드 질문이면 반드시 manager"}  # fmt: skip
@@ -1214,17 +1354,34 @@ for _tool in TOOLS:
         _tool["input_schema"] = {**_tool["input_schema"], "properties": {**_tool["input_schema"]["properties"], "mode": _MODE_ARG}}
 
 
+_CTX_LINE_PREFIXES = (
+    "[현재 화면:",
+    "[콕 집은 통계:",
+    "[기준 팀(고정):",
+    "[열 수 있는 스쿼드]",
+    "[직전 답의 스쿼드:",
+    "[되돌릴 스쿼드:",
+)
+
+
+def _strip_injected_context(question: str) -> str:
+    """Drop server-injected UI/session context lines before intent/mode detection."""
+    return "\n".join(line for line in question.splitlines() if not line.lstrip().startswith(_CTX_LINE_PREFIXES))
+
+
 def question_mode(question: str) -> str | None:
     """'manager' when the question is solely about 감독모드 (the model's mode argument is then forced), else None."""
-    return "manager" if MANAGER_RE.search(question) and not OFFICIAL_RE.search(question) else None
+    clean = _strip_injected_context(question)
+    return "manager" if MANAGER_RE.search(clean) and not OFFICIAL_RE.search(clean) else None
 
 
 JUDGE_TOOLS = ("squad_candidates", "check_squad")  # 큰 모델: 도구의 초안을 사용자 요청에 맞게 고친다
+WEB_ONLY_TOOLS = ("show_squad", "compare_players", "get_current_view", "control_panel")
 
 
 def tools_for(judge: bool, *, squad_panel: bool = False) -> list[dict[str, Any]]:
     """Tools a model gets: judging models also get the tools to change the recommend_squad draft and check it."""
-    return [t for t in TOOLS if (judge or t["name"] not in JUDGE_TOOLS) and (squad_panel or t["name"] not in ("show_squad", "compare_players"))]
+    return [t for t in TOOLS if (judge or t["name"] not in JUDGE_TOOLS) and (squad_panel or t["name"] not in WEB_ONLY_TOOLS)]
 
 
 class ToolError(Exception):
@@ -1352,9 +1509,13 @@ class Toolbox:
         self.min_sample = min_sample  # 이보다 표본이 적으면 팀컬러 전체 포메이션으로 폴백
         self.rng = random.Random()  # 팀컬러·포메이션을 말하지 않은 스쿼드: 사용률 비례로 뽑는다 (테스트는 시드를 고정)
         self.conn.row_factory = sqlite3.Row
-        UsageStore(conn)
-        self.conn.executescript(MARKET_SCHEMA)  # 시세 미수집이어도 조인이 되도록
-        self.conn.executescript(DAILY_CHART_SCHEMA)
+        try:
+            UsageStore(conn)
+            self.conn.executescript(MARKET_SCHEMA)  # 시세 미수집이어도 조인이 되도록
+            self.conn.executescript(DAILY_CHART_SCHEMA)
+            ensure_ranker_stats_schema(conn)
+        except sqlite3.OperationalError:  # web 읽기 전용 연결이면 이미 생성돼 있음
+            pass
         self.catalog = catalog or TeamColorCatalog.load()
         self.team_color_info = teamcolor_info.load() if team_color_info is None else team_color_info
         self._handlers: dict[str, Callable[..., dict[str, Any]]] = {
@@ -1371,6 +1532,8 @@ class Toolbox:
             "analyze_playstyle": self.analyze_playstyle,
             "get_meta_trends": self.get_meta_trends,
             "get_ranker_squad": self.get_ranker_squad,
+            "search_rankers": self.search_rankers,
+            "get_ranker_profile": self.get_ranker_profile,
             "query_squads": self.query_squads,
             "query_rankers": self.query_rankers,
             "get_formation_overview": self.get_formation_overview,
@@ -1901,6 +2064,13 @@ class Toolbox:
         }
         rankers_total = sum(r["rankers"] for r in rows)
         total = rankers_total or 1
+        deltas = (
+            snapshot_trend_deltas(
+                self.conn, mode=self.mode, group_by="formation", squad_value_min=sv_min, squad_value_max=sv_max
+            )
+            if tc_id == ALL_RANKERS
+            else {}
+        )
         if sv_label:
             note = f"{note} · {sv_label} ({rankers_total:,}명)"
         out: dict[str, Any] = {
@@ -1913,6 +2083,14 @@ class Toolbox:
                     "rankers": r["rankers"],
                     "share": round(r["rankers"] / total, 4),
                     "squads_collected": collected.get(r["formation"], 0),
+                    **(
+                        {
+                            "rank_change": deltas[r["formation"]]["rank_change"],
+                            "share_change": deltas[r["formation"]]["share_change"],
+                        }
+                        if r["formation"] in deltas
+                        else {}
+                    ),
                 }
                 for r in rows
             ],
@@ -2798,7 +2976,7 @@ class Toolbox:
         out: dict[str, Any] = {
             "player": e["name"], "avg_season_win_rate_of_users": e.get("avg_season_win_rate_of_users"), "avg_rating_in_match": e.get("avg_rating_in_match"),
         }  # fmt: skip
-        if ROLE_MATCH_STATS.get(role) and (stats := ranker_stats_summary(self.conn, {o["card"]["sp_id"] for o in options}, set(ROLES[role]))):
+        if ROLE_MATCH_STATS.get(role) and (stats := ranker_stats_summary(self.conn, {o["card"]["sp_id"] for o in options}, set(ROLES[role]), match_type=MATCH_TYPES[self.mode])):
             out["top10000_stats"] = {"matches": stats["matches"], **{k: stats[k] for k in ROLE_MATCH_STATS[role]}}
         if profile := self._card_profile(options[0]["card"]["sp_id"]):
             out["profile"] = {
@@ -3807,7 +3985,7 @@ class Toolbox:
                         "win_rate_of_those_matches": r.usage.win_rate,
                         "avg_grade": r.usage.avg_grade,
                         "top10000_stats": ranker_stats_summary(
-                            self.conn, {s.sp_id for s in r.usage.seasons}, set(ROLES[r.role])
+                            self.conn, {s.sp_id for s in r.usage.seasons}, set(ROLES[r.role]), match_type=MATCH_TYPES[self.mode]
                         ),
                         "cards": self._cards(key, (r.role,), r.usage.seasons),
                     }
@@ -3900,8 +4078,109 @@ class Toolbox:
             p["usage_rate"] = round(p["rankers"] / sample[0], 4)
         return sample[0], players
 
-    def get_ranker_squad(self, rank: int, show: bool = True) -> dict[str, Any]:
+    def get_ranker_squad(self, rank: int | None = None, nickname: str | None = None, show: bool = True) -> dict[str, Any]:
+        if rank is None and not (nickname and nickname.strip()):
+            raise ToolError("rank 또는 nickname이 필요합니다 (예: rank=1)")
+        if rank is None and nickname:
+            prof = ranker_profile(self.conn, nickname=nickname, mode=self.mode)
+            if prof is None or not prof.get("current"):
+                return {"nickname": nickname.strip(), "lineup": None, "note": f"'{nickname.strip()}' 구단주를 최신 랭킹에서 찾지 못함"}
+            rank = prof["current"]["rank"]
         return {**ranker_squad(self.conn, int(rank), self.mode), "panel_open": show is True}
+
+    def search_rankers(
+        self,
+        nickname: str | None = None,
+        team_color: str | None = None,
+        formation: str | None = None,
+        tier: str | None = None,
+        squad_value_min: int | str | None = None,
+        squad_value_max: int | str | None = None,
+        rank_min: int | None = None,
+        rank_max: int | None = None,
+        sort_by: str = "rank",
+        order: str | None = None,
+        limit: int = 10,
+    ) -> dict[str, Any]:
+        tc_id, _ = self._scope(team_color)
+        fm = normalize_formation(formation)
+        tier_icon = resolve_tier_icon(tier)
+        if tier and tier_icon is None:
+            raise ToolError(f"알 수 없는 등급입니다: {tier} (예: 슈퍼 챔피언스, 챔피언스, 슈퍼 챌린지)")
+        sv_min, sv_max = _parse_squad_value_range(squad_value_min, squad_value_max)
+        res = search_rankers(
+            self.conn,
+            mode=self.mode,
+            nickname=nickname,
+            team_color_id=tc_id,
+            formation=fm,
+            tier_icon=tier_icon,
+            squad_value_min=sv_min,
+            squad_value_max=sv_max,
+            rank_min=int(rank_min) if rank_min is not None else None,
+            rank_max=int(rank_max) if rank_max is not None else None,
+            sort_by=sort_by or "rank",
+            order=order,
+            page=1,
+            size=max(1, min(int(limit or 10), QUERY_MAX_ROWS)),
+        )
+        return {
+            "data_as_of": res["data_as_of"],
+            "ranking_scope": res["covered"],
+            "total": res["total"],
+            "rankers": [
+                {
+                    "rank": r["rank"],
+                    "nickname": r["nickname"],
+                    "tier": r["tier"],
+                    "elo": r["elo"],
+                    "win_rate": r["win_rate"],
+                    "wins": r["wins"],
+                    "draws": r["draws"],
+                    "losses": r["losses"],
+                    "squad_value": r["squad_value"],
+                    "formation": r["formation"],
+                    "team_color": r["team_color"],
+                    "squad_value_top_pct": r["squad_value_top_pct"],
+                    "win_rate_top_pct": r["win_rate_top_pct"],
+                    "has_squad": r["has_squad"],
+                }
+                for r in res["rankers"]
+            ],
+        }
+
+    def get_ranker_profile(
+        self,
+        nickname: str | None = None,
+        rank: int | None = None,
+        show: bool = True,
+    ) -> dict[str, Any]:
+        if rank is None and not (nickname and nickname.strip()):
+            raise ToolError("nickname 또는 rank가 필요합니다")
+        prof = ranker_profile(self.conn, nickname=nickname, rank=int(rank) if rank is not None else None, mode=self.mode)
+        if prof is None:
+            target = f"'{nickname}'" if nickname else f"{rank}위"
+            return {"found": False, "note": f"{target} 랭커 기록을 찾지 못함"}
+        squad = prof.get("squad") or {}
+        out: dict[str, Any] = {
+            "found": True,
+            "nickname": prof["nickname"],
+            "ranked": prof["ranked"],
+            "current": prof["current"],
+            "summary_30d": prof["summary_30d"],
+            "season_history": prof["season_history"],
+        }
+        if squad.get("lineup"):
+            out.update({
+                "rank": squad["rank"],
+                "data_as_of": squad["data_as_of"],
+                "formation": squad.get("formation"),
+                "team_color": squad.get("team_color"),
+                "played_formation": squad.get("played_formation"),
+                "lineup": squad["lineup"],
+                "panel_open": show is True,
+            })
+        return out
 
     def get_daily_chart(self, formation: str | None = None, team_color: str | None = None, days: int = 7) -> dict[str, Any]:
         match_type = MATCH_TYPES[self.mode]
@@ -4225,6 +4504,19 @@ class Toolbox:
             parts.append(sv_label if sv_label.startswith("구단가치") else f"구단가치 {sv_label}")
         if controller:
             parts.append(f"{CONTROLLER_NAMES[controller]} 랭커만")
+        deltas = (
+            snapshot_trend_deltas(
+                self.conn, mode=self.mode, group_by=group_by, squad_value_min=sv_min, squad_value_max=sv_max
+            )
+            if group_by in ("formation", "team_color")
+            and tc_id == ALL_RANKERS
+            and formation is None
+            and rank_min is None
+            and rank_max is None
+            and elo_min is None
+            and controller is None
+            else {}
+        )
         rows = []
         for r in res["rows"]:
             key = r["key"]
@@ -4234,10 +4526,29 @@ class Toolbox:
                 "rank_band": lambda: {"rank_band": f"{key}~{key + band - 1}위"},
                 "controller": lambda: {"controller": key},
                 "squad_value_band": lambda: {"squad_value_band": key},
+                "tier": lambda: {
+                    "tier": r["tier"] or str(key),
+                    "min_rank": r["min_rank"],
+                    "max_rank": r["max_rank"],
+                    "min_elo": r["min_elo"],
+                    "max_elo": r["max_elo"],
+                },
             }[group_by]()
             value = r["avg_squad_value"]
+            extras: dict[str, Any] = {}
+            if group_by in ("team_color", "formation"):
+                med = r.get("median_squad_value")
+                extras["median_squad_value"] = format_bp(int(med)) if med is not None else None
+                extras["super_champions_count"] = r.get("super_champions_count", 0)
+                extras["super_champions_rate"] = r.get("super_champions_rate", 0.0)
+                extras["cheapest_ranker"] = self._fmt_extreme(r.get("cheapest_ranker"))
+                extras["expensive_ranker"] = self._fmt_extreme(r.get("expensive_ranker"))
+                if key in deltas:
+                    extras["rank_change"] = deltas[key]["rank_change"]
+                    extras["share_change"] = deltas[key]["share_change"]
             rows.append({**label, **{k: r[k] for k in ("rankers", "share", "season_win_rate", "season_games", "avg_elo")},
                          "avg_squad_value": format_bp(int(value)) if value is not None else None,
+                         **extras,
                          **({"controller_share": r["controller_share"]} if "controller_share" in r else {})})  # fmt: skip
             if group_by == "rank_band":  # 그 구간(순위 범위로 잘린 만큼) 랭커 중 조건에 맞는 비율
                 last = min(key + band - 1, res["covered"], int(rank_max) if rank_max else res["covered"])
@@ -4321,10 +4632,22 @@ class Toolbox:
                 (everyone["data_as_of"], self.mode, name, sv_min, sv_min, sv_max, sv_max),
             ).fetchone()[0]
             value = row["avg_squad_value"]
+            med = row.get("median_squad_value")
+            deltas = snapshot_trend_deltas(
+                self.conn, mode=self.mode, group_by="formation", squad_value_min=sv_min, squad_value_max=sv_max
+            )
+            delta = deltas.get(name) or {}
             out["ranking"] = {
                 "usage_rank": ranked.index(row) + 1, "formations": len(ranked), "rankers": row["rankers"], "share": row["share"],
                 "season_win_rate": row["season_win_rate"], "season_games": row["season_games"], "avg_elo": row["avg_elo"],
-                "avg_squad_value": format_bp(int(value)) if value is not None else None, "best_rank": best,
+                "avg_squad_value": format_bp(int(value)) if value is not None else None,
+                "median_squad_value": format_bp(int(med)) if med is not None else None,
+                "best_rank": best,
+                "super_champions_count": row.get("super_champions_count", 0),
+                "super_champions_rate": row.get("super_champions_rate", 0.0),
+                "cheapest_ranker": self._fmt_extreme(row.get("cheapest_ranker")),
+                "expensive_ranker": self._fmt_extreme(row.get("expensive_ranker")),
+                **({"rank_change": delta.get("rank_change"), "share_change": delta.get("share_change")} if delta else {}),
             }  # fmt: skip
             teams = query_rankers(
                 self.conn, mode=self.mode, group_by="team_color", formation=name,
@@ -4336,6 +4659,9 @@ class Toolbox:
             out["rank_bands"] = self._rank_bands(
                 everyone["covered"], squad_value_min=sv_min, squad_value_max=sv_max, formation=name,
             )
+            out["tier_distribution"] = tier_cutlines(
+                self.conn, mode=self.mode, formation=name, squad_value_min=sv_min, squad_value_max=sv_max,
+            )["tiers"]
         out["top_ranker_squad"] = top_ranker_squad(
             self.conn, name, self.mode, squad_value_min=sv_min, squad_value_max=sv_max,
         )
@@ -4343,9 +4669,11 @@ class Toolbox:
             self.conn, name, self.mode, squad_value_min=sv_min, squad_value_max=sv_max,
         )
         out["matchups"] = self._formation_matchups(name)
+        if mm := scope_match_metrics(self.conn, mode=self.mode, formation=name, squad_value_min=sv_min, squad_value_max=sv_max):
+            out["match_metrics"] = mm
         out["definitions"] = {
             "ranking": "랭킹 상위 10,000명(웹) 기준. season_win_rate = 그 랭커들의 시즌 승/무/패 합산, usage_rank = 사용 랭커 수 순위",
-            "top_ranker_squad": "스쿼드 수집 랭커 중 이 포메이션을 쓰는 가장 높은 순위 랭커의 스냅샷 직전 경기 선발 (닉네임 제외, squad_value = 선발 최신 시세 합, unpriced = 시세 몰라 뺀 선수 수)",
+            "top_ranker_squad": "스쿼드 수집 랭커 중 이 포메이션을 쓰는 가장 높은 순위 랭커의 스냅샷 직전 경기 선발 (squad_value = 선발 최신 시세 합, unpriced = 시세 몰라 뺀 선수 수)",
             "best_eleven": "이 포메이션으로 실제 경기한 스쿼드들의 가장 흔한 배치에서 자리마다 가장 많이 쓰인 시즌 카드 (rankers = 그 카드를 그 자리에 쓴 수)",
             "matchups": "수집된 경기(이 모드) 중 양쪽 선발을 아는 경기의 상대 포메이션별 결과 (포메이션은 배치로 추론, 표본 작으면 참고용)",
         }
@@ -4401,10 +4729,22 @@ class Toolbox:
                     (everyone["data_as_of"], self.mode, tc_id, sv_min, sv_min, sv_max, sv_max),
                 ).fetchone()[0]
             value = row["avg_squad_value"]
+            med = row.get("median_squad_value")
+            deltas = snapshot_trend_deltas(
+                self.conn, mode=self.mode, group_by="team_color", squad_value_min=sv_min, squad_value_max=sv_max
+            )
+            delta = deltas.get(tc_id) or {}
             out["ranking"] = {
                 "usage_rank": ranked.index(row) + 1, "team_colors": len(ranked), "rankers": row["rankers"], "share": row["share"],
                 "season_win_rate": row["season_win_rate"], "season_games": row["season_games"], "avg_elo": row["avg_elo"],
-                "avg_squad_value": format_bp(int(value)) if value is not None else None, "best_rank": best,
+                "avg_squad_value": format_bp(int(value)) if value is not None else None,
+                "median_squad_value": format_bp(int(med)) if med is not None else None,
+                "best_rank": best,
+                "super_champions_count": row.get("super_champions_count", 0),
+                "super_champions_rate": row.get("super_champions_rate", 0.0),
+                "cheapest_ranker": self._fmt_extreme(row.get("cheapest_ranker")),
+                "expensive_ranker": self._fmt_extreme(row.get("expensive_ranker")),
+                **({"rank_change": delta.get("rank_change"), "share_change": delta.get("share_change")} if delta else {}),
             }  # fmt: skip
             forms = query_rankers(
                 self.conn, mode=self.mode, group_by="formation", team_color_id=tc_id,
@@ -4415,19 +4755,38 @@ class Toolbox:
             out["rank_bands"] = self._rank_bands(
                 everyone["covered"], squad_value_min=sv_min, squad_value_max=sv_max, team_color_id=tc_id,
             )
+            out["tier_distribution"] = tier_cutlines(
+                self.conn, mode=self.mode, team_color_id=tc_id, squad_value_min=sv_min, squad_value_max=sv_max,
+            )["tiers"]
         out["top_ranker_squad"] = top_ranker_squad(
             self.conn, mode=self.mode, team_color_id=tc_id, squad_value_min=sv_min, squad_value_max=sv_max,
         )
         out["best_eleven"] = best_eleven(
             self.conn, mode=self.mode, team_color_id=tc_id, squad_value_min=sv_min, squad_value_max=sv_max,
         )
+        if mm := scope_match_metrics(self.conn, mode=self.mode, team_color_id=tc_id, squad_value_min=sv_min, squad_value_max=sv_max):
+            out["match_metrics"] = mm
         out["definitions"] = {
             "ranking": "랭킹 상위 10,000명(웹) 기준. season_win_rate = 그 팀컬러 랭커들의 시즌 승/무/패 합산, usage_rank = 사용 랭커 수 순위",
             "formations": "그 팀컬러 랭커들이 랭킹 화면에서 쓰는 포메이션. season_win_rate = 그 포메이션 랭커들의 시즌 승/무/패 합산(season_games 경기), avg_elo = 그 랭커들의 평균 ELO",
-            "top_ranker_squad": "스쿼드 수집 랭커 중 이 팀컬러의 가장 높은 순위 랭커의 스냅샷 직전 경기 선발 (닉네임 제외, squad_value = 선발 최신 시세 합, unpriced = 시세 몰라 뺀 선수 수)",
+            "top_ranker_squad": "스쿼드 수집 랭커 중 이 팀컬러의 가장 높은 순위 랭커의 스냅샷 직전 경기 선발 (squad_value = 선발 최신 시세 합, unpriced = 시세 몰라 뺀 선수 수)",
             "best_eleven": "이 팀컬러 랭커들의 스쿼드(포메이션 무관)에서 가장 흔한 배치의 자리마다 가장 많이 쓰인 시즌 카드",
         }
         return out
+
+    @staticmethod
+    def _fmt_extreme(item: dict[str, Any] | None) -> dict[str, Any] | None:
+        if not item:
+            return None
+        bp = item.get("squad_value_bp")
+        return {
+            "nickname": item.get("nickname"),
+            "rank": item.get("rank"),
+            "elo": item.get("elo"),
+            "squad_value": format_bp(int(bp)) if bp is not None else None,
+            "formation": item.get("formation"),
+            "tier": item.get("tier"),
+        }
 
     def _rank_bands(
         self,
@@ -4562,4 +4921,10 @@ class Toolbox:
             return f"사용자 팀 진단 — {result['team_color']} {result['formation']} 랭커 {result['sample_size']}명 스쿼드 ({as_of})"
         if name == "list_formations" and result.get("formations"):
             return f"{result['team_color']} 포메이션 분포 ({as_of})"
+        if name == "search_rankers" and result.get("rankers"):
+            return f"랭킹 상위 {result['ranking_scope']}명 중 {result['total']}명 검색 ({as_of})"
+        if name == "get_ranker_profile" and result.get("found"):
+            c = result.get("current") or {}
+            scope_dt = format_as_of(c["data_as_of"]) if c.get("data_as_of") else None
+            return f"구단주 {result['nickname']} 프로필" + (f" ({scope_dt})" if scope_dt else "")
         return None
