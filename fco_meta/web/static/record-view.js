@@ -366,10 +366,8 @@ export function mountRecordView(container, deps) {
       }
 
       if (st && st.matches > 0) {
-        const two = [...renderRoutesSection(st), renderPassingSection(st)].filter(Boolean);
-        if (two.length) out.push(el("div", { class: "rec-detail-grid" }, ...two));
-        const sc = renderScorersSection(st);
-        if (sc) out.push(sc);
+        const cells = [...renderRoutesSection(st), renderPassingSection(st), renderScorersSection(st)].filter(Boolean);
+        if (cells.length) out.push(el("div", { class: "rec-detail-grid" }, ...cells));
         const rmList = renderRecentMatches(st);
         if (rmList) out.push(rmList);
       }

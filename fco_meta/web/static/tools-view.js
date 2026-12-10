@@ -295,12 +295,10 @@ export function mountToolsView(container, deps) {
     autocomplete: "off",
   });
   const trDropdown = el("div", { class: "tr-dropdown", hidden: true });
-  const trPopularWrap = el("div", { class: "tr-popular" });
   const trWorkWrap = el("div", { class: "tr-work" }, el("div", { class: "rec-loading" }, el("div", { class: "logo-loader", role: "status", ariaLabel: "불러오는 중" })));
 
   trainPane.replaceChildren(
     el("div", { class: "tr-search-wrap" }, trSearchIn, trDropdown),
-    trPopularWrap,
     trWorkWrap);
 
   function computeOvrState() {
@@ -408,8 +406,6 @@ export function mountToolsView(container, deps) {
     const c = trState.card;
     if (!c) return;
     const calc = computeOvrState();
-    const foot = c.left_foot && c.right_foot ? (c.left_foot === 5 && c.right_foot === 5 ? "양발" : `L${c.left_foot}·R${c.right_foot}`) : "";
-    const traitsText = (c.traits || []).slice(0, 3).join(", ");
 
     const heroDelta = calc.curOvr - calc.baseOvr;
     const progressPct = Math.max(0, Math.min(100, 100 - calc.pointsToNext));
@@ -420,8 +416,7 @@ export function mountToolsView(container, deps) {
         el("div", { class: "tr-p-name" },
           c.season_img ? el("img", { src: c.season_img, alt: c.season_code || "", class: "pick-ss", onerror() { this.remove(); } }) : null,
           el("strong", { text: c.name }),
-          el("span", { class: "stat", text: `급여 ${c.salary ?? "-"}` })),
-        el("div", { class: "stat", text: [c.height ? `${c.height}cm` : null, c.body_type, foot, c.skill_moves ? `★${c.skill_moves}` : null, traitsText].filter(Boolean).join(" · ") })),
+          el("span", { class: "stat", text: `급여 ${c.salary ?? "-"}` }))),
       el("div", { class: "tr-ovr-pill" },
         el("span", { class: "pos", text: trState.pos }),
         el("strong", { text: String(calc.curOvr) }),
@@ -429,8 +424,7 @@ export function mountToolsView(container, deps) {
 
     const posSel = el("select", { class: "rk-sort", ariaLabel: "포지션" },
       ...POS_LIST.map((p) => {
-        const natural = c.positions?.[p];
-        return el("option", { value: p, text: natural ? `${p} (기본 ${natural})` : p });
+        return el("option", { value: p, text: p });
       }));
     posSel.value = trState.pos;
     posSel.addEventListener("change", () => {
@@ -439,13 +433,11 @@ export function mountToolsView(container, deps) {
       renderTrainingBody();
     });
 
-    const gradeSel = el("select", { class: "rk-sort", ariaLabel: "강화 등급" },
-      ...Array.from({ length: 13 }, (_, i) => i + 1).map((g) => el("option", { value: String(g), text: `${g}강 (+${c.ovr_increase[String(g)] || 0})` })));
-    gradeSel.value = String(trState.grade);
-    gradeSel.addEventListener("change", () => {
-      trState.grade = Number(gradeSel.value);
+    const gradeTier = (g) => (g >= 11 ? "platinum" : g >= 8 ? "gold" : g >= 5 ? "silver" : g >= 2 ? "bronze" : "");
+    const setGrade = (g) => {
+      trState.grade = g;
       // Trim excess points if dropping from 11+ -> <=10
-      const cap = trState.grade >= 11 ? 12 : 10;
+      const cap = g >= 11 ? 12 : 10;
       let total = 0;
       for (const k of Object.keys(trState.deltas)) {
         const allow = Math.max(0, Math.min(trState.deltas[k] || 0, cap - total));
@@ -453,12 +445,12 @@ export function mountToolsView(container, deps) {
         total += allow;
       }
       renderTrainingBody();
-    });
-
-    const adaptSeg = el("div", { class: "seg tr-adapt" },
-      ...[1, 5].map((a) => {
-        const b = el("button", { type: "button", class: trState.adapt === a ? "on" : "", text: `적응 +${a}` });
-        b.addEventListener("click", () => { trState.adapt = a; renderTrainingBody(); });
+    };
+    const gradeBar = el("div", { class: "tr-grades", role: "radiogroup", ariaLabel: "강화 등급" },
+      ...Array.from({ length: 13 }, (_, i) => i + 1).map((g) => {
+        const b = el("button", { type: "button", role: "radio", class: g === trState.grade ? "on" : "", ariaChecked: String(g === trState.grade), ariaLabel: `${g}강` },
+          el("span", { class: "gr " + gradeTier(g), text: String(g) }));
+        b.addEventListener("click", () => setGrade(g));
         return b;
       }));
 
@@ -467,7 +459,7 @@ export function mountToolsView(container, deps) {
     tcSel.value = String(trState.tcBonus);
     tcSel.addEventListener("change", () => { trState.tcBonus = Number(tcSel.value); renderTrainingBody(); });
 
-    const controls = el("div", { class: "tr-controls" }, posSel, gradeSel, adaptSeg, tcSel);
+    const controls = el("div", { class: "tr-controls" }, posSel, tcSel, gradeBar); // 적응은 기본(+5)으로 고정
 
     const statusBar = el("div", { class: "tr-status" },
       el("div", { class: "tr-status-row" },
@@ -598,15 +590,6 @@ export function mountToolsView(container, deps) {
       const res = await api("/api/cards/search?require_detail=true&limit=6");
       trState.popularCards = res.cards || [];
       if (trState.popularCards.length) {
-        trPopularWrap.replaceChildren(
-          el("span", { class: "stat", text: "빠른 선택:" }),
-          ...trState.popularCards.map((c) => {
-            const b = el("button", { type: "button", class: "tr-pop-chip" },
-              c.season_img ? el("img", { src: c.season_img, alt: "", class: "pick-ss", onerror() { this.remove(); } }) : null,
-              el("span", { text: c.name }));
-            b.addEventListener("click", () => selectTrainingCard(c.spid));
-            return b;
-          }));
         if (!trState.card) selectTrainingCard(trState.popularCards[0].spid);
       } else {
         trWorkWrap.replaceChildren(el("p", { class: "stat", text: "DB에 집중훈련 가능한 선수 상세 데이터가 아직 없어요." }));

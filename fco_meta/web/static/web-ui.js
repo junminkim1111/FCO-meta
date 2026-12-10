@@ -137,12 +137,6 @@ const MODES = {
 // 국가 팀컬러는 "브라질(국가)"로 오지만 화면에는 이름만 (조회할 때는 클럽과 구분되도록 원래 이름을 쓴다)
 const plain = (name) => name.replace(/\(국가\)$/, "");
 
-function rankDeltaNode(change) {
-  if (change == null || change === 0) return null;
-  const up = change > 0;
-  return el("span", { class: up ? "delta-up" : "delta-down", text: `${up ? "▲" : "▼"}${Math.abs(change)}` });
-}
-
 function markSelected(rm = rankMode) {
   const st = modeState[rm], f = FACES[rm];
   for (const b of $(f.chart).querySelectorAll(".row")) b.classList.toggle("sel", b.dataset.key === st.selected);
@@ -175,6 +169,7 @@ async function loadChart(rm = rankMode, { closePanels = false } = {}) {
     if (distKey(rm) !== want) return;  // 그사이 전환했으면 버린다
     st.loaded = true;
     const all = m.rows(d);
+    if (m.icon) st.icons = Object.fromEntries(all.map((r) => [m.key(r), m.icon(r)])); // 상세 머리글의 팀 로고용
     if (!all.length) {
       st.selected = null;
       markSelected(rm);
@@ -189,9 +184,8 @@ async function loadChart(rm = rankMode, { closePanels = false } = {}) {
     const rows = [];
     for (const [i, r] of shown.entries()) {
       const key = m.key(r);
-      const delta = rankDeltaNode(r.rank_change);
       const row = el("button", { type: "button", class: i < MAX_BARS ? "row" : "row extra", ariaLabel: `${plain(key)}, ${pct(r.share)} — 누르면 상세` },
-        el("span", { class: "f" }, m.icon ? logo(m.icon(r)) : null, plain(key), delta),
+        el("span", { class: "f" }, m.icon ? logo(m.icon(r)) : null, plain(key)),
         el("span", { class: "track" }, el("span", { style: `width:${(r.share / max) * 100}%` })),
         el("span", { class: "v", text: pct(r.share) }));
       row.dataset.key = key;
@@ -658,8 +652,10 @@ async function showDetail(name, rm = rankMode, { closePanels = true } = {}) {
       ? (svText ? `${svText} · 사용률 ${r.usage_rank}위 · ${pct(r.share)} (${r.rankers.toLocaleString()}명)`
                 : `사용률 ${r.usage_rank}위 · ${pct(r.share)}`)
       : (d.note || "");
+    const icon = !isForm && st.icons?.[name];
     const out = [el("div", { class: "fd-head" },
-      el("h2", { text: isForm ? name : plain(d.team_color) }, rankDeltaNode(r?.rank_change)),
+      icon ? logo(icon) : null,
+      el("h2", { text: isForm ? name : plain(d.team_color) }),
       el("span", { class: "stat", text: statText }))];
     if (r) {
       out.push(el("div", { class: "tiles" },

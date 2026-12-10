@@ -156,8 +156,6 @@
   /* formation distribution */
   .dist-head { position: relative; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; } /* 전환 버튼·구단가치 필터와 막대 사이 */
   .dist-head .seg button { padding: 5px 10px; font-size: 12.5px; white-space: nowrap; }
-  .delta-up, .delta-down { font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; margin-left: 4px; vertical-align: 1px; }
-  .delta-up { color: #4ade80; } .delta-down { color: var(--loss); }
   /* 구단가치 범위 필터 버튼·팝오버·슬라이더 (static/range-slider.js) */
   .sv-control { position: static; }
   .sv-btn { position: relative; width: 34px; height: 34px; padding: 0; display: grid; place-items: center;
@@ -349,6 +347,7 @@
 
   /* formation detail */
   .fd-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 16px; }
+  .fd-head .logo { width: 26px; height: 26px; flex: none; object-fit: contain; align-self: center; }
   .fd-head h2 { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -.01em; }
   .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; container-type: inline-size; }
   @media (max-width: 520px) { .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
@@ -378,13 +377,13 @@
             border: 1px solid var(--line-strong); box-shadow: 0 0 18px rgba(99, 102, 241, .25); }
   .pp .ph img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
   /* 강화 표시: 데이터센터와 같은 색 (1강 회색 · 2~4 동 · 5~7 은 · 8~10 금 · 11~ 백금 무늬) */
-  :is(.pp, .compare-player, .pick-name) .gr { position: absolute; right: -5px; bottom: -3px; z-index: 1; font-size: 13px; font-weight: 900; border-radius: 3px;
+  :is(.pp, .compare-player, .pick-name, .tr-grades) .gr { position: absolute; right: -5px; bottom: -3px; z-index: 1; font-size: 13px; font-weight: 900; border-radius: 3px;
             padding: 0 5px; line-height: 18px; box-shadow: 0 1px 4px rgba(0, 0, 0, .6);
             background: linear-gradient(140deg, #51545a, #42464d); color: #c5c8c9; }
-  :is(.pp, .compare-player, .pick-name) .gr.bronze { background: linear-gradient(140deg, #de946b, #ad5f42); color: #7e3f27; }
-  :is(.pp, .compare-player, .pick-name) .gr.silver { background: linear-gradient(140deg, #d8d9dc, #b8bdca); color: #4e545e; }
-  :is(.pp, .compare-player, .pick-name) .gr.gold { background: linear-gradient(140deg, #f9dd62, #dca908); color: #695100; }
-  :is(.pp, .compare-player, .pick-name) .gr.platinum { background: #dfe3f5 url(https://ssl.nexon.com/s2/game/fc/online/obt/datacenter/bg_plt.png) 0 0 / 100% 100%; color: #000; }
+  :is(.pp, .compare-player, .pick-name, .tr-grades) .gr.bronze { background: linear-gradient(140deg, #de946b, #ad5f42); color: #7e3f27; }
+  :is(.pp, .compare-player, .pick-name, .tr-grades) .gr.silver { background: linear-gradient(140deg, #d8d9dc, #b8bdca); color: #4e545e; }
+  :is(.pp, .compare-player, .pick-name, .tr-grades) .gr.gold { background: linear-gradient(140deg, #f9dd62, #dca908); color: #695100; }
+  :is(.pp, .compare-player, .pick-name, .tr-grades) .gr.platinum { background: #dfe3f5 url(https://ssl.nexon.com/s2/game/fc/online/obt/datacenter/bg_plt.png) 0 0 / 100% 100%; color: #000; }
   .pp .tr { position: absolute; left: -7px; bottom: -4px; z-index: 1; display: flex; flex-direction: column-reverse; gap: 1px; pointer-events: none; }
   .pp .tr img { width: 24px; height: 24px; display: block; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .5)); } /* 넥슨 육각형 그대로 */
   .pp .nm { margin-top: 4px; max-width: 100%; font-size: 14px; color: var(--pitch-name); text-align: center; white-space: nowrap; overflow: hidden;
@@ -1086,10 +1085,6 @@
                   background: none; color: var(--text); font-size: 13px; text-align: left; }
   @media (hover: hover) { .tr-drop-item:hover { opacity: 1; background: var(--panel-strong); } }
   .tr-drop-name { font-weight: 600; flex: 1; }
-  .tr-popular { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-  .tr-pop-chip { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
-                 background: var(--field); color: var(--text); border: 1px solid var(--line); }
-  @media (hover: hover) { .tr-pop-chip:hover { opacity: 1; border-color: var(--line-strong); background: var(--panel-strong); } }
   .tr-work { display: flex; flex-direction: column; gap: 12px; }
   .tr-player-card { display: flex; align-items: center; gap: 12px; padding: 12px; border-radius: 12px;
                     background: var(--panel-strong); border: 1px solid var(--line); }
@@ -1100,6 +1095,11 @@
   .tr-ovr-pill .pos { font-size: 12px; font-weight: 700; color: #4ade80; }
   .tr-ovr-pill strong { font-family: var(--font-display); font-size: 22px; font-weight: 800; color: var(--text); }
   .tr-ovr-up { font-size: 12px; font-weight: 700; color: #4ade80; }
+  .tr-grades { display: flex; flex-wrap: wrap; gap: 4px; flex-basis: 100%; }
+  .tr-grades button { padding: 3px; background: none; border: 1px solid transparent; border-radius: 6px; opacity: .55; }
+  .tr-grades button.on { opacity: 1; border-color: var(--accent); }
+  @media (hover: hover) { .tr-grades button:hover { opacity: 1; } }
+  .tr-grades button .gr { position: static; font-size: 12px; line-height: 16px; min-width: 22px; text-align: center; padding: 0 4px; }
   .tr-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   .tr-status { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 11px; background: var(--field); border: 1px solid var(--line); }
   .tr-status-row { display: flex; justify-content: space-between; align-items: center; font-size: 13px; }
