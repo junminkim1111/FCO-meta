@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from collections.abc import Callable
 from datetime import datetime
 
@@ -36,35 +37,43 @@ class CallBudget:
         daily_limit: int = 1000,
         run_limit: int | None = None,
         today: Callable[[], str] = kst_today,
+        lock: threading.Lock | None = None,
     ):
         # 웹은 요청마다 다른 스레드에서 부른다 (@닉네임 조회는 team_lock으로 한 번에 하나라 같이 써도 안전)
         self._conn = conn or sqlite3.connect(":memory:", check_same_thread=False)
+        self.lock = lock or threading.Lock()
         self._conn.executescript(SCHEMA)
         self.daily_limit = daily_limit
         self.run_limit = run_limit
         self._today = today
         self.used_this_run = 0
 
-    def used_today(self) -> int:
+    def _used_today_unlocked(self) -> int:
         row = self._conn.execute("SELECT COALESCE(SUM(calls), 0) FROM api_usage WHERE day = ?", (self._today(),)).fetchone()
         return int(row[0])
 
+    def used_today(self) -> int:
+        with self.lock:
+            return self._used_today_unlocked()
+
     def remaining(self) -> int:
-        left = self.daily_limit - self.used_today()
-        if self.run_limit is not None:
-            left = min(left, self.run_limit - self.used_this_run)
-        return max(left, 0)
+        with self.lock:
+            left = self.daily_limit - self._used_today_unlocked()
+            if self.run_limit is not None:
+                left = min(left, self.run_limit - self.used_this_run)
+            return max(left, 0)
 
     def spend(self, endpoint: str) -> None:
-        if self.run_limit is not None and self.used_this_run >= self.run_limit:
-            raise BudgetExceededError(f"run budget exhausted ({self.used_this_run}/{self.run_limit})")
-        used = self.used_today()
-        if used >= self.daily_limit:
-            raise BudgetExceededError(f"daily budget exhausted ({used}/{self.daily_limit}, {self._today()} KST)")
-        self._conn.execute(
-            "INSERT INTO api_usage (day, endpoint, calls) VALUES (?, ?, 1)"
-            " ON CONFLICT (day, endpoint) DO UPDATE SET calls = calls + 1",
-            (self._today(), endpoint),
-        )
-        self._conn.commit()
-        self.used_this_run += 1
+        with self.lock:
+            if self.run_limit is not None and self.used_this_run >= self.run_limit:
+                raise BudgetExceededError(f"run budget exhausted ({self.used_this_run}/{self.run_limit})")
+            used = self._used_today_unlocked()
+            if used >= self.daily_limit:
+                raise BudgetExceededError(f"daily budget exhausted ({used}/{self.daily_limit}, {self._today()} KST)")
+            self._conn.execute(
+                "INSERT INTO api_usage (day, endpoint, calls) VALUES (?, ?, 1)"
+                " ON CONFLICT (day, endpoint) DO UPDATE SET calls = calls + 1",
+                (self._today(), endpoint),
+            )
+            self._conn.commit()
+            self.used_this_run += 1

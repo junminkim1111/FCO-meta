@@ -10,7 +10,7 @@ from .models import RankerRow, RankPage, RankSummary, RateEntry, TeamColor
 
 _TOTAL_RE = re.compile(r"([\d,]+)명의 구단주님이 검색 되었습니다")
 _AS_OF_RE = re.compile(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) 기준")
-_TIER_ICON_RE = re.compile(r"ico_rank(\d+)\.png")
+_TIER_ICON_RE = re.compile(r"ico_rank(\d+)(?:_m)?\.png")  # 감독모드는 ico_rank0_m.png
 _CREST_RE = re.compile(r"/crests/[^\"']*/(\w+)\.png")
 _BOOST_RE = re.compile(r"/teamcolorboost/[^\"']*/(\w+)\.png")
 _FLAG_RE = re.compile(r"/countries/[^\"']*/(\w+)\.png")

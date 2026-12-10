@@ -28,9 +28,48 @@ def _cutoff(now: datetime, days: int) -> str:
     return (now - timedelta(days=days)).astimezone(KST).isoformat(timespec="seconds")
 
 
+def archive_finished_seasons(conn: sqlite3.Connection) -> int:
+    """Detect season transitions (average season games dropping sharply) and preserve the final snapshot."""
+    from .storage import SCHEMA as STORAGE_SCHEMA
+
+    conn.executescript(STORAGE_SCHEMA)
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ranker_snapshot'").fetchone():
+        return 0
+    saved = 0
+    for (mode,) in conn.execute("SELECT DISTINCT mode FROM ranker_snapshot").fetchall():
+        snaps = conn.execute(
+            "SELECT data_as_of, AVG(COALESCE(wins, 0) + COALESCE(draws, 0) + COALESCE(losses, 0)) AS avg_games"
+            " FROM ranker_snapshot WHERE mode = ? AND wins IS NOT NULL"
+            " GROUP BY data_as_of ORDER BY data_as_of ASC",
+            (mode,),
+        ).fetchall()
+        for (prev_as_of, prev_avg), (_, curr_avg) in zip(snaps, snaps[1:]):
+            if prev_avg is None or curr_avg is None:
+                continue
+            if prev_avg >= 20 and curr_avg < prev_avg * 0.4:
+                base_label = prev_as_of[:7]
+                existing = conn.execute(
+                    "SELECT DISTINCT data_as_of FROM season_archive WHERE season_label = ? AND mode = ?",
+                    (base_label, mode),
+                ).fetchone()
+                label = prev_as_of[:10] if (existing and existing[0] != prev_as_of) else base_label
+                cur = conn.execute(
+                    "INSERT OR IGNORE INTO season_archive"
+                    " (season_label, mode, rank, data_as_of, nickname, elo, tier_icon, wins, draws, losses, squad_value, formation, team_color_name)"
+                    " SELECT ?, mode, rank, data_as_of, nickname, elo, tier_icon, wins, draws, losses, squad_value, formation, team_color_name"
+                    " FROM ranker_snapshot WHERE data_as_of = ? AND mode = ?",
+                    (label, prev_as_of, mode),
+                )
+                saved += max(cur.rowcount, 0)
+    if saved:
+        conn.commit()
+    return saved
+
+
 def prune(conn: sqlite3.Connection, now: datetime | None = None, vacuum: bool = True) -> dict[str, int]:
     """Deletes old rows; returns rows deleted per table (tables that do not exist yet are skipped)."""
     now = now or datetime.now(timezone.utc)
+    archive_finished_seasons(conn)
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')")}
     deleted: dict[str, int] = {}
 
@@ -40,14 +79,14 @@ def prune(conn: sqlite3.Connection, now: datetime | None = None, vacuum: bool = 
 
     raw, ranking = _cutoff(now, RAW_DAYS), _cutoff(now, RANKING_DAYS)
     if "ranker_squad" in tables:
-        (latest,) = conn.execute("SELECT MAX(data_as_of) FROM ranker_squad").fetchone()
+        # 모드(1vs1·감독모드)마다 최신 스냅샷은 남긴다
+        latest = "SELECT mode, MAX(data_as_of) FROM ranker_squad GROUP BY mode"
         for table in ("ranker_squad", "ranker_squad_status"):
-            run(table, f"DELETE FROM {table} WHERE data_as_of < ? AND data_as_of != ?", raw, latest or "")
+            run(table, f"DELETE FROM {table} WHERE data_as_of < ? AND (mode, data_as_of) NOT IN ({latest})", raw)
         run(
             "match_player",
-            "UPDATE match_player SET stats = NULL WHERE stats IS NOT NULL"
-            " AND match_id NOT IN (SELECT match_id FROM ranker_squad WHERE data_as_of = ? AND match_id IS NOT NULL)",
-            latest or "",
+            "UPDATE match_player SET stats = NULL WHERE stats IS NOT NULL AND match_id NOT IN"
+            f" (SELECT match_id FROM ranker_squad WHERE (mode, data_as_of) IN ({latest}) AND match_id IS NOT NULL)",
             key="최신 스냅샷 밖 경기 스탯 비움",
         )
         # RAW_DAYS보다 오래됐고 남은 스쿼드도 가리키지 않는 경기 (최근 경기는 상대 포메이션 전적에 쓰여 남긴다)
@@ -59,13 +98,13 @@ def prune(conn: sqlite3.Connection, now: datetime | None = None, vacuum: bool = 
         for table in ("match_player", "match_team", "match"):
             run(table, f"DELETE FROM {table} WHERE match_id IN ({old_matches})", match_cutoff)
     if "ranker_snapshot" in tables:
-        (latest,) = conn.execute("SELECT MAX(data_as_of) FROM ranker_snapshot").fetchone()
+        latest = "SELECT mode, MAX(data_as_of) FROM ranker_snapshot GROUP BY mode"  # 모드(1vs1·감독모드)마다 최신 스냅샷은 남긴다
         for table in ("ranker_snapshot", "ranker_team_color"):
-            run(table, f"DELETE FROM {table} WHERE data_as_of < ? AND data_as_of != ?", ranking, latest or "")
+            run(table, f"DELETE FROM {table} WHERE data_as_of < ? AND (mode, data_as_of) NOT IN ({latest})", ranking)
     if "usage_stats" in tables:  # 집계 시각은 스쿼드 스냅샷 시각
-        (latest,) = conn.execute("SELECT MAX(data_as_of) FROM usage_stats").fetchone()
+        latest = "SELECT mode, MAX(data_as_of) FROM usage_stats GROUP BY mode"
         for table in ("usage_stats", "usage_sample"):
-            run(table, f"DELETE FROM {table} WHERE data_as_of < ? AND data_as_of != ?", _cutoff(now, USAGE_DAYS), latest or "")
+            run(table, f"DELETE FROM {table} WHERE data_as_of < ? AND (mode, data_as_of) NOT IN ({latest})", _cutoff(now, USAGE_DAYS))
     if "card_price_latest" in tables:  # 카드별 최신 시세는 오래됐어도 남긴다 (그것뿐일 수 있음)
         run(
             "card_price",

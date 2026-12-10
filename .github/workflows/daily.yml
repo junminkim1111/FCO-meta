@@ -6,8 +6,25 @@ name: daily-collection
 
 on:
   schedule:
-    - cron: "30 15 * * *"  # 매일 00:30 KST (15:30 UTC)
+    - cron: "05 15 * * *"  # 매일 00:05 KST (15:05 UTC)
   workflow_dispatch:  # Actions 탭에서 직접 실행
+    inputs:
+      dry_run:
+        description: "DB 업로드·Render 재배포 생략 (main 외 브랜치는 자동 생략)"
+        type: boolean
+        default: false
+      top:
+        description: "공식·감독모드 수집 인원 (기본 10000)"
+        type: string
+        default: "10000"
+      workers:
+        description: "스쿼드 Open API 동시 워커 수 (기본 4)"
+        type: string
+        default: "4"
+      no_wait:
+        description: "API 2시간 반영 지연 대기 생략 (빠른 실험용)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read  # 저장소를 읽기만 한다 (DB는 HF 데이터셋에 올림)
@@ -25,8 +42,9 @@ jobs:
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
       RENDER_DEPLOY_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
       HF_DATA_REPO: JM-KIM/fclm-data
-      NEXON_DAILY_LIMIT: "50000"  # 서비스 키 (하루 2천만 회·초당 500회) 기준으로 넉넉히
+      NEXON_DAILY_LIMIT: "100000"  # 서비스 키 기준 공식+감독모드 TOP 10,000 여유 있게
       NEXON_RPS: "20"
+      NEXON_WORKERS: ${{ inputs.workers || '4' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -38,12 +56,23 @@ jobs:
       - name: Download DB (Hugging Face dataset)
         run: python -m fco_meta.cloud pull-db
       - name: Collect (top 10,000)
-        run: python -m fco_meta.daily run --top 10000
+        env:
+          TOP: ${{ inputs.top || '10000' }}
+          NO_WAIT: ${{ inputs.no_wait && '1' || '' }}
+        run: |
+          args=(--top "$TOP" --rank-top "$TOP" --manager-top "$TOP")
+          if [ -n "$NO_WAIT" ]; then
+            args+=(--no-wait)
+          fi
+          python -m fco_meta.daily run "${args[@]}"
       - name: Collect Nexon notices, events, patches
         continue-on-error: true  # 공식 자료 수집이 실패해도 랭커 DB는 올린다
         run: python -m fco_meta.official
       - name: Status
         if: always()
-        run: python -m fco_meta.daily status
+        run: |
+          python -m fco_meta.daily status
+          python -m fco_meta.daily status --mode manager
       - name: Upload DB and redeploy Render
+        if: ${{ success() && github.ref == 'refs/heads/main' && inputs.dry_run != true && inputs.dry_run != 'true' }}
         run: python -m fco_meta.cloud push-db  # 수집이 실패하면 이 단계는 건너뛴다 (반쯤 된 DB를 올리지 않음)

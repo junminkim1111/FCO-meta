@@ -52,21 +52,20 @@ class RefreshResult:
 
 
 def used_players(conn: sqlite3.Connection, limit: int = DEFAULT_PLAYERS, data_as_of: str | None = None) -> list[UsedPlayer]:
-    """Most used players (by rankers who start them) in the latest all-rankers stats."""
+    """Most used players (by rankers who start them) in the latest all-rankers stats of each mode (공식경기·감독모드)."""
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     if not {"usage_stats", "meta_spid"} <= tables:  # 아직 집계 전
         return []
-    if data_as_of is None:
-        row = conn.execute("SELECT MAX(data_as_of) FROM usage_stats WHERE team_color_id = 0").fetchone()
-        data_as_of = row[0] if row else None
-        if data_as_of is None:
-            return []
+    snapshot = (
+        "u.data_as_of = :as_of" if data_as_of else
+        "(u.mode, u.data_as_of) IN (SELECT mode, MAX(data_as_of) FROM usage_stats WHERE team_color_id = 0 GROUP BY mode)"
+    )  # fmt: skip
     rows = conn.execute(
         "SELECT u.pid, MAX(sp.name), SUM(u.ranker_count), GROUP_CONCAT(DISTINCT u.sp_id)"
         " FROM usage_stats u JOIN meta_spid sp ON sp.sp_id = u.sp_id"
-        " WHERE u.team_color_id = 0 AND u.formation = '*' AND u.strict = 0 AND u.data_as_of = ?"
-        " GROUP BY u.pid ORDER BY SUM(u.ranker_count) DESC, u.pid LIMIT ?",
-        (data_as_of, limit),
+        f" WHERE u.team_color_id = 0 AND u.formation = '*' AND u.strict = 0 AND {snapshot}"
+        " GROUP BY u.pid ORDER BY SUM(u.ranker_count) DESC, u.pid LIMIT :limit",
+        {"as_of": data_as_of, "limit": limit},
     ).fetchall()
     return [UsedPlayer(pid, name, n, tuple(int(x) for x in ids.split(","))) for pid, name, n, ids in rows]
 

@@ -1,5 +1,5 @@
 from .budget import CallBudget, kst_today
-from .client import OFFICIAL_MATCH, NexonOpenApiClient
+from .client import MATCH_TYPES, OFFICIAL_MATCH, NexonOpenApiClient
 from .errors import (
     BudgetExceededError,
     DataNotReadyError,
@@ -10,6 +10,7 @@ from .errors import (
 )
 
 __all__ = [
+    "MATCH_TYPES",
     "OFFICIAL_MATCH",
     "BudgetExceededError",
     "CallBudget",

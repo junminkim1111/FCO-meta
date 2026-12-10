@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -54,6 +55,32 @@ CREATE TABLE IF NOT EXISTS ranker_snapshot (
 CREATE INDEX IF NOT EXISTS idx_snapshot_formation
     ON ranker_snapshot (data_as_of, mode, formation);
 
+CREATE INDEX IF NOT EXISTS idx_snapshot_mode_nick
+    ON ranker_snapshot (mode, nickname COLLATE NOCASE, data_as_of);
+
+CREATE INDEX IF NOT EXISTS idx_snapshot_tier
+    ON ranker_snapshot (data_as_of, mode, tier_icon);
+
+-- 시즌 종료 시점(전적 초기화 직전) 랭킹 스냅샷 영구 아카이브
+CREATE TABLE IF NOT EXISTS season_archive (
+    season_label    TEXT NOT NULL,
+    mode            TEXT NOT NULL,
+    rank            INTEGER NOT NULL,
+    data_as_of      TEXT NOT NULL,
+    nickname        TEXT NOT NULL,
+    elo             REAL,
+    tier_icon       INTEGER,
+    wins            INTEGER,
+    draws           INTEGER,
+    losses          INTEGER,
+    squad_value     INTEGER,
+    formation       TEXT,
+    team_color_name TEXT,
+    PRIMARY KEY (season_label, mode, rank)
+);
+CREATE INDEX IF NOT EXISTS idx_season_archive_nick
+    ON season_archive (mode, nickname COLLATE NOCASE);
+
 -- 랭커의 팀컬러 소속. 화면에는 팀컬러가 하나만 표시되므로(특수 팀컬러 우선) 소속 판단은 이 테이블을 기준으로 한다.
 --   source='filter'  : 팀컬러 필터(tc_01)로 조회한 결과에 포함 (정확)
 --   source='display' : 필터 없이 조회한 행의 표시 팀컬러·엠블럼으로 추정 (crawler/membership.py)
@@ -81,8 +108,9 @@ def _now() -> str:
 
 class Storage:
     def __init__(self, path: Path | str):
-        self.conn = sqlite3.connect(str(path))
+        self.conn = sqlite3.connect(str(path), check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
+        self.lock = threading.Lock()
         self.conn.executescript(SCHEMA)
         self._migrate()
 

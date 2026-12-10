@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 import time
 from collections import deque
 from collections.abc import Callable, Sequence
@@ -29,6 +30,7 @@ log = logging.getLogger(__name__)
 BASE_URL = "https://open.api.nexon.com"
 API_KEY_HEADER = "x-nxopen-api-key"
 OFFICIAL_MATCH = 50  # 공식경기 (1vs1 랭킹 모드)
+MATCH_TYPES = {"1vs1": OFFICIAL_MATCH, "manager": 52}  # 랭킹 모드 → 매치 종류 (52 = 감독모드)
 RANKER_STATS_MAX_PLAYERS = 50
 METADATA = ("spid", "seasonid", "spposition", "matchtype", "division")
 
@@ -64,6 +66,7 @@ class NexonOpenApiClient:
         self._sleep = sleep
         self._clock = clock
         self._sent: deque[float] = deque()
+        self._throttle_lock = threading.Lock()
 
     def close(self) -> None:
         self._http.close()
@@ -79,6 +82,14 @@ class NexonOpenApiClient:
     def get_ouid(self, nickname: str) -> str:
         """Nickname → ouid. Raises `NotFoundError` for unknown nicknames."""
         return str(self._get("/fconline/v1/id", {"nickname": nickname})["ouid"])
+
+    def user_basic(self, ouid: str) -> dict[str, Any]:
+        """Basic account info (nickname, level)."""
+        return self._get("/fconline/v1/user/basic", {"ouid": ouid})
+
+    def user_maxdivision(self, ouid: str) -> list[dict[str, Any]]:
+        """All-time highest division per matchType (50=공식, 52=감독모드)."""
+        return list(self._get("/fconline/v1/user/maxdivision", {"ouid": ouid}) or [])
 
     def user_matches(self, ouid: str, matchtype: int = OFFICIAL_MATCH, offset: int = 0, limit: int = 10) -> list[str]:
         """Match ids of a user, newest first (limit ≤ 100)."""
@@ -130,14 +141,18 @@ class NexonOpenApiClient:
 
     def _throttle(self) -> None:
         """Sliding 1-second window: wait until fewer than `per_second` requests were sent in the last second."""
-        now = self._clock()
-        while self._sent and now - self._sent[0] >= 1.0:
-            self._sent.popleft()
-        if len(self._sent) >= self._per_second:
-            self._sleep(1.0 - (now - self._sent[0]))
-            now = self._clock()
-            self._sent.popleft()
-        self._sent.append(now)
+        while True:
+            wait = 0.0
+            with self._throttle_lock:
+                now = self._clock()
+                while self._sent and now - self._sent[0] >= 1.0:
+                    self._sent.popleft()
+                if len(self._sent) < self._per_second:
+                    self._sent.append(now)
+                    return
+                wait = 1.0 - (now - self._sent[0])
+            if wait > 0:
+                self._sleep(wait)
 
 
 def _to_error(resp: httpx.Response, path: str) -> OpenApiError:
