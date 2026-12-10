@@ -10,7 +10,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from typing import Any
 
-from .team import MANAGER_MATCH_TYPE, MATCH_TYPES, match_id_time
+from .team import MANAGER_MATCH_TYPE, MATCH_TYPES, card_name, learn_new_cards, match_id_time
 
 MAX_MATCHES = 20
 MIN_OFFICIAL = 5  # 공식경기가 이보다 적으면 친선경기도 더한다
@@ -36,7 +36,7 @@ def recent_matches(api: Any, ouid: str, mode: str = "official") -> list[tuple[st
     return found[:MAX_MATCHES]
 
 
-def summarize(ouid: str, details: list[tuple[str, dict[str, Any]]], names: dict[int, str], *, mode: str = "official") -> dict[str, Any]:
+def summarize(ouid: str, details: list[tuple[str, dict[str, Any]]], names: dict[int, str], *, mode: str = "official", recent_limit: int = 10) -> dict[str, Any]:
     """details: [(경기 종류, match-detail)]. names: sp_id → 선수 이름 (많이 넣은 선수 표시용)."""
     mine_total: Counter[str] = Counter()
     theirs_total: Counter[str] = Counter()
@@ -45,7 +45,8 @@ def summarize(ouid: str, details: list[tuple[str, dict[str, Any]]], names: dict[
     controllers: Counter[str] = Counter()
     scorers: Counter[int] = Counter()
     possession, rating, dates = [], [], []
-    errors = shootouts = 0
+    errors = shootouts = shootout_wins = shootout_losses = 0
+    recent_list: list[dict[str, Any]] = []
     for kind, d in details:
         infos = d.get("matchInfo") or []
         me = next((i for i in infos if i.get("ouid") == ouid), None)
@@ -61,10 +62,15 @@ def summarize(ouid: str, details: list[tuple[str, dict[str, Any]]], names: dict[
             errors += 1
         else:
             results[res] += 1
-        if ((me.get("shoot") or {}).get("shootOutScore") or 0) > 0 or (
-            them and ((them.get("shoot") or {}).get("shootOutScore") or 0) > 0
-        ):
+        me_so = (me.get("shoot") or {}).get("shootOutScore") or 0
+        them_so = ((them.get("shoot") or {}).get("shootOutScore") or 0) if them else 0
+        has_shootout = me_so > 0 or them_so > 0
+        if has_shootout:
             shootouts += 1
+            if res == "승" or me_so > them_so:
+                shootout_wins += 1
+            elif res == "패" or me_so < them_so:
+                shootout_losses += 1
         controllers[md.get("controller") or "?"] += 1
         if md.get("possession") is not None:
             possession.append(md["possession"])
@@ -75,10 +81,25 @@ def summarize(ouid: str, details: list[tuple[str, dict[str, Any]]], names: dict[
                 continue
             for group in ("shoot", "pass", "defence"):
                 total.update({k: v for k, v in (side.get(group) or {}).items() if isinstance(v, (int, float))})
-            total.update({k: (side.get("matchDetail") or {}).get(k) or 0 for k in ("dribble", "foul", "cornerKick", "offsideCount")})
+            total.update({
+                k: (side.get("matchDetail") or {}).get(k) or 0
+                for k in ("dribble", "foul", "yellowCards", "redCards", "cornerKick", "offsideCount")
+            })
         for p in me.get("player") or []:
             if (goals := (p.get("status") or {}).get("goal")):
                 scorers[int(p["spId"])] += goals
+        if len(recent_list) < recent_limit:
+            my_g = (me.get("shoot") or {}).get("goalTotal")
+            opp_g = (them.get("shoot") or {}).get("goalTotal") if them else None
+            score_str = f"{my_g}:{opp_g}" if my_g is not None and opp_g is not None else None
+            recent_list.append({
+                "date": d.get("matchDate", "")[:10],
+                "kind": kind,
+                "result": "오류" if is_error else (res or "?"),
+                **({"score": score_str} if score_str else {}),
+                **({"shootout": f"{me_so}:{them_so}"} if has_shootout else {}),
+                **({"opponent": them["nickname"]} if them and them.get("nickname") else {}),
+            })
     n = sum(kinds.values())
     if not n:
         note = "최근 감독모드 경기 기록이 없어 분석할 수 없음" if mode == "manager" else "최근 공식·친선경기 기록이 없어 분석할 수 없음"
@@ -93,15 +114,20 @@ def summarize(ouid: str, details: list[tuple[str, dict[str, Any]]], names: dict[
         return f"{part / whole:.0%}" if whole else None
 
     def routes(total: Counter[str], keys: dict[str, str], whole: str) -> dict[str, str | None]:
-        return {name: share(total[k], total[whole]) for name, k in keys.items()}
+        out = {name: share(total[k], total[whole]) for name, k in keys.items()}
+        # 방식은 헤더·프리킥·PK 와 나머지(필드골)로 나뉜다. 박스 안/밖은 위치라 겹친다
+        out["필드골"] = share(max(0, total[whole] - sum(total[keys[n]] for n in ("헤더", "프리킥", "페널티킥"))), total[whole])
+        return out
 
     passes = {name: {"경기당": per(mine_total[k + "Try"]), "비중": share(mine_total[k + "Try"], mine_total["passTry"]),
                      "성공률": share(mine_total[k + "Success"], mine_total[k + "Try"])} for name, k in PASSES.items()}  # fmt: skip
     record: dict[str, Any] = {"승": results["승"], "무": results["무"], "패": results["패"], "승률": share(results["승"], decided)}
     if errors:
         record["오류"] = errors
+        record["오류율"] = share(errors, n)
     if shootouts:
         record["승부차기"] = shootouts
+        record["승부차기_전적"] = f"{shootout_wins}승 {shootout_losses}패"
     return {
         **({"mode": "감독모드"} if mode == "manager" else {}),
         "matches": n,
@@ -118,15 +144,15 @@ def summarize(ouid: str, details: list[tuple[str, dict[str, Any]]], names: dict[
         "defence": {"경기당 태클": per(mine_total["tackleTry"]), "태클 성공률": share(mine_total["tackleSuccess"], mine_total["tackleTry"]),
                     "경기당 블록": per(mine_total["blockTry"]), "블록 성공률": share(mine_total["blockSuccess"], mine_total["blockTry"])},
         "etc": {"경기당 드리블": per(mine_total["dribble"]), "경기당 코너킥": per(mine_total["cornerKick"]), "경기당 파울": per(mine_total["foul"]),
+                "경기당 경고": per(mine_total["yellowCards"]), "경기당 퇴장": per(mine_total["redCards"]),
                 "평균 평점": round(sum(rating) / len(rating), 2) if rating else None, "컨트롤러": dict(controllers)},
         "top_scorers": [{"player": names.get(sp, str(sp)), "goals": g} for sp, g in scorers.most_common(5)],
+        "recent_matches": recent_list,
         "how_to_read": "경로 비율: 박스 안 + 박스 밖 = 100%. 헤더·프리킥·페널티킥은 그와 겹치는 따로 센 비율 (헤더 골도 대부분 박스 안). "
                        "블록 성공률은 넥슨 기록 기준이라 낮게 나올 수 있으니 답에서 강조하지 않는다",
     }  # fmt: skip
 
 
 def player_names(conn: sqlite3.Connection, sp_ids: list[int]) -> dict[int, str]:
-    if not sp_ids:
-        return {}
-    rows = conn.execute(f"SELECT sp_id, name FROM meta_spid WHERE sp_id IN ({','.join('?' * len(sp_ids))})", sp_ids).fetchall()
-    return {int(sp): name for sp, name in rows}
+    learn_new_cards(conn, sp_ids)
+    return {sp: card_name(conn, sp) for sp in sp_ids}
