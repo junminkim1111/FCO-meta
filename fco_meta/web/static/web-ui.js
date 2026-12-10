@@ -1,12 +1,14 @@
 
+import { chipShow } from "/static/tag-chip.js"; // 입력창 칩이 튀어나오고 줄어드는 움직임 (DesignBookmark Motion)
+import { loadingButton } from "/static/loading-button.js"; // 팀 첨부 버튼의 로딩→완료 (DesignBookmark Motion)
+import { rubberSegment } from "/static/rubber-segment.js"; // 분포 전환 (React Bits, MIT)
 import { mountSpringInput } from "/static/spring-input.js";
 import { traceBox } from "/static/trace.js";
 import { mountOrb } from "/static/orb.js"; // 생각 중 오브
 import { eyeTracker } from "/static/eye-tracker.js"; // 챗봇 칸 제목의 봇 아바타 (Bencho, MIT)
 import { renderMarkdown } from "/static/md.js"; // 답의 마크다운 표시
-import { mountGooMenu } from "/static/goo-menu.js"; // 입력창 + → @ 내 팀 · # 스쿼드 피드
+import { mountGooMenu } from "/static/goo-menu.js"; // 입력창 + → @ 내 팀 · # 스쿼드 피드 · % 보고 있는 화면
 import { mountWordRoll } from "/static/word-roll.js";
-import { mountModeFlip } from "/static/mode-flip.js";
 import { mountSquadValueFilter, formatSvRange } from "/static/range-slider.js";
 import { mountSidebar } from "/static/sidebar.js";
 import { mountRecordView } from "/static/record-view.js";
@@ -102,7 +104,7 @@ const TIER_SHORT = {
   18: "유1", 19: "유2", 20: "유3",
 };
 const newModeState = () => ({
-  mode: "formation", svMin: null, svMax: null, selected: null, loaded: false, inFlightKey: null,
+  mode: "formation", svMin: null, svMax: null, selected: null, loadedKey: null, chartRequest: null,
   pickRole: "전체",
 });
 const modeState = { official: newModeState(), manager: newModeState() };
@@ -110,6 +112,11 @@ const FACES = {
   official: { distMode: "dist-mode", sv: "sv-filter", chart: "fchart", detail: "fdetail" },
   manager: { distMode: "dist-mode-manager", sv: "sv-filter-manager", chart: "fchart-manager", detail: "fdetail-manager" },
 };
+let activeNav = "home";
+const navViews = {};
+const distModePills = {};
+let team = null; // 붙인 팀 { view, mention, label }
+let viewTag = null; // % 로 붙인 왼쪽 화면 { ...view_context, tagLabel }
 const distKey = (rm = rankMode) => {
   const st = modeState[rm];
   return `${rm}|${st.mode}|${st.svMin ?? ""}-${st.svMax ?? ""}`;
@@ -150,6 +157,112 @@ function markSelected(rm = rankMode) {
   }
 }
 
+function highlightDistRow(rm, key) {
+  if (!key) return;
+  const box = $(FACES[rm].chart);
+  const row = [...box.querySelectorAll(".row")].find((b) => b.dataset.key === key);
+  if (!row) return;
+  if (row.classList.contains("extra") && !box.classList.contains("open")) {
+    box.classList.add("open");
+    const more = box.querySelector(".more");
+    if (more) more.textContent = "접기";
+  }
+  row.classList.remove("ui-flash");
+  void row.offsetWidth;
+  row.classList.add("ui-flash");
+  row.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "nearest" });
+}
+
+const NAV_SUB_TABS = {
+  "수수료 계산기": "fee",
+  "집중훈련 계산기": "training",
+  "강화 효율": "upgrade",
+  "상점 효율": "shop",
+};
+
+function buildViewContext(focus = null) {
+  let vc = null;
+  if (activeNav === "home") {
+    const st = modeState[rankMode];
+    const svLabel = formatSvRange(st.svMin, st.svMax);
+    const modeLabel = rankMode === "manager" ? "감독모드" : "공식경기";
+    const dmLabel = st.mode === "team" ? "팀컬러 분포" : "포메이션 분포";
+    const targetKey = focus?.target || st.selected;
+    const selLabel = targetKey ? (st.mode === "team" ? plain(targetKey) : targetKey) : dmLabel;
+    const summary = [modeLabel, svLabel || null, selLabel].filter(Boolean).join(" · ");
+    const tagLabel = focus?.section === "detail_matchups"
+      ? "%" + [modeLabel, svLabel || null, `${selLabel} 상성`].filter(Boolean).join(" · ")
+      : "%" + summary;
+    vc = {
+      nav: "home",
+      mode: rankMode,
+      dist_mode: st.mode,
+      ...(st.svMin != null ? { sv_min: st.svMin } : {}),
+      ...(st.svMax != null ? { sv_max: st.svMax } : {}),
+      ...(targetKey ? { selected: targetKey } : {}),
+      summary,
+      tagLabel,
+    };
+  } else if (activeNav === "record") {
+    const rv = navViews.record?.getViewContext?.() || { mode: rankMode, coach: null };
+    const modeLabel = rv.mode === "manager" ? "감독모드" : "공식경기";
+    const summary = rv.coach ? `${modeLabel} · ${rv.coach}님 전적` : `${modeLabel} · 랭커 목록`;
+    const tagLabel = focus?.label && rv.coach
+      ? `%${modeLabel} · ${rv.coach}님 · ${focus.label}`
+      : "%" + summary;
+    vc = {
+      nav: "record",
+      mode: rv.mode,
+      ...(rv.coach ? { coach: rv.coach } : {}),
+      summary,
+      tagLabel,
+    };
+  } else {
+    const activeTabBtn = document.querySelector(`#view-${activeNav} .tools-head [aria-checked="true"]`)
+      || document.querySelector(`#view-${activeNav} [role="radiogroup"] [aria-checked="true"]`);
+    const subLabel = activeTabBtn?.textContent?.trim();
+    const subTab = subLabel ? NAV_SUB_TABS[subLabel] : undefined;
+    const baseLabel = activeNav === "tools" ? "편의 기능" : activeNav === "efficiency" ? "효율 분석" : activeNav;
+    const summary = subLabel || baseLabel;
+    vc = {
+      nav: activeNav,
+      mode: rankMode,
+      ...(subTab ? { sub_tab: subTab } : {}),
+      summary,
+      tagLabel: "%" + summary,
+    };
+  }
+  if (focus) {
+    vc.focus = {
+      section: focus.section,
+      label: focus.label,
+      ...(focus.target ? { target: focus.target } : {}),
+    };
+  }
+  return vc;
+}
+
+function showViewTag() {
+  const chip = $("view-chip");
+  if (!chip) return;
+  if (viewTag) $("view-chip-name").textContent = viewTag.tagLabel; // 사라지는 동안은 글자를 그대로 둔다
+  chip.title = viewTag ? `보고 있는 화면 연결: ${viewTag.tagLabel.slice(1)}` : "";
+  chipShow(chip, !!viewTag);
+}
+
+function attachViewTag(focus = null) {
+  viewTag = buildViewContext(focus);
+  showViewTag();
+  $("msg")?.focus();
+}
+
+function dropViewTag() {
+  if (!viewTag) return;
+  viewTag = null;
+  showViewTag();
+  $("msg")?.focus();
+}
+
 // 팀컬러 엠블럼·국기 (넥슨 CDN). 모르거나 못 불러오면 같은 크기 빈 자리로 둬서 이름 줄을 맞춘다
 function logo(path) {
   if (!path) return el("span", { class: "logo" });
@@ -158,19 +271,26 @@ function logo(path) {
   return img;
 }
 
-async function loadChart(rm = rankMode, { closePanels = false } = {}) {
+async function loadChart(rm = rankMode, { closePanels = false, selectKey = null, highlightKey = null } = {}) {
   const st = modeState[rm], f = FACES[rm], box = $(f.chart);
   box.className = "fchart";
   const m = MODES[st.mode], want = distKey(rm);
-  st.inFlightKey = want;
+  if (st.chartRequest?.key === want) {
+    if (selectKey || highlightKey) Object.assign(st.chartRequest, { selectKey, highlightKey });
+    return;
+  }
+  const request = { key: want, selectKey, highlightKey };
+  st.chartRequest = request;
+  st.loadedKey = null;
   box.ariaBusy = "true";
   try {
     const d = await api(m.list(rm));
-    if (distKey(rm) !== want) return;  // 그사이 전환했으면 버린다
-    st.loaded = true;
+    if (st.chartRequest !== request || distKey(rm) !== want) return;
+    st.loadedKey = want;
     const all = m.rows(d);
     if (m.icon) st.icons = Object.fromEntries(all.map((r) => [m.key(r), m.icon(r)])); // 상세 머리글의 팀 로고용
     if (!all.length) {
+      if (rankMode === rm) chartTransition = null;
       st.selected = null;
       markSelected(rm);
       box.replaceChildren(el("p", { class: "stat", text: d.note || "아직 랭킹 데이터가 없어요. 내일 다시 확인해 주세요." }));
@@ -184,7 +304,8 @@ async function loadChart(rm = rankMode, { closePanels = false } = {}) {
     const rows = [];
     for (const [i, r] of shown.entries()) {
       const key = m.key(r);
-      const row = el("button", { type: "button", class: i < MAX_BARS ? "row" : "row extra", ariaLabel: `${plain(key)}, ${pct(r.share)} — 누르면 상세` },
+      const isExtra = i >= MAX_BARS;
+      const row = el("button", { type: "button", class: isExtra ? "row extra" : "row", ariaLabel: `${plain(key)}, ${pct(r.share)} — 누르면 상세` },
         el("span", { class: "f" }, m.icon ? logo(m.icon(r)) : null, plain(key)),
         el("span", { class: "track" }, el("span", { style: `width:${(r.share / max) * 100}%` })),
         el("span", { class: "v", text: pct(r.share) }));
@@ -198,35 +319,29 @@ async function loadChart(rm = rankMode, { closePanels = false } = {}) {
       rows.push(more);
     }
     box.replaceChildren(...rows);
-    return showDetail(m.key(shown[0]), rm, { closePanels }); // 첫 화면 스켈레톤이 상세까지 기다리게 (finally는 바로 돈다)
+    animateChart(rm);
+    const targetKey = request.selectKey || m.key(shown[0]);
+    const res = showDetail(targetKey, rm, { closePanels }); // 첫 화면 스켈레톤이 상세까지 기다리게 (finally는 바로 돈다)
+    if (rm === rankMode && (request.highlightKey || request.selectKey)) highlightDistRow(rm, request.highlightKey || targetKey);
+    return res;
   } catch (e) {
+    if (st.chartRequest !== request || distKey(rm) !== want) return;
+    st.loadedKey = null;
+    if (rankMode === rm) chartTransition = null;
     box.replaceChildren(el("p", { class: "error", text: e.message }));
   } finally {
-    if (st.inFlightKey === want) st.inFlightKey = null;
-    if (distKey(rm) === want) box.ariaBusy = "false";
+    if (st.chartRequest === request) {
+      st.chartRequest = null;
+      box.ariaBusy = "false";
+    }
   }
 }
 
 // 보기 전환 토글 (분포·스쿼드 같은 모양): 누르면 그 쪽이 밝아지고 onChange
 function mountPills(container, items, { value = items[0].value, onChange, ariaLabel = "보기 전환" } = {}) {
-  const seg = el("div", { class: "seg", role: "radiogroup", ariaLabel });
-  const set = (v) => buttons.forEach((b, i) => { b.classList.toggle("on", items[i].value === v); b.setAttribute("aria-checked", String(items[i].value === v)); b.tabIndex = items[i].value === v ? 0 : -1; });
-  const buttons = items.map((item, i) => {
-    const b = el("button", { type: "button", text: item.label, role: "radio" });
-    b.addEventListener("click", () => { if (b.classList.contains("on")) return; set(item.value); onChange?.(item.value); });
-    b.addEventListener("keydown", (ev) => {
-      const delta = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[ev.key];
-      if (!delta && ev.key !== "Home" && ev.key !== "End") return;
-      ev.preventDefault();
-      const next = ev.key === "Home" ? 0 : ev.key === "End" ? buttons.length - 1 : (i + delta + buttons.length) % buttons.length;
-      buttons[next].focus(); buttons[next].click();
-    });
-    return b;
-  });
-  seg.append(...buttons);
+  const seg = rubberSegment({ items, value, onChange, ariaLabel });
   container.replaceChildren(seg);
-  set(value);
-  return { set };
+  return { set: (v) => seg.set(v) };
 }
 
 // --- formation detail ---
@@ -367,40 +482,10 @@ function roll(text, from = "") {
 let spkSeq = 0;
 const picksCache = new Map();
 
-const EX_ICONS = {
-  wallet: '<path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/>',
-  gem: '<path d="M6 3h12l4 6-10 13L2 9Z"/><path d="M11 3 8 9l4 13 4-13-3-6"/><path d="M2 9h20"/>',
-  user: '<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
-  out: '<path d="M7 7h10v10"/><path d="M7 17 17 7"/>',
-};
-const exIcon = (name) => {
-  const s = el("span", { class: "ex-ico", ariaHidden: "true" });
-  s.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${EX_ICONS[name]}</svg>`;
-  return s;
-};
-
-function renderExtremeStrip(r, rm) {
-  const cards = [];
-  for (const [kind, icon, item] of [["최저 구단가치", "wallet", r.cheapest_ranker], ["최고 구단가치", "gem", r.expensive_ranker]]) {
-    if (!item) continue;
-    const val = item.squad_value ? squadEok(item.squad_value) : "-";
-    const btn = el("button", { type: "button", class: "extreme-card" },
-      el("span", { class: "ek" }, exIcon(icon), kind),
-      el("span", { class: "ev", text: val }),
-      el("span", { class: "eh" },
-        el("span", { class: "eav" }, exIcon("user")),
-        el("span", { class: "ew" }, el("span", { class: "en", text: item.nickname }), el("span", { class: "er", text: `${item.rank}위` })),
-        exIcon("out")));
-    btn.addEventListener("click", () => openRecordFor(item.nickname, rm));
-    cards.push(btn);
-  }
-  return cards.length ? el("div", { class: "extreme-strip" }, ...cards) : null;
-}
-
 function renderPicksBody(d, box) {
   const rows = d.rows || [];
   if (!d.squads || !rows.length) {
-    box.replaceChildren(el("p", { class: "caption", text: "이 조건의 수집된 스쿼드 선수 기록이 아직 없어요." }));
+    box.replaceChildren(el("p", { class: "caption", text: "이 조건에 맞는 선수 기록이 아직 없어요." }));
     return;
   }
   const max = rows[0].usage_rate || 1;
@@ -449,8 +534,9 @@ function rankerMenu(nickname, label, rm) {
   });
   record.addEventListener("click", () => { close(); openRecordFor(nickname, rm); });
   attach.addEventListener("click", async () => {
-    await attachRankerTeam(nickname, rm, attach);
-    if (attach.textContent === "적용됨 ✓") setTimeout(close, 700); // 붙었으면 잠깐 보여 주고 닫는다 (실패 문구는 그대로 둔다)
+    // 메뉴 전체(전적검색·스쿼드 첨부)가 하나의 원이 되어 돈다 → 성공하면 초록 알약을 잠깐 보여 주고 닫는다 (실패면 그대로 둔다)
+    const ok = await attachRankerTeam(nickname, rm, menu, { circle: 36 });
+    if (ok) setTimeout(close, 1400);
   });
   const wrap = el("span", { class: "who-wrap" }, btn, menu);
   return wrap;
@@ -460,13 +546,12 @@ function renderPitchArea(d, rm = rankMode) {
   const area = el("div", { style: "margin-top:24px" }); // 위 타일과 띄운다 (전에는 "스쿼드" 제목이 띄웠다)
   const top = d.top_ranker_squad, best = d.best_eleven;
   const st = modeState[rm];
-  const what = d.formation ? "이 포메이션을 쓰는" : "이 팀컬러";
+  const emptySquad = "아직 이 조건에 맞는 스쿼드가 없어요. 경기 기록은 매일 업데이트해요.";
   const body = el("div"), seg = el("div");
 
   const views = {
     top: () => {
-      if (!top) return [el("p", { class: "caption", text: `스쿼드를 모은 랭커 중 ${what} 랭커가 아직 없어요.` }),
-                        pitch([], "매일 수집으로 스쿼드가 쌓이면 표시됩니다", () => "")];
+      if (!top) return [pitch([], emptySquad)];
       // 포메이션 보기는 팀컬러를, 팀컬러 보기는 그 경기 배치를 함께 보여 준다
       const side = d.formation ? top.team_color || "팀컬러 알 수 없음" : top.played_formation || "배치 알 수 없음";
       // 구단가치 = 선발 11명 최신 시세 합. 시세를 모르는 선수가 있으면 그만큼 빠져 있어 "이상"
@@ -480,8 +565,7 @@ function renderPitchArea(d, rm = rankMode) {
       return out;
     },
     best: () => {
-      if (!best) return [el("p", { class: "caption", text: d.formation ? "이 포메이션으로 실제 경기한 스쿼드가 아직 없어요." : "스쿼드를 모은 랭커 중 이 팀컬러 랭커가 아직 없어요." }),
-                         pitch([], "매일 수집으로 스쿼드가 쌓이면 표시됩니다", () => "")];
+      if (!best) return [pitch([], emptySquad)];
       // 최상위 랭커 스쿼드의 캡션 줄만큼 띄워 버튼과 경기장 사이 간격을 맞춘다
       return [el("p", { class: "caption", text: "\u00a0" }), pitch(best.players, "", () => "")];
     },
@@ -601,10 +685,10 @@ function renderSparkline(history) {
   return wrap;
 }
 
-async function attachRankerTeam(nickname, rm, btn) {
-  if (!nickname) return;
-  const orig = btn.textContent;
-  btn.disabled = true; btn.textContent = "불러오는 중…";
+async function attachRankerTeam(nickname, rm, btn, { circle } = {}) {
+  if (!nickname) return false;
+  const lb = loadingButton(btn, { circle });
+  if (!lb.start()) return false; // 이미 불러오는 중
   try {
     const res = await fetch("/api/team", {
       method: "POST",
@@ -614,23 +698,21 @@ async function attachRankerTeam(nickname, rm, btn) {
     const data = await res.json().catch(() => ({}));
     if (!res.ok && res.status === 401 && beta) rejectedKey(data.detail);
     if (!res.ok) {
-      btn.textContent = "불러오기 실패";
       btn.title = data.detail || "팀을 불러오지 못했어요.";
-      setTimeout(() => { btn.textContent = orig; btn.title = ""; }, 2200);
-      return;
+      lb.fail("불러오기 실패");
+      return false;
     }
     sessionId = data.session_id;
-    const mentionText = data.mode === "manager" ? `${data.mention} (감모)` : data.mention;
+    const mentionText = data.mode === "manager" ? `${data.mention} (감독모드)` : data.mention;
     team = { view: data.view, mention: mentionText, label: data.label + (data.old ? " (30일 넘은 경기)" : "") };
     showTeam();
     $("msg").focus();
-    btn.textContent = "적용됨 ✓";
-    setTimeout(() => { btn.textContent = orig; }, 1800);
+    btn.title = "";
+    lb.done("적용됨", { iconOnly: true }); // 체크 표시만
+    return true;
   } catch {
-    btn.textContent = "연결 오류";
-    setTimeout(() => { btn.textContent = orig; }, 2000);
-  } finally {
-    btn.disabled = false;
+    lb.fail("연결 오류");
+    return false;
   }
 }
 
@@ -663,11 +745,11 @@ async function showDetail(name, rm = rankMode, { closePanels = true } = {}) {
         tile("평균 ELO", String(Math.round(r.avg_elo)), ""),
         tile("평균 구단가치", squadEok(r.avg_squad_value) || "-", ""),
         tile("최고 순위", `${r.best_rank}위`, "")));
-      const ex = renderExtremeStrip(r, rm);
-      if (ex) out.push(ex);
     }
     out.push(renderPitchArea(d, rm));
-    if (isForm) out.push(el("h3", { text: "상대 포메이션별 전적" }), ...renderMatchups(d.matchups));
+    if (isForm) {
+      out.push(el("h3", { text: "상대 포메이션별 전적" }), ...renderMatchups(d.matchups));
+    }
     if (r) {
       // 포메이션 보기: 그 포메이션을 쓰는 팀컬러 / 팀컬러 보기: 그 팀컬러가 쓰는 포메이션
       const [title, list] = isForm ? ["많이 쓰는 팀컬러", d.team_colors.map((t) => [t.team_color, t])]
@@ -807,6 +889,12 @@ const TOOL_STATUS = {
   check_squad: () => "고른 선수들의 급여·조건을 검사하고 있어요…",
   diagnose_team: (a) => `${tc(a)}랭커들과 팀을 자리별로 비교하고 있어요…`,
   show_squad: () => "스쿼드를 열고 있어요…",
+  get_current_view: () => "지금 보고 계신 화면의 수치를 확인하고 있어요…",
+  control_panel: (a) => a.action === "open_coach"
+    ? `${a.nickname ? a.nickname + " " : ""}전적 화면을 열고 있어요…`
+    : a.action === "open_distribution"
+      ? "조건에 맞춰 랭커 분포 화면을 바꾸고 있어요…"
+      : "요청하신 화면을 열고 있어요…",
   analyze_playstyle: () => "최근 경기 기록을 모아 플레이스타일을 분석하고 있어요…",
   compare_players: () => "두 선수의 카드와 랭커 기록을 비교하고 있어요…",
   get_player_detail: (a) => `${a.player || a.name ? (a.player || a.name) + " " : ""}선수 기록을 살펴보고 있어요…`,
@@ -902,7 +990,9 @@ async function send(text) {
   const ctrl = new AbortController();
   setBusy(ctrl);
   document.querySelector("#log .quiz:not(.leaving)")?.remove(); // 카드에서 보낸 것이면 카드가 스스로 접히며 사라진다
-  const question = mention(say("me", text));
+  const activeTag = viewTag;
+  const activeVc = activeTag ? (({ tagLabel, ...rest }) => rest)(activeTag) : null;
+  const question = mention(say("me", text), activeTag);
   const used = model, mode = modeOf(used); // 답 도중에 모델을 바꿔도 이 답의 표시는 그대로
   const trace = traceOn ? traceBox() : null;
   if (trace) $("log").append(trace.element);
@@ -916,6 +1006,7 @@ async function send(text) {
   const finishTrace = () => { stopHead?.(); trace?.finish(ctrl.signal.aborted ? "cancelled" : traceOutcome); };
   let stopOrb = wait(), answer = "", shown = 0, frame = 0, answerId = null, squad = false, built = null, mine = null;
   const views = new Map();
+  const uiActions = [];
   let comparison = null;
   const links = new Set(); // 도구 결과에 있던 주소 (서버 links 이벤트)
   let expectedPanel = shownSquad;
@@ -954,7 +1045,14 @@ async function send(text) {
     const chatHeaders = headers();
     try { const admin = localStorage.getItem("fclm-admin"); if (admin) chatHeaders["X-Admin-Key"] = admin; } catch {}
     const res = await fetch("/api/chat", { method: "POST", headers: chatHeaders, signal: ctrl.signal,
-                                           body: JSON.stringify({ message: text, session_id: sessionId, visible_squad: shownSquad?.ref, mode, trace: !!trace }) });
+                                           body: JSON.stringify({
+                                             message: text,
+                                             session_id: sessionId,
+                                             visible_squad: shownSquad?.ref,
+                                             ...(activeVc ? { view_context: activeVc } : {}),
+                                             mode,
+                                             trace: !!trace,
+                                           }) });
     if (!res.ok) throw await failure(res);
     const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
     let rest = "";
@@ -995,6 +1093,12 @@ async function send(text) {
           comparison = ev;
           showComparison(ev);
           chatAvatar?.lookAt($("comparison-panel"));
+        }
+        if (ev.type === "ui_action") {
+          const { type: _t, coach_data: _cd, ...cleanSpec } = ev;
+          const sig = JSON.stringify([cleanSpec.action, cleanSpec.mode, cleanSpec.nickname, cleanSpec.dist_mode, cleanSpec.sv_min, cleanSpec.sv_max, cleanSpec.selected, cleanSpec.highlight, cleanSpec.nav, cleanSpec.sub_tab]);
+          if (!uiActions.some((u) => u.sig === sig)) uiActions.push({ sig, spec: cleanSpec });
+          if (ev.auto_open && !NARROW.matches) applyUiAction(ev, { keepOverlay: !!(built || mine || comparison || views.size) });
         }
         if (ev.type === "delta" && !answer && mine && shownSquad === mine) squadStatus("설명을 쓰고 있어요…", false);
         if (ev.type === "links") for (const url of ev.urls) links.add(url);
@@ -1048,6 +1152,15 @@ async function send(text) {
     button.onclick = () => showComparison(shownComparison === comparison ? null : comparison, true);
     syncComparisonButtons(button);
     bubble.after(el("div", { class: "rate feed" }, button));
+  }
+  if (uiActions.length && !ctrl.signal.aborted) {
+    const row = el("div", { class: "rate feed" },
+      ...uiActions.map(({ spec }) => {
+        const btn = el("button", { type: "button", text: spec.label || "이 조건 다시 보기" });
+        btn.addEventListener("click", () => applyUiAction(spec, { fromClick: true }));
+        return btn;
+      }));
+    bubble.after(row);
   }
   if (choices && !ctrl.signal.aborted) bubble.after(choiceRow(choices));
   if (!frame) finishTrace();
@@ -1391,7 +1504,6 @@ let tabFill = "";
 function setHint(text, fill = false) { $("msg").placeholder = text; tabFill = fill ? text : ""; }
 // @닉네임: 빈 입력창에 @를 치면 위에 작은 칸이 뜨고, 그 유저의 최근 경기 선발 11명을 불러와 다음 질문에 붙인다 (멘션처럼 그 질문 한 번)
 // #피드ID: 같은 칸으로 스쿼드메이커 피드의 선발 11명을 붙인다
-let team = null; // 붙인 팀 { nickname, mention, label }
 let teamMark = "@";
 let teamMode = "official";
 const teamModePills = mountPills($("team-mode"), [{ value: "official", label: "공식경기" }, { value: "manager", label: "감독모드" }], {
@@ -1419,14 +1531,15 @@ function closeTeamBox() { if (!$("team-box").hidden) { $("team-box").hidden = tr
 // 입력창 앞에 "@닉네임"을 표시한다. pending = 닉네임을 넣는 중의 "@" (✕ 없음)
 function showTeam(pending = null) {
   const text = pending || (team ? team.mention : "");
-  $("team-chip").hidden = !text;
-  $("team-chip-name").textContent = text;
+  if (text) $("team-chip-name").textContent = text; // 사라지는 동안은 글자를 그대로 둔다
   $("team-chip-name").disabled = !!pending || !team?.view;
   $("team-chip-name").ariaLabel = team?.view && !pending ? text + " 스쿼드 보기" : text;
   $("team-off").hidden = !!pending;
   $("team-chip").title = !pending && team ? team.label : "";
+  chipShow($("team-chip"), !!text);
 }
 $("team-chip-name").addEventListener("click", () => { if (team?.view) openSquad(team.view); });
+$("view-off").addEventListener("click", dropViewTag);
 async function loadTeam() {
   if ($("team-ok").disabled) return;
   const value = $("team-name").value.trim().replace(/^[@#]/, "");
@@ -1441,7 +1554,7 @@ async function loadTeam() {
     if (!res.ok && res.status === 401 && beta) rejectedKey(data.detail);
     if (!res.ok) { $("team-hint").className = "hint err"; $("team-hint").textContent = data.detail || "팀을 불러오지 못했어요. 잠깐 뒤에 다시 해 주세요."; teamInput.error(); return; }
     sessionId = data.session_id;
-    const mentionText = data.mode === "manager" ? `${data.mention} (감모)` : data.mention;
+    const mentionText = data.mode === "manager" ? `${data.mention} (감독모드)` : data.mention;
     team = { view: data.view, mention: mentionText, label: data.label + (data.old ? " (30일 넘은 경기)" : "") };
     await teamInput.success();
     closeTeamBox();
@@ -1449,15 +1562,22 @@ async function loadTeam() {
     $("team-hint").className = "hint err"; $("team-hint").textContent = "연결이 끊겼어요. 인터넷 연결을 확인하고 다시 해 주세요."; teamInput.error();
   } finally { teamInput.loading(false); $("team-ok").disabled = false; }
 }
-// 질문 말풍선 앞에 파란 @닉네임. 팀은 그 질문이 가져가므로 입력창에서는 뗀다
-function mention(bubble) {
+// 질문 말풍선 앞에 파란 @닉네임·청록 %화면을 남긴다. 한 질문에 붙였다가 보내면 입력창에서는 뗀다
+function mention(bubble, vc = null) {
+  if (vc?.tagLabel) {
+    const vChip = el("span", { class: "mention is-view", text: vc.tagLabel, title: vc.tagLabel.slice(1) });
+    bubble.prepend(vChip, " ");
+    viewTag = null;
+    showViewTag();
+  }
   if (team) {
-    const { mention, view } = team;
-    const chip = view ? el("button", { type: "button", class: "mention", text: mention, title: mention + " 스쿼드 보기" })
-                      : el("span", { class: "mention", text: mention });
+    const { mention: m, view } = team;
+    const chip = view ? el("button", { type: "button", class: "mention", text: m, title: m + " 스쿼드 보기" })
+                      : el("span", { class: "mention", text: m });
     if (view) chip.addEventListener("click", () => openSquad(view));
     bubble.prepend(chip, " ");
-    team = null; showTeam();
+    team = null;
+    showTeam();
   }
   return bubble;
 }
@@ -1466,15 +1586,23 @@ function dropTeam() {
   if (sessionId) fetch("/api/team?session_id=" + encodeURIComponent(sessionId), { method: "DELETE", headers: headers() }).catch(() => {});
   team = null; showTeam(); $("msg").focus();
 }
-$("msg").addEventListener("input", () => { const v = $("msg").value; if (v === "@" || v === "#") { $("msg").value = ""; openTeamBox(v); } });
+$("msg").addEventListener("input", () => {
+  const v = $("msg").value;
+  if (v === "@" || v === "#") { $("msg").value = ""; openTeamBox(v); }
+  else if (v === "%") { $("msg").value = ""; attachViewTag(); }
+});
 $("msg").addEventListener("input", updateSendButton);
-// 입력창의 + (구 메뉴): @·#를 몰라도 팀 불러오기를 찾을 수 있게
+// 입력창의 + (구 메뉴): @·#·%를 몰라도 팀·화면 연결을 찾을 수 있게
 const gooMenu = mountGooMenu($("goo"), [
   { mark: "@", label: "구단주명으로 스쿼드 가져오기", run: () => openTeamBox("@") },
   { mark: "#", label: "스쿼드 피드 ID로 스쿼드 가져오기", run: () => openTeamBox("#") },
+  { mark: "%", label: "보고 있는 화면 연결", run: () => attachViewTag() },
 ]);
-$("msg").addEventListener("keydown", (ev) => { // 빈 입력창에서 지우기 = 팀 떼기
-  if (ev.key === "Backspace" && team && !$("msg").value) dropTeam();
+$("msg").addEventListener("keydown", (ev) => { // 빈 입력창에서 지우기 = 붙인 태그 떼기
+  if (ev.key === "Backspace" && !$("msg").value) {
+    if (viewTag) dropViewTag();
+    else if (team) dropTeam();
+  }
 });
 $("team-ok").addEventListener("click", loadTeam);
 document.addEventListener("pointerdown", (ev) => { // 칸 밖을 누르면 닫힌다
@@ -1678,21 +1806,92 @@ function startChatNotices() {
 }
 
 const svFilters = {};
-const modeFlip = mountModeFlip({
-  control: $("rank-mode"),
-  cards: [$("dist-flip"), $("detail-flip")],
-  value: rankMode,
-  onChange: (v) => {
-    Object.values(svFilters).forEach((f) => f.close());
-    rankMode = v;
-    markSelected(v);
-    if (!modeState[v].loaded && modeState[v].inFlightKey !== distKey(v)) {
-      loadChart(v, { closePanels: false });
+const rankTabs = [...$("rank-mode").querySelectorAll('[role="tab"]')];
+let chartTransition = null;
+
+function chartRows(rm) {
+  const chart = $(FACES[rm].chart);
+  const top = chart.getBoundingClientRect().top;
+  const rows = new Map();
+  for (const row of chart.querySelectorAll(".row")) {
+    const rect = row.getBoundingClientRect();
+    if (!rect.height) continue;
+    const bar = row.querySelector(".track > span");
+    rows.set(row.dataset.key, { row, bar, y: rect.top - top, width: bar.getBoundingClientRect().width });
+  }
+  return rows;
+}
+
+function animateChart(rm) {
+  if (rankMode !== rm || !chartTransition) return;
+  const { key, rows } = chartTransition;
+  chartTransition = null;
+  if (key !== distKey(rm) || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const timing = { id: "rank-change", duration: 330, easing: "cubic-bezier(.22,.8,.25,1)" };
+  for (const [name, { row, bar, y, width }] of chartRows(rm)) {
+    const old = rows.get(name);
+    if (!old) {
+      row.animate([{ opacity: 0 }, { opacity: 1 }], timing);
+      continue;
     }
-  },
-});
+    row.animate([{ translate: `0 ${old.y - y}px` }, { translate: "0 0" }], timing);
+    bar.animate([{ width: `${old.width}px` }, { width: `${width}px` }], timing);
+  }
+}
+
+function showDistribution(m, dm, min, max, selected = null, highlight = null, { closePanels = false } = {}) {
+  const st = modeState[m];
+  const changed = st.mode !== dm || st.svMin !== min || st.svMax !== max;
+  const switching = rankMode !== m;
+  const previous = switching && modeState[rankMode].mode === dm && !matchMedia("(prefers-reduced-motion: reduce)").matches
+    ? chartRows(rankMode) : null;
+  if (changed) {
+    Object.assign(st, { mode: dm, svMin: min, svMax: max, selected: null });
+    distModePills[m].set(dm);
+    svFilters[m].setRange(min, max, { silent: true });
+  }
+  if (switching) {
+    Object.values(svFilters).forEach((f) => f.close());
+    rankMode = m;
+    for (const tab of rankTabs) {
+      const mode = tab.dataset.mode, active = mode === m;
+      tab.setAttribute("aria-selected", String(active));
+      tab.tabIndex = active ? 0 : -1;
+      $(`dist-${mode}`).hidden = !active;
+      $(`detail-${mode}`).hidden = !active;
+    }
+    // 연속 전환 시 돌아온 차트의 최종 위치를 기준으로 새 모션을 시작한다.
+    for (const animation of $(FACES[m].chart).getAnimations({ subtree: true })) {
+      if (animation.id === "rank-change") animation.cancel();
+    }
+    chartTransition = previous?.size ? { key: distKey(m), rows: previous } : null;
+  }
+  markSelected(m);
+  if (st.loadedKey !== distKey(m)) {
+    loadChart(m, { closePanels, selectKey: selected, highlightKey: highlight });
+    return;
+  }
+  animateChart(m);
+  if (selected && st.selected !== selected) showDetail(selected, m, { closePanels });
+  highlightDistRow(m, highlight || selected);
+}
+
+for (const [i, tab] of rankTabs.entries()) {
+  tab.addEventListener("click", () => {
+    if (tab.dataset.mode === rankMode) return;
+    const { mode, svMin, svMax } = modeState[rankMode];
+    showDistribution(tab.dataset.mode, mode, svMin, svMax);
+  });
+  tab.addEventListener("keydown", (ev) => {
+    const next = { ArrowLeft: 1 - i, ArrowRight: 1 - i, Home: 0, End: 1 }[ev.key];
+    if (next === undefined) return;
+    ev.preventDefault();
+    rankTabs[next].focus();
+    rankTabs[next].click();
+  });
+}
 for (const [rm, f] of Object.entries(FACES)) {
-  mountPills($(f.distMode), [{ value: "formation", label: "포메이션 분포" }, { value: "team", label: "팀컬러 분포" }], {
+  distModePills[rm] = mountPills($(f.distMode), [{ value: "formation", label: "포메이션 분포" }, { value: "team", label: "팀컬러 분포" }], {
     ariaLabel: "분포 보기 전환",
     onChange: (v) => {
       modeState[rm].mode = v;
@@ -1713,18 +1912,20 @@ for (const [rm, f] of Object.entries(FACES)) {
 }
 
 // --- 사이드바 네비게이션 + 왼쪽 칸 뷰 전환 (홈 / 전적검색 / 편의 기능 / 효율) ---
-let activeNav = "home";
 const sharedDeps = {
   api, el, pct, toEok, plain, tile, pitch, photo, IMG,
   renderSparkline, attachRankerTeam, TIER_SHORT,
 };
-const navViews = {
-  record: mountRecordView($("view-record"), { ...sharedDeps, toEok: squadEok }),
+Object.assign(navViews, {
+  record: mountRecordView($("view-record"), {
+    ...sharedDeps,
+    toEok: squadEok,
+  }),
   tools: mountToolsView($("view-tools"), sharedDeps),
   efficiency: mountEfficiencyView($("view-efficiency"), sharedDeps),
-};
+});
 let sidebar = null;
-function setNavView(next) {
+function setNavView(next, { skipOnShow = false } = {}) {
   if (!["home", "record", "tools", "efficiency"].includes(next)) return;
   activeNav = next;
   document.body.dataset.nav = next;
@@ -1741,15 +1942,49 @@ function setNavView(next) {
   for (const node of document.querySelectorAll(".nav-view")) {
     node.hidden = node.dataset.view !== next;
   }
-  if (next === "home") {
-    requestAnimationFrame(() => modeFlip?.remeasure());
-  } else {
+  if (next !== "home" && !skipOnShow) {
     navViews[next]?.onShow?.();
   }
 }
+function applyUiAction(act, { fromClick = false, keepOverlay = false } = {}) {
+  if (!act || !act.action) return;
+  if (act.action === "open_coach") {
+    showSquad(null);
+    showComparison(null);
+    const m = act.mode === "manager" ? "manager" : "official";
+    if (act.coach_data && !fromClick) {
+      navViews.record.openCoachWithData(act.coach_data, m, { highlight: act.highlight || null });
+      setNavView("record", { skipOnShow: true });
+    } else if (act.nickname) {
+      navViews.record.openCoach(act.nickname, m, { highlight: act.highlight || null });
+      setNavView("record", { skipOnShow: true });
+    }
+    return;
+  }
+  if (act.action === "open_distribution") {
+    if (!keepOverlay) {
+      showSquad(null);
+      showComparison(null);
+    }
+    setNavView("home");
+    const m = act.mode === "manager" ? "manager" : "official";
+    const dm = act.dist_mode === "team" ? "team" : "formation";
+    showDistribution(m, dm, act.sv_min ?? null, act.sv_max ?? null, act.selected, act.highlight, { closePanels: !keepOverlay });
+    return;
+  }
+  if (act.action === "open_nav" && act.nav) {
+    if (act.nav === "home") {
+      showSquad(null);
+      showComparison(null);
+    }
+    setNavView(act.nav);
+    if (act.nav === "tools" && act.sub_tab) navViews.tools?.setTab?.(act.sub_tab);
+    if (act.nav === "efficiency" && act.sub_tab) navViews.efficiency?.setTab?.(act.sub_tab);
+  }
+}
 function openRecordFor(nickname, mode = rankMode) {
-  setNavView("record");
   navViews.record.openCoach(nickname, mode);
+  setNavView("record", { skipOnShow: true });
 }
 document.body.dataset.nav = activeNav;
 sidebar = mountSidebar({
@@ -1762,36 +1997,49 @@ sidebar = mountSidebar({
 Promise.race([Promise.allSettled([loadChart("official"), document.fonts.ready]), new Promise((r) => setTimeout(r, 8000))])
   .then(() => {
     document.documentElement.classList.remove("loading");
-    if (!modeState.manager.loaded && !modeState.manager.inFlightKey) loadChart("manager", { closePanels: false });
+    if (!modeState.manager.loadedKey && !modeState.manager.chartRequest) loadChart("manager", { closePanels: false });
   });
 
-// 처음 온 사람: 가이드 링크 옆에 말풍선을 잠깐 띄운다. 한 번 보면 이 기기에서는 다시 뜨지 않는다 (localStorage)
+function returningGreeting(hour) {
+  const lines = ["천천히 둘러볼까요?", "오늘은 어떤 게 궁금해요?", "다시 오셨네요, 구단주님!",
+    "구단주님, 안녕하세요!", "또 만났네요, 구단주님!"];
+  if (hour < 6) lines.push("구단주님, 아직 안 주무셨어요?", "조용한 새벽이네요.", "한 판만 더 하고 잘까요?");
+  else if (hour < 11) lines.push("좋은 아침이에요!", "커피 한 잔 마시며 이야기해 볼까요?");
+  else if (hour < 14) lines.push("점심은 드셨나요, 구단주님?", "FC 온라인 얘기 좀 할까요?");
+  else if (hour < 18) lines.push("나른한 오후네요.");
+  else if (hour < 21) lines.push("저녁은 드셨나요, 구단주님?", "오늘 경기는 어떠셨어요?");
+  return pickLine(lines);
+}
+
+// 기존 가이드의 방문 기록을 함께 사용해 이전부터 방문한 구단주도 알아본다.
+let firstVisit = false;
+try {
+  firstVisit = localStorage.getItem("fclm-guide-hint") !== "1";
+  if (firstVisit) localStorage.setItem("fclm-guide-hint", "1");
+  else $("chat-greeting").textContent = returningGreeting(new Date().getHours());
+} catch {}
+
 const guideBubble = document.querySelector(".guide-bubble");
-if (guideBubble) {
-  let seen = true;
-  try { seen = localStorage.getItem("fclm-guide-hint") === "1"; } catch {}
-  if (!seen) {
-    try { localStorage.setItem("fclm-guide-hint", "1"); } catch {}
-    let dismissed = false;
-    const hide = () => {
-      if (dismissed) return;
-      dismissed = true;
-      guideBubble.hidden = true;
-      clearTimeout(timer);
-      removeEventListener("keydown", onKey);
-      $("msg")?.removeEventListener("focus", hide);
-      $("send")?.removeEventListener("pointerdown", hide);
-    };
-    const onKey = (e) => { if (e.key === "Escape") hide(); };
-    const timer = setTimeout(hide, 15000); // 읽고 넘어가지 않아도 이만큼 지나면 스스로 사라진다
-    setTimeout(() => { if (!dismissed) guideBubble.hidden = false; }, 700); // 첫 화면이 그려진 뒤 살짝 늦게
-    addEventListener("keydown", onKey);
-    $("msg")?.addEventListener("focus", hide);
-    $("send")?.addEventListener("pointerdown", hide);
-    guideBubble.closest("a")?.addEventListener("click", hide);
-    // ✕: 링크 안에 있으니 가이드로 넘어가지 않게 막고 말풍선만 닫는다 (키보드는 Esc)
-    guideBubble.querySelector(".gb-x")?.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); hide(); });
-  }
+if (guideBubble && firstVisit) {
+  let dismissed = false;
+  const hide = () => {
+    if (dismissed) return;
+    dismissed = true;
+    guideBubble.hidden = true;
+    clearTimeout(timer);
+    removeEventListener("keydown", onKey);
+    $("msg")?.removeEventListener("focus", hide);
+    $("send")?.removeEventListener("pointerdown", hide);
+  };
+  const onKey = (e) => { if (e.key === "Escape") hide(); };
+  const timer = setTimeout(hide, 15000); // 읽고 넘어가지 않아도 이만큼 지나면 스스로 사라진다
+  setTimeout(() => { if (!dismissed) guideBubble.hidden = false; }, 700); // 첫 화면이 그려진 뒤 살짝 늦게
+  addEventListener("keydown", onKey);
+  $("msg")?.addEventListener("focus", hide);
+  $("send")?.addEventListener("pointerdown", hide);
+  guideBubble.closest("a")?.addEventListener("click", hide);
+  // ✕: 링크 안에 있으니 가이드로 넘어가지 않게 막고 말풍선만 닫는다 (키보드는 Esc)
+  guideBubble.querySelector(".gb-x")?.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); hide(); });
 }
 
 // 두 칸 사이 손잡이 (메인, 넓은 화면): 왼쪽으로 끌면 채팅창이 넓어진다. 왼쪽 칸은 스쿼드 경기장(최대 494px + 칸 여백)까지만 줄고,
@@ -1828,4 +2076,3 @@ if (split) {
   });
   addEventListener("resize", () => left && set(left)); // 창이 줄어 기본 폭을 넘으면 기본으로
 }
-

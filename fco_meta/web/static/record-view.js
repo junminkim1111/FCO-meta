@@ -1,9 +1,12 @@
 // Coach match & ranker lookup view (전적검색) for the left column.
+import { rubberSegment } from "/static/rubber-segment.js";
+import { glideSelect } from "/static/glide-select.js";
 
 export function mountRecordView(container, deps) {
   const {
     api, el, pct, toEok, plain, tile, pitch,
     renderSparkline, attachRankerTeam, TIER_SHORT,
+    onViewChange,
   } = deps;
 
   const PAGE_SIZE = 12;
@@ -16,14 +19,38 @@ export function mountRecordView(container, deps) {
     tier: "",
     page: 1,
     activeCoach: null, // searched nickname when in coach detail mode
+    coachData: null,
     loadingSeq: 0,
   };
+
+  function getViewContext() {
+    return {
+      mode: state.mode,
+      coach: state.coachData?.nickname || state.activeCoach || null,
+    };
+  }
+
+  function emitView() {
+    onViewChange?.(getViewContext());
+  }
+
+  const sectionHead = (title) => el("h3", { text: title });
+
+  function highlightSection(sectionKey) {
+    if (!sectionKey) return;
+    const target = body.querySelector(`[data-section="${sectionKey}"]`);
+    if (!target) return;
+    target.classList.remove("ui-flash");
+    void target.offsetWidth;
+    target.classList.add("ui-flash");
+    target.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "nearest" });
+  }
 
   // --- Shared header + search bar ---
   const searchInput = el("input", {
     type: "search",
     class: "rec-input",
-    placeholder: "구단주명을 입력하세요 (예: GenGLeeHo)",
+    placeholder: "구단주명을 입력하세요",
     ariaLabel: "구단주명 검색",
     autocomplete: "off",
     maxLength: 30,
@@ -59,28 +86,20 @@ export function mountRecordView(container, deps) {
   }
 
   function renderModeToggle(currentMode, onPick) {
-    const seg = el("div", { class: "seg", role: "radiogroup", ariaLabel: "경기 모드 선택" });
-    for (const [val, label] of [["official", "공식경기"], ["manager", "감독모드"]]) {
-      const on = val === currentMode;
-      const b = el("button", {
-        type: "button",
-        class: on ? "on" : "",
-        text: label,
-        role: "radio",
-        ariaChecked: String(on),
-      });
-      b.addEventListener("click", () => {
-        if (val !== currentMode) onPick(val);
-      });
-      seg.append(b);
-    }
-    return seg;
+    return rubberSegment({
+      ariaLabel: "경기 모드 선택",
+      value: currentMode,
+      items: [{ value: "official", label: "공식경기" }, { value: "manager", label: "감독모드" }],
+      onChange: (v) => onPick(v),
+    });
   }
 
   // --- Directory mode (TOP 10,000 before search) ---
   async function loadDirectory() {
     state.activeCoach = null;
+    state.coachData = null;
     backBtn.hidden = true;
+    emitView();
     const seq = ++state.loadingSeq;
 
     const modeSeg = renderModeToggle(state.mode, (m) => {
@@ -89,16 +108,19 @@ export function mountRecordView(container, deps) {
       loadDirectory();
     });
 
-    const sortSel = el("select", { class: "rk-sort", ariaLabel: "정렬" },
-      el("option", { value: "rank:asc", text: "랭킹순" }),
-      el("option", { value: "win_rate:desc", text: "승률 높은순" }),
-      el("option", { value: "squad_value:desc", text: "구단가치 높은순" }),
-      el("option", { value: "squad_value:asc", text: "구단가치 낮은순" }));
-    sortSel.value = state.sort;
-    sortSel.addEventListener("change", () => {
-      state.sort = sortSel.value;
-      state.page = 1;
-      loadDirectory();
+    const sortSel = glideSelect({
+      ariaLabel: "정렬",
+      align: "right",
+      value: state.sort,
+      options: [
+        { value: "rank:asc", label: "랭킹순" },
+        { value: "squad_value:desc", label: "구단가치순" },
+      ],
+      onChange: (v) => {
+        state.sort = v;
+        state.page = 1;
+        loadDirectory();
+      },
     });
 
     const toolbar = el("div", { class: "rec-toolbar" },
@@ -131,7 +153,7 @@ export function mountRecordView(container, deps) {
           const shortTier = TIER_SHORT[r.tier_icon] || (r.tier ? r.tier.slice(0, 2) : "-");
           const row = el("button", {
             type: "button",
-            class: "rec-ranker-row",
+            class: "rec-ranker-row" + (r.rank >= 1 && r.rank <= 3 ? ` podium p${r.rank}` : ""),
             ariaLabel: `${r.rank}위 ${r.nickname} 전적 보기`,
           },
             el("span", { class: "rk-num", text: String(r.rank) }),
@@ -171,8 +193,7 @@ export function mountRecordView(container, deps) {
         el("div", { class: "rec-tier-main" },
           el("span", { class: "rec-tier-fallback", text: "-" }),
           el("div", { class: "rec-tier-info" },
-            el("strong", { text: "랭킹 TOP 10,000 외" }),
-            el("span", { class: "stat", text: "현재 실시간 티어는 넥슨 API 미제공" }))));
+            el("strong", { text: "랭킹 TOP 10,000 외" }))));
     }
     const label = data.tier || data.division || "-";
     const subParts = [];
@@ -207,19 +228,24 @@ export function mountRecordView(container, deps) {
       });
       return rows.length ? [el("span", { class: "stat", text: label }), ...rows] : [];
     };
-    const box = (title, src) => {
+    const box = (title, sectionKey, src) => {
       const rows = [...group("위치", ["박스 안", "박스 밖"], src), ...group("방식", ["헤더", "프리킥", "페널티킥", "필드골"], src)];
-      return rows.length ? el("div", { class: "rec-subbox" }, el("h3", { text: title }), el("div", { class: "rec-routes" }, ...rows)) : null;
+      return rows.length
+        ? el("div", { class: "rec-subbox", "data-section": sectionKey }, sectionHead(title), el("div", { class: "rec-routes" }, ...rows))
+        : null;
     };
-    return [box("득점 경로", route), box("실점 경로", concede)];
+    return [
+      box("득점 경로", "score_routes", route),
+      box("실점 경로", "concede_routes", concede),
+    ];
   }
 
   function renderPassingSection(stats) {
     const kinds = (stats.passing || {})["종류별"] || {};
     const keys = PASS_ORDER.filter((k) => kinds[k]);
     if (!keys.length) return null;
-    return el("div", { class: "rec-subbox" },
-      el("h3", { text: "패스 종류별 비중 · 성공률" }),
+    return el("div", { class: "rec-subbox", "data-section": "passing" },
+      sectionHead("패스 종류별 비중 · 성공률"),
       el("div", { class: "rec-pass-grid" },
         ...keys.map((k) => {
           const item = kinds[k];
@@ -232,8 +258,8 @@ export function mountRecordView(container, deps) {
   function renderScorersSection(stats) {
     const scorers = stats.top_scorers || [];
     if (!scorers.length) return null;
-    return el("div", { class: "rec-subbox" },
-      el("h3", { text: "최근 최다 득점자" }),
+    return el("div", { class: "rec-subbox", "data-section": "scorers" },
+      sectionHead("최근 최다 득점자"),
       el("div", { class: "rec-scorer-chips" },
         ...scorers.map((s) => el("span", { class: "match-chip" },
           el("span", { class: "mk", text: s.player }),
@@ -243,8 +269,8 @@ export function mountRecordView(container, deps) {
   function renderRecentMatches(stats) {
     const list = stats.recent_matches || [];
     if (!list.length) return null;
-    return el("div", { class: "rec-subbox" },
-      el("h3", { text: `최근 경기 기록 (${stats.matches}경기 · ${stats.period || ""})` }),
+    return el("div", { class: "rec-subbox", "data-section": "recent_matches" },
+      sectionHead(`최근 경기 기록 (${stats.matches}경기 · ${stats.period || ""})`),
       el("div", { class: "rec-match-list" },
         ...list.map((m) => {
           const resCls = m.result === "승" ? "is-win" : m.result === "패" ? "is-loss" : m.result === "무" ? "is-draw" : "is-err";
@@ -267,17 +293,106 @@ export function mountRecordView(container, deps) {
         })));
   }
 
+  function renderCoachData(content, d, mode, { highlight = null } = {}) {
+    state.coachData = d;
+    state.activeCoach = d.nickname || state.activeCoach;
+    const out = [];
+    if (d.note) out.push(el("div", { class: "notice", text: d.note }));
+
+    const cur = d.current_tier;
+    const metaBits = [
+      d.level != null ? `Lv.${d.level}` : null,
+      cur?.formation || d.squad?.formation || null,
+      cur?.team_color ? plain(cur.team_color) : d.squad?.colors?.[0] ? plain(d.squad.colors[0]) : null,
+    ].filter(Boolean);
+
+    const loadBtn = el("button", { type: "button", class: "ranker-load-btn", text: "@팀 불러오기" });
+    loadBtn.addEventListener("click", () => attachRankerTeam(d.nickname, mode, loadBtn));
+
+    out.push(el("div", { class: "fd-head ranker-head" },
+      el("div", { class: "ranker-title" },
+        el("h2", { text: d.nickname }),
+        metaBits.length ? el("span", { class: "stat", text: metaBits.join(" · ") }) : null),
+      el("div", { class: "ranker-head-actions" }, loadBtn)));
+
+    out.push(el("div", { class: "rec-tier-grid" },
+      renderTierCard(mode === "manager" ? "현재 티어 (감독모드)" : "현재 티어 (공식경기)", cur),
+      renderTierCard(mode === "manager" ? "역대 최고 티어 (감독모드)" : "역대 최고 티어 (공식경기)", d.max_tier)));
+
+    const st = d.stats;
+    if (st && st.matches > 0) {
+      const rec = st.record || {};
+      const pass = st.passing || {};
+      const def = st.defence || {};
+      const goals = st.goals || {};
+      out.push(el("div", { class: "tiles" },
+        tile(`최근 ${st.matches}경기 승률`, rec["승률"] || "-", ""),
+        tile("평균 득 / 실", `${goals["경기당 득점"] ?? "-"} / ${goals["경기당 실점"] ?? "-"}`, ""),
+        tile("평균 점유율", st.possession_avg != null ? `${st.possession_avg}%` : "-", ""),
+        tile("패스 · 태클 성공률", `${pass["패스 성공률"] || "-"} · ${def["태클 성공률"] || "-"}`, "")));
+    } else if (cur) {
+      const s30 = d.summary_30d || {};
+      const eloSub = s30.elo_change != null && s30.elo_change !== 0
+        ? `${s30.days}일 ${s30.elo_change > 0 ? "+" : ""}${s30.elo_change}점` : "";
+      const wrSub = cur.wins != null ? `${cur.wins}승 ${cur.draws}무 ${cur.losses}패` : "";
+      out.push(el("div", { class: "tiles" },
+        tile("ELO", cur.elo != null ? String(Math.round(cur.elo)) : "-", eloSub),
+        tile("시즌 승률", cur.win_rate != null ? pct(cur.win_rate) : "-", wrSub),
+        tile("구단가치", cur.squad_value ? toEok(cur.squad_value) : "-", ""),
+        tile("랭킹 순위", cur.rank != null ? `${cur.rank.toLocaleString()}위` : "-", cur.tier || "")));
+    } else if (st?.note) {
+      out.push(el("p", { class: "stat", text: st.note }));
+    }
+
+    if (d.squad?.players?.length) {
+      const sqMeta = [
+        d.squad.source,
+        d.squad.formation,
+        d.squad.salary ? `급여 ${d.squad.salary}` : null,
+        d.squad.price ? toEok(d.squad.price) : null,
+      ].filter(Boolean).join(" · ");
+      out.push(
+        el("div", { class: "rec-subbox", "data-section": "coach_squad" },
+          sectionHead("최근 선발 스쿼드"),
+          sqMeta ? el("span", { class: "stat rec-sq-meta", text: sqMeta }) : null,
+          pitch(d.squad.players, "", (p) => (p.rating != null ? ` · 평점 ${p.rating}` : ""))));
+    }
+
+    const spk = renderSparkline(d.history_30d);
+    if (spk) out.push(spk);
+
+    if (d.season_history?.length) {
+      out.push(el("div", { class: "season-badges" },
+        ...d.season_history.map((sh) => el("span", { class: "match-chip" },
+          el("span", { class: "mk", text: sh.season }),
+          el("strong", { text: `${sh.rank}위 · ${sh.tier || "-"}` })))));
+    }
+
+    if (st && st.matches > 0) {
+      const cells = [...renderRoutesSection(st), renderPassingSection(st), renderScorersSection(st)].filter(Boolean);
+      if (cells.length) out.push(el("div", { class: "rec-detail-grid" }, ...cells));
+      const rmList = renderRecentMatches(st);
+      if (rmList) out.push(rmList);
+    }
+
+    content.replaceChildren(...out);
+    emitView();
+    if (highlight) requestAnimationFrame(() => highlightSection(highlight));
+  }
+
   // --- Coach profile lookup mode ---
-  async function lookupCoach(nickname, mode = state.mode) {
+  async function lookupCoach(nickname, mode = state.mode, { highlight = null } = {}) {
     const nick = (nickname || "").trim();
     if (!nick) {
       loadDirectory();
       return;
     }
     state.activeCoach = nick;
+    state.coachData = null;
     state.query = nick;
     state.mode = mode;
     backBtn.hidden = false;
+    emitView();
     const seq = ++state.loadingSeq;
 
     const topSwitch = el("div", { class: "rec-coach-top" },
@@ -290,93 +405,33 @@ export function mountRecordView(container, deps) {
       const q = new URLSearchParams({ nickname: nick, mode });
       const d = await api("/api/coach?" + q.toString());
       if (seq !== state.loadingSeq || state.activeCoach !== nick) return;
-
-      const out = [];
-      if (d.note) out.push(el("div", { class: "notice", text: d.note }));
-
-      const cur = d.current_tier;
-      const metaBits = [
-        d.level != null ? `Lv.${d.level}` : null,
-        cur?.formation || d.squad?.formation || null,
-        cur?.team_color ? plain(cur.team_color) : d.squad?.colors?.[0] ? plain(d.squad.colors[0]) : null,
-      ].filter(Boolean);
-
-      const loadBtn = el("button", { type: "button", class: "ranker-load-btn", text: "@팀 불러오기" });
-      loadBtn.addEventListener("click", () => attachRankerTeam(d.nickname, mode, loadBtn));
-
-      out.push(el("div", { class: "fd-head ranker-head" },
-        el("div", { class: "ranker-title" },
-          el("h2", { text: d.nickname }),
-          metaBits.length ? el("span", { class: "stat", text: metaBits.join(" · ") }) : null),
-        el("div", { class: "ranker-head-actions" }, loadBtn)));
-
-      out.push(el("div", { class: "rec-tier-grid" },
-        renderTierCard(mode === "manager" ? "현재 티어 (감독모드)" : "현재 티어 (공식경기)", cur),
-        renderTierCard(mode === "manager" ? "역대 최고 티어 (감독모드)" : "역대 최고 티어 (공식경기)", d.max_tier)));
-
-      // Tiles: live match summary takes spotlight if available; otherwise season ranker tiles
-      const st = d.stats;
-      if (st && st.matches > 0) {
-        const rec = st.record || {};
-        const pass = st.passing || {};
-        const def = st.defence || {};
-        const goals = st.goals || {};
-        out.push(el("div", { class: "tiles" },
-          tile(`최근 ${st.matches}경기 승률`, rec["승률"] || "-", ""),
-          tile("평균 득 / 실", `${goals["경기당 득점"] ?? "-"} / ${goals["경기당 실점"] ?? "-"}`, ""),
-          tile("평균 점유율", st.possession_avg != null ? `${st.possession_avg}%` : "-", ""),
-          tile("패스 · 태클 성공률", `${pass["패스 성공률"] || "-"} · ${def["태클 성공률"] || "-"}`, "")));
-      } else if (cur) {
-        const s30 = d.summary_30d || {};
-        const eloSub = s30.elo_change != null && s30.elo_change !== 0
-          ? `${s30.days}일 ${s30.elo_change > 0 ? "+" : ""}${s30.elo_change}점` : "";
-        const wrSub = cur.wins != null ? `${cur.wins}승 ${cur.draws}무 ${cur.losses}패` : "";
-        out.push(el("div", { class: "tiles" },
-          tile("ELO", cur.elo != null ? String(Math.round(cur.elo)) : "-", eloSub),
-          tile("시즌 승률", cur.win_rate != null ? pct(cur.win_rate) : "-", wrSub),
-          tile("구단가치", cur.squad_value ? toEok(cur.squad_value) : "-", ""),
-          tile("랭킹 순위", cur.rank != null ? `${cur.rank.toLocaleString()}위` : "-", cur.tier || "")));
-      } else if (st?.note) {
-        out.push(el("p", { class: "stat", text: st.note }));
-      }
-
-      if (d.squad?.players?.length) {
-        const sqMeta = [
-          d.squad.source,
-          d.squad.formation,
-          d.squad.salary ? `급여 ${d.squad.salary}` : null,
-          d.squad.price ? toEok(d.squad.price) : null,
-        ].filter(Boolean).join(" · ");
-        out.push(
-          el("div", { class: "rec-subbox" },
-            el("div", { class: "rec-sq-head" },
-              el("h3", { text: "최근 선발 스쿼드" }),
-              sqMeta ? el("span", { class: "stat", text: sqMeta }) : null),
-            pitch(d.squad.players, "", (p) => (p.rating != null ? ` · 평점 ${p.rating}` : ""))));
-      }
-
-      const spk = renderSparkline(d.history_30d);
-      if (spk) out.push(spk);
-
-      if (d.season_history?.length) {
-        out.push(el("div", { class: "season-badges" },
-          ...d.season_history.map((sh) => el("span", { class: "match-chip" },
-            el("span", { class: "mk", text: sh.season }),
-            el("strong", { text: `${sh.rank}위 · ${sh.tier || "-"}` })))));
-      }
-
-      if (st && st.matches > 0) {
-        const cells = [...renderRoutesSection(st), renderPassingSection(st), renderScorersSection(st)].filter(Boolean);
-        if (cells.length) out.push(el("div", { class: "rec-detail-grid" }, ...cells));
-        const rmList = renderRecentMatches(st);
-        if (rmList) out.push(rmList);
-      }
-
-      content.replaceChildren(...out);
+      renderCoachData(content, d, mode, { highlight });
     } catch (e) {
       if (seq !== state.loadingSeq) return;
+      state.coachData = null;
+      emitView();
       content.replaceChildren(el("p", { class: "error", text: e.message }));
     }
+  }
+
+  function openCoachWithData(d, mode = "official", { highlight = null } = {}) {
+    initialized = true;
+    const nick = (d?.nickname || "").trim();
+    if (!nick) {
+      loadDirectory();
+      return;
+    }
+    state.loadingSeq++;
+    state.mode = mode === "manager" ? "manager" : "official";
+    state.activeCoach = nick;
+    state.query = nick;
+    searchInput.value = nick;
+    backBtn.hidden = false;
+    const topSwitch = el("div", { class: "rec-coach-top" },
+      renderModeToggle(state.mode, (nextM) => lookupCoach(nick, nextM)));
+    const content = el("div", { class: "rec-coach-content" });
+    body.replaceChildren(topSwitch, content);
+    renderCoachData(content, d, state.mode, { highlight });
   }
 
   form.addEventListener("submit", (ev) => {
@@ -402,11 +457,14 @@ export function mountRecordView(container, deps) {
         loadDirectory();
       }
     },
-    openCoach(nickname, mode = "official") {
+    openCoach(nickname, mode = "official", opts = {}) {
       initialized = true;
       state.mode = mode === "manager" ? "manager" : "official";
       searchInput.value = nickname || "";
-      lookupCoach(nickname, state.mode);
+      lookupCoach(nickname, state.mode, opts);
     },
+    openCoachWithData,
+    getViewContext,
+    highlightSection,
   };
 }

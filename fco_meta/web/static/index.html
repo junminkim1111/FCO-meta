@@ -54,43 +54,38 @@
     </div>
   </header>
   <nav id="mobile-nav" class="mobile-nav" aria-label="주 메뉴"></nav>
-  <div id="rank-mode" class="rank-mode-bar" data-home-el></div>
-  <div id="dist-stage" class="flip-stage" data-home-el>
-    <div id="dist-flip" class="flip-card">
-      <section class="flip-face face-front" aria-label="공식경기 랭커 분포">
-        <div class="dist-head">
-          <div id="dist-mode"></div>
-          <div id="sv-filter" class="sv-control"></div>
-        </div>
-        <div id="fchart" class="fchart"></div>
-        <div class="flip-sheen" aria-hidden="true"></div>
-      </section>
-      <section class="flip-face face-back" aria-label="감독모드 랭커 분포">
-        <div class="dist-head">
-          <div id="dist-mode-manager"></div>
-          <div id="sv-filter-manager" class="sv-control"></div>
-        </div>
-        <div id="fchart-manager" class="fchart"></div>
-        <div class="flip-sheen" aria-hidden="true"></div>
-      </section>
+  <div id="dist-stage" data-home-el>
+    <div id="rank-mode" role="tablist" aria-label="랭킹 모드">
+      <button type="button" id="tab-official" role="tab" aria-selected="true" aria-controls="dist-official" data-mode="official">공식경기</button>
+      <button type="button" id="tab-manager" role="tab" aria-selected="false" aria-controls="dist-manager" data-mode="manager" tabindex="-1">감독모드</button>
     </div>
+    <section id="dist-official" role="tabpanel" aria-labelledby="tab-official">
+      <div class="dist-head">
+        <div id="dist-mode"></div>
+        <div id="sv-filter" class="sv-control"></div>
+      </div>
+      <div id="fchart" class="fchart"></div>
+    </section>
+    <section id="dist-manager" role="tabpanel" aria-labelledby="tab-manager" hidden>
+      <div class="dist-head">
+        <div id="dist-mode-manager"></div>
+        <div id="sv-filter-manager" class="sv-control"></div>
+      </div>
+      <div id="fchart-manager" class="fchart"></div>
+    </section>
   </div>
 
-  <div id="detail-stage" class="flip-stage" data-home-el>
-    <div id="detail-flip" class="flip-card">
-      <section class="flip-face face-front" aria-label="공식경기 상세">
-        <div id="fdetail" class="fdetail-body" aria-live="polite">
-          <p class="stat">항목을 누르면 여기에 그 포메이션·팀컬러 정보가 나와요.</p>
-        </div>
-        <div class="flip-sheen" aria-hidden="true"></div>
-      </section>
-      <section class="flip-face face-back" aria-label="감독모드 상세">
-        <div id="fdetail-manager" class="fdetail-body" aria-live="polite">
-          <p class="stat">항목을 누르면 여기에 그 포메이션·팀컬러 정보가 나와요.</p>
-        </div>
-        <div class="flip-sheen" aria-hidden="true"></div>
-      </section>
-    </div>
+  <div id="detail-stage" data-home-el>
+    <section id="detail-official" aria-label="공식경기 상세">
+      <div id="fdetail" class="fdetail-body" aria-live="polite">
+        <p class="stat">항목을 누르면 여기에 그 포메이션·팀컬러 정보가 나와요.</p>
+      </div>
+    </section>
+    <section id="detail-manager" aria-label="감독모드 상세" hidden>
+      <div id="fdetail-manager" class="fdetail-body" aria-live="polite">
+        <p class="stat">항목을 누르면 여기에 그 포메이션·팀컬러 정보가 나와요.</p>
+      </div>
+    </section>
   </div>
   <section id="view-record" class="nav-view" data-view="record" aria-label="전적검색" hidden></section>
   <section id="view-tools" class="nav-view" data-view="tools" aria-label="편의 기능" hidden></section>
@@ -105,7 +100,7 @@
   <a class="guide-link" href="/guide">FCLM이 처음이라면?<span class="guide-bubble" aria-hidden="true" hidden>가이드에서 사용법을 확인해 보세요.<span class="gb-x" title="닫기">✕</span></span></a>
   <section id="chat" aria-labelledby="chat-title">
     <div id="chat-intro">
-      <h2 id="chat-title"><span id="chat-avatar">FCLM</span><span id="chat-greeting">구단주님, 안녕하세요!</span><span class="stat" id="chat-sub">AI가 데이터로 선수와 스쿼드를 추천해요</span></h2>
+      <h2 id="chat-title"><span id="chat-avatar">FCLM</span><span id="chat-greeting">구단주님, 처음 뵙네요!</span><span class="stat" id="chat-sub">AI가 데이터로 선수와 스쿼드를 추천해요</span></h2>
       <button type="button" id="chat-word-roll" aria-label="스쿼드 고민, 제가 해결해드릴게요. 다음 주제 보기">
         <span class="roll-slot" aria-hidden="true"><span class="roll-word">스쿼드</span></span>
         <span aria-hidden="true">고민, 제가 해결해드릴게요.</span>
@@ -135,8 +130,11 @@
       <div class="chat-composer">
         <div id="goo" class="goo"></div>
         <div id="msg-beam">
-          <span id="team-chip" hidden><button type="button" id="team-chip-name" disabled></button><button type="button" id="team-off" aria-label="팀 떼기">✕</button></span>
-          <input type="text" id="msg" aria-label="질문" placeholder="무엇이든 물어보세요" enterkeyhint="send" maxlength="500">
+          <div id="input-flow" class="input-flow">
+            <span id="team-chip" hidden><button type="button" id="team-chip-name" disabled></button><button type="button" id="team-off" aria-label="팀 떼기">✕</button></span>
+            <span id="view-chip" hidden><span id="view-chip-name"></span><button type="button" id="view-off" aria-label="보고 있는 화면 떼기">✕</button></span>
+            <input type="text" id="msg" aria-label="질문" placeholder="무엇이든 물어보세요" enterkeyhint="send" maxlength="500">
+          </div>
           <button type="submit" id="send" aria-label="보내기" disabled><svg class="i-send" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5"/></svg><svg class="i-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/></svg></button>
         </div>
       </div>

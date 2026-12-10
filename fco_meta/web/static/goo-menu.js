@@ -5,8 +5,8 @@ const OUT = [420, 20], IN = [520, 34], RELEASE = [300, 12]; // 나오기: 원본
 const STAGGER = 0.03; // 원본 --goo-stagger 45ms보다 짧게
 const SIZE = 28; // CSS .goo의 보조 방울 지름
 const OX = 40, OY = 190; // 필터 칸 안에서 + 버튼 가운데 (CSS .goo-layer 위치와 짝)
-// + 바로 위에 @, 그 위에 #.
-const HOME = [{ x: 0, y: -44 }, { x: 0, y: -88 }];
+// + 위로 @, #, % 등 방울을 44px 간격으로 쌓는다.
+const homePos = (i) => ({ x: 0, y: -(i + 1) * 44 });
 
 export function mountGooMenu(root, actions) {
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
@@ -28,7 +28,7 @@ export function mountGooMenu(root, actions) {
   const mainBlob = make("blob main-blob", layer);
   const mainBtn = make("gbtn main", ui, "button");
   ui.prepend(mainBtn);
-  mainBtn.type = "button"; mainBtn.ariaLabel = "팀 불러오기 메뉴"; mainBtn.ariaExpanded = "false";
+  mainBtn.type = "button"; mainBtn.ariaLabel = "첨부 메뉴"; mainBtn.ariaExpanded = "false";
   mainBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
   const plus = mainBtn.firstElementChild;
   const main = { sc: S(1, 520, 16), rot: S(0, 320, 20) };
@@ -46,7 +46,7 @@ export function mountGooMenu(root, actions) {
     bubs.forEach((b, i) => {
       b.btn.tabIndex = v ? 0 : -1;
       b.btn.ariaHidden = String(!v);
-      if (v) { b.pending = { t: i * STAGGER, pos: HOME[i], spring: OUT }; b.s.t = 1; tune(b.s, 300, 14); }
+      if (v) { b.pending = { t: i * STAGGER, pos: homePos(i), spring: OUT }; b.s.t = 1; tune(b.s, 300, 14); }
       else { b.pending = { t: (bubs.length - 1 - i) * STAGGER * 0.66, pos: { x: 0, y: 0 }, spring: IN }; b.s.t = 0.5; tune(b.s, 420, 30); }
     });
     kick();
@@ -84,13 +84,13 @@ export function mountGooMenu(root, actions) {
       if (!d.live) return;
       const k = band(r) / (r || 1);
       b.pending = null; tune(b.x, 900, 50); tune(b.y, 900, 50); // --spring-follow
-      b.x.t = HOME[i].x + dx * k; b.y.t = HOME[i].y + dy * k; kick();
+      b.x.t = homePos(i).x + dx * k; b.y.t = homePos(i).y + dy * k; kick();
     });
     const up = (e) => {
       const d = b.drag; if (!d || d.id !== e.pointerId) return;
       b.drag = null;
       suppressPointerClick = d.live;
-      if (d.live) { tune(b.x, ...RELEASE); tune(b.y, ...RELEASE); b.x.t = HOME[i].x; b.y.t = HOME[i].y; }
+      if (d.live) { tune(b.x, ...RELEASE); tune(b.y, ...RELEASE); b.x.t = homePos(i).x; b.y.t = homePos(i).y; }
       b.s.t = open ? 1 : 0.5;
       kick();
     };

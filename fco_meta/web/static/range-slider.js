@@ -561,9 +561,38 @@ export function mountSquadValueFilter(container, { onChange } = {}) {
     remeasure();
   });
 
+  function setRange(minVal, maxVal, { silent = false } = {}) {
+    let lo = minVal != null && Number.isFinite(Number(minVal)) && Number(minVal) > 0
+      ? Math.min(MAX_EOK, Math.round(Number(minVal)))
+      : null;
+    let hi = maxVal != null && Number.isFinite(Number(maxVal)) && Number(maxVal) > 0
+      ? Math.min(MAX_EOK, Math.round(Number(maxVal)))
+      : null;
+    if (lo != null && hi != null && lo > hi) [lo, hi] = [hi, lo];
+    setError("");
+    curMin = lo;
+    curMax = hi;
+    displayMin = lo;
+    displayMax = hi;
+    customLabels = lo != null || hi != null;
+    syncInputs(lo, hi);
+    syncHeaderAndButton(lo, hi);
+    syncButtonState(lo, hi);
+    va.x = va.t = eokToPos(lo, false);
+    vb.x = vb.t = eokToPos(hi, true);
+    if (vb.t - va.t < gapV()) {
+      if (va.t > MAX_VAL - gapV()) va.x = va.t = MAX_VAL - gapV();
+      else vb.x = vb.t = Math.min(MAX_VAL, va.t + gapV());
+    }
+    va.v = vb.v = 0;
+    if (!pop.hidden) remeasure();
+    if (!silent) onChange?.({ min: curMin, max: curMax });
+  }
+
   return {
     close: () => close(),
     reset,
+    setRange,
     getRange: () => ({ min: curMin, max: curMax }),
   };
 }

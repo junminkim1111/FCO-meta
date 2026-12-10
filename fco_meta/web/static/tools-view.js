@@ -1,4 +1,6 @@
 // Convenience calculators view (편의 기능: 수수료 계산기 / 집중훈련 계산기).
+import { rubberSegment } from "/static/rubber-segment.js";
+import { glideSelect } from "/static/glide-select.js";
 
 const BASE_FEE_PCT = 40n;
 const MAX_CAP_BP = 100_000_000_000_000_000_000n; // 1해
@@ -67,16 +69,12 @@ export function mountToolsView(container, deps) {
   let rowSeq = 1;
 
   // --- Shared header + tab switcher ---
-  const tabSeg = el("div", { class: "seg", role: "radiogroup", ariaLabel: "편의 기능 선택" });
-  const tabBtns = [
-    ["fee", "수수료 계산기"],
-    ["training", "집중훈련 계산기"],
-  ].map(([val, label]) => {
-    const b = el("button", { type: "button", text: label, role: "radio" });
-    b.addEventListener("click", () => setTab(val));
-    return b;
+  const tabSeg = rubberSegment({
+    ariaLabel: "편의 기능 선택",
+    value: activeTab,
+    items: [{ value: "fee", label: "수수료 계산기" }, { value: "training", label: "집중훈련 계산기" }],
+    onChange: (v) => setTab(v),
   });
-  tabSeg.append(...tabBtns);
 
   const head = el("div", { class: "tools-head" },
     el("div", { class: "rec-title-wrap" },
@@ -194,15 +192,15 @@ export function mountToolsView(container, deps) {
       const priceInput = el("input", {
         type: "text",
         class: "fee-price-in",
-        placeholder: "예: 1조 2,345억 6,000만",
+        placeholder: "예: 1억 2000만 혹은 120000000",
         value: r.price > 0n ? fmtPrice(r.price) : "",
         ariaLabel: `선수 ${idx + 1} 판매 금액`,
       });
-      const priceHint = el("span", { class: "stat fee-hint", text: r.price > 0n ? formatCommaBp(r.price) : "조 · 억 · 만 단위로 입력 (숫자만 쓰면 BP)" });
+      const priceHint = el("span", { class: "stat fee-hint", text: r.price > 0n ? formatCommaBp(r.price) : "" });
 
       priceInput.addEventListener("input", () => {
         r.price = parseKoreanBp(priceInput.value);
-        priceHint.textContent = r.price > 0n ? formatCommaBp(r.price) : "조 · 억 · 만 단위로 입력 (숫자만 쓰면 BP)";
+        priceHint.textContent = r.price > 0n ? formatCommaBp(r.price) : "";
         renderFeeResult();
       });
       priceInput.addEventListener("blur", () => {
@@ -422,15 +420,14 @@ export function mountToolsView(container, deps) {
         el("strong", { text: String(calc.curOvr) }),
         heroDelta > 0 ? el("span", { class: "tr-ovr-up", text: `+${heroDelta}` }) : null));
 
-    const posSel = el("select", { class: "rk-sort", ariaLabel: "포지션" },
-      ...POS_LIST.map((p) => {
-        return el("option", { value: p, text: p });
-      }));
-    posSel.value = trState.pos;
-    posSel.addEventListener("change", () => {
-      trState.pos = posSel.value;
-      trState.deltas = {};
-      renderTrainingBody();
+    const posSel = glideSelect({
+      ariaLabel: "포지션", value: trState.pos,
+      options: POS_LIST.map((p) => ({ value: p, label: p })),
+      onChange: (v) => {
+        trState.pos = v;
+        trState.deltas = {};
+        renderTrainingBody();
+      },
     });
 
     const gradeTier = (g) => (g >= 11 ? "platinum" : g >= 8 ? "gold" : g >= 5 ? "silver" : g >= 2 ? "bronze" : "");
@@ -454,12 +451,13 @@ export function mountToolsView(container, deps) {
         return b;
       }));
 
-    const tcSel = el("select", { class: "rk-sort", ariaLabel: "팀컬러 보너스" },
-      ...Array.from({ length: 13 }, (_, i) => el("option", { value: String(i), text: i === 0 ? "팀컬러 +0" : `팀컬러 +${i}` })));
-    tcSel.value = String(trState.tcBonus);
-    tcSel.addEventListener("change", () => { trState.tcBonus = Number(tcSel.value); renderTrainingBody(); });
+    const tcSel = glideSelect({
+      ariaLabel: "팀컬러 보너스", value: String(trState.tcBonus),
+      options: Array.from({ length: 13 }, (_, i) => ({ value: String(i), label: i === 0 ? "팀컬러 +0" : `팀컬러 +${i}` })),
+      onChange: (v) => { trState.tcBonus = Number(v); renderTrainingBody(); },
+    });
 
-    const controls = el("div", { class: "tr-controls" }, posSel, tcSel, gradeBar); // 적응은 기본(+5)으로 고정
+    const controls = el("div", { class: "tr-controls" }, gradeBar, posSel, tcSel); // 적응은 기본(+5)으로 고정
 
     const statusBar = el("div", { class: "tr-status" },
       el("div", { class: "tr-status-row" },
@@ -601,12 +599,7 @@ export function mountToolsView(container, deps) {
 
   function setTab(next) {
     activeTab = next;
-    tabBtns.forEach((b, i) => {
-      const val = i === 0 ? "fee" : "training";
-      const on = val === activeTab;
-      b.classList.toggle("on", on);
-      b.setAttribute("aria-checked", String(on));
-    });
+    tabSeg.set(activeTab);
     feePane.hidden = activeTab !== "fee";
     trainPane.hidden = activeTab !== "training";
     if (activeTab === "training") initTraining();

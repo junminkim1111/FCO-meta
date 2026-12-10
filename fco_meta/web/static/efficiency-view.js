@@ -1,4 +1,6 @@
 // Efficiency view (효율: 강화 효율 TOP + 시뮬레이터 / 상점 효율).
+import { rubberSegment } from "/static/rubber-segment.js";
+import { glideSelect } from "/static/glide-select.js";
 
 function formatBpShort(val) {
   const neg = val < 0;
@@ -39,16 +41,12 @@ export function mountEfficiencyView(container, deps) {
     shopSeq: 0,
   };
 
-  const tabSeg = el("div", { class: "seg", role: "radiogroup", ariaLabel: "효율 메뉴" });
-  const tabBtns = [
-    ["upgrade", "강화 효율"],
-    ["shop", "상점 효율"],
-  ].map(([val, label]) => {
-    const b = el("button", { type: "button", text: label, role: "radio" });
-    b.addEventListener("click", () => setTab(val));
-    return b;
+  const tabSeg = rubberSegment({
+    ariaLabel: "효율 메뉴",
+    value: state.tab,
+    items: [{ value: "upgrade", label: "강화 효율" }, { value: "shop", label: "상점 효율" }],
+    onChange: (v) => setTab(v),
   });
-  tabSeg.append(...tabBtns);
 
   const head = el("div", { class: "tools-head" },
     el("div", { class: "rec-title-wrap" },
@@ -76,18 +74,21 @@ export function mountEfficiencyView(container, deps) {
     return { mult: 1 - feePct / 100, feePct };
   }
 
+  // 판매 방식 전환은 한 번만 만들어 다시 그릴 때도 같은 요소를 쓴다(알약이 움직이던 중에 끊기지 않게).
+  const saleSeg = rubberSegment({
+    ariaLabel: "판매 방식",
+    value: state.saleType,
+    items: [{ value: "pc", label: "PC방" }, { value: "home", label: "집" }, { value: "use", label: "실사용" }],
+    onChange: (v) => {
+      state.saleType = v;
+      renderFeeBar();
+      if (state.upgSub === "top") loadUpgradeTop(); else renderSimulator();
+    },
+  });
+
   function renderFeeBar() {
     const { feePct } = sellMult();
-    const saleSeg = el("div", { class: "seg" },
-      ...[["pc", "PC방"], ["home", "집"], ["use", "실사용"]].map(([v, lbl]) => {
-        const b = el("button", { type: "button", class: state.saleType === v ? "on" : "", text: lbl });
-        b.addEventListener("click", () => {
-          state.saleType = v;
-          renderFeeBar();
-          if (state.upgSub === "top") loadUpgradeTop(); else renderSimulator();
-        });
-        return b;
-      }));
+    saleSeg.set(state.saleType);
 
     const topBtn = el("button", {
       type: "button",
@@ -101,13 +102,14 @@ export function mountEfficiencyView(container, deps) {
       if (state.upgSub === "top") loadUpgradeTop(); else renderSimulator();
     });
 
-    const cpSel = el("select", { class: "rk-sort", ariaLabel: "수수료 쿠폰", disabled: state.saleType === "use" },
-      ...[0, 30, 40, 50].map((v) => el("option", { value: String(v), text: v === 0 ? "쿠폰 없음" : `쿠폰 ${v}%` })));
-    cpSel.value = String(state.coupon);
-    cpSel.addEventListener("change", () => {
-      state.coupon = Number(cpSel.value);
-      renderFeeBar();
-      if (state.upgSub === "top") loadUpgradeTop(); else renderSimulator();
+    const cpSel = glideSelect({
+      ariaLabel: "수수료 쿠폰", disabled: state.saleType === "use", value: String(state.coupon),
+      options: [0, 30, 40, 50].map((v) => ({ value: String(v), label: v === 0 ? "쿠폰 없음" : `쿠폰 ${v}%` })),
+      onChange: (v) => {
+        state.coupon = Number(v);
+        renderFeeBar();
+        if (state.upgSub === "top") loadUpgradeTop(); else renderSimulator();
+      },
     });
 
     feeBar.replaceChildren(
@@ -115,14 +117,16 @@ export function mountEfficiencyView(container, deps) {
       el("span", { class: "fee-rate-chip", text: `적용 수수료 ${feePct.toFixed(1)}%` }));
   }
 
+  const upgSubSeg = rubberSegment({
+    ariaLabel: "강화 효율 보기",
+    value: state.upgSub,
+    items: [{ value: "top", label: "단계별 효율 순위" }, { value: "sim", label: "선수별 시뮬레이터" }],
+    onChange: (v) => setUpgSub(v),
+  });
+
   function renderUpgSubBar() {
-    const seg = el("div", { class: "seg" },
-      ...[["top", "단계별 효율 순위"], ["sim", "선수별 시뮬레이터"]].map(([v, lbl]) => {
-        const b = el("button", { type: "button", class: state.upgSub === v ? "on" : "", text: lbl });
-        b.addEventListener("click", () => setUpgSub(v));
-        return b;
-      }));
-    upgSubBar.replaceChildren(seg);
+    upgSubSeg.set(state.upgSub);
+    upgSubBar.replaceChildren(upgSubSeg);
   }
 
   function setUpgSub(next) {
@@ -143,20 +147,18 @@ export function mountEfficiencyView(container, deps) {
         return b;
       }));
 
-    const sortSel = el("select", { class: "rk-sort", ariaLabel: "정렬 기준" },
-      el("option", { value: "return_rate", text: "회수율 높은순" }),
-      el("option", { value: "profit", text: "기대 수익 높은순" }));
-    sortSel.value = state.sort;
-    sortSel.addEventListener("change", () => { state.sort = sortSel.value; loadUpgradeTop(); });
+    const sortSel = glideSelect({
+      ariaLabel: "정렬 기준", align: "right", value: state.sort,
+      options: [{ value: "return_rate", label: "회수율 높은순" }, { value: "profit", label: "기대 수익 높은순" }],
+      onChange: (v) => { state.sort = v; loadUpgradeTop(); },
+    });
 
-    const minSel = el("select", { class: "rk-sort", ariaLabel: "최소 현재가" },
-      el("option", { value: "0", text: "전체 가격" }),
-      el("option", { value: "1000000", text: "100만 이상" }),
-      el("option", { value: "100000000", text: "1억 이상" }),
-      el("option", { value: "1000000000", text: "10억 이상" }),
-      el("option", { value: "10000000000", text: "100억 이상" }));
-    minSel.value = String(state.minPrice);
-    minSel.addEventListener("change", () => { state.minPrice = Number(minSel.value); loadUpgradeTop(); });
+    const minSel = glideSelect({
+      ariaLabel: "최소 현재가", value: String(state.minPrice),
+      options: [["0", "전체 가격"], ["1000000", "100만 이상"], ["100000000", "1억 이상"], ["1000000000", "10억 이상"], ["10000000000", "100억 이상"]]
+        .map(([value, label]) => ({ value, label })),
+      onChange: (v) => { state.minPrice = Number(v); loadUpgradeTop(); },
+    });
 
     const listEl = el("div", { class: "eff-list-box" }, el("div", { class: "rec-loading" }, el("div", { class: "logo-loader", role: "status", ariaLabel: "불러오는 중" })));
     upgTopWrap.replaceChildren(
@@ -411,13 +413,15 @@ export function mountEfficiencyView(container, deps) {
   const shopList = el("div", { class: "shop-list" });
   shopPane.replaceChildren(shopControls, shopList);
 
+  const catSeg = rubberSegment({
+    ariaLabel: "상점 분류",
+    value: state.shopCategory,
+    items: [{ value: "fc", label: "FC 아이템" }, { value: "mileage", label: "마일리지" }, { value: "special", label: "스페셜 상점" }],
+    onChange: (v) => { state.shopCategory = v; loadShop(); },
+  });
+
   function renderShopControls() {
-    const catSeg = el("div", { class: "seg" },
-      ...[["fc", "FC 아이템"], ["mileage", "마일리지"], ["special", "스페셜 상점"]].map(([v, lbl]) => {
-        const b = el("button", { type: "button", class: state.shopCategory === v ? "on" : "", text: lbl });
-        b.addEventListener("click", () => { state.shopCategory = v; loadShop(); });
-        return b;
-      }));
+    catSeg.set(state.shopCategory);
 
     const qIn = el("input", {
       type: "search", class: "rk-search", placeholder: "상품명 검색…", value: state.shopQuery, ariaLabel: "상품명 검색",
@@ -554,12 +558,7 @@ export function mountEfficiencyView(container, deps) {
 
   function setTab(next) {
     state.tab = next;
-    tabBtns.forEach((b, i) => {
-      const val = i === 0 ? "upgrade" : "shop";
-      const on = val === state.tab;
-      b.classList.toggle("on", on);
-      b.setAttribute("aria-checked", String(on));
-    });
+    tabSeg.set(state.tab);
     upgPane.hidden = state.tab !== "upgrade";
     shopPane.hidden = state.tab !== "shop";
     if (state.tab === "upgrade") {
