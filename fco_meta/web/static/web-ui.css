@@ -133,9 +133,8 @@
   #detail-stage { z-index: 1; }
   .flip-stage[hidden] { display: none; }
   .flip-card { position: relative; transform-style: preserve-3d; will-change: transform; }
-  /* Safari/Chrome에서 preserve-3d 안쪽 backdrop-filter가 3D를 평면화하지 않도록 불투명 그라데이션 표면 사용 */
+  /* Safari/Chrome에서 preserve-3d 안쪽 backdrop-filter가 3D를 평면화하지 않도록 blur는 끄고, 색은 다른 칸과 같은 반투명 --panel */
   .flip-face { backface-visibility: hidden; -webkit-backface-visibility: hidden; position: relative;
-               background: linear-gradient(160deg, rgba(24, 26, 34, .92), rgba(19, 21, 28, .96));
                backdrop-filter: none; -webkit-backdrop-filter: none; }
   @media (prefers-reduced-transparency: reduce) { .flip-face { background: #191a21; } }
   .face-front { position: relative; transform: rotateY(0deg) translateZ(1px); }
