@@ -133,7 +133,7 @@ def ranker_squad(conn: sqlite3.Connection, rank: int, mode: str = "1vs1") -> dic
     as_of = squad_snapshot(conn, mode=mode)
     rows = conn.execute(
         "SELECT s.formation, s.team_color_name, p.sp_id, mp.name, ms.name, se.class_name, p.sp_grade, p.sp_position,"
-        " q.inferred_formation, s.nickname, s.elo, s.tier_icon, s.wins, s.draws, s.losses, s.squad_value"
+        " q.inferred_formation, s.nickname, s.elo, s.tier_icon, s.wins, s.draws, s.losses, s.squad_value, se.season_img"
         " FROM ranker_squad q JOIN ranker_snapshot s USING (data_as_of, mode, rank)"
         " JOIN match_player p ON p.match_id = q.match_id AND p.ouid = q.ouid AND p.starter = 1"
         " LEFT JOIN meta_position mp ON mp.sp_position = p.sp_position"
@@ -145,12 +145,29 @@ def ranker_squad(conn: sqlite3.Connection, rank: int, mode: str = "1vs1") -> dic
     if not rows:
         return {"rank": rank, "data_as_of": as_of, "lineup": None, "note": f"{rank}위 랭커의 스쿼드는 수집하지 않았다 (다른 순위로 대신하지 않는다)"}
     first = rows[0]
+    prices, salaries = _card_values(conn, {r[2] for r in rows})
+    lineup = _with_new_traits(conn, [
+        {
+            "sp_id": r[2],
+            "position": r[3],
+            "code": r[7],
+            "player": r[4] or card_name(conn, r[2]),
+            "season": r[5],
+            "season_img": r[16] or None,
+            "grade": r[6],
+            "salary": salaries.get(r[2]),
+            **({"price": format_bp(prices[(r[2], r[6])])} if (r[2], r[6]) in prices else {}),
+        }
+        for r in rows
+    ])
+    sals = [p["salary"] for p in lineup if p.get("salary") is not None]
     return {
         "rank": rank, "data_as_of": as_of, "nickname": first[9], "elo": first[10],
         "tier": tier_name_from_icon(first[11]), "wins": first[12], "draws": first[13], "losses": first[14],
         "squad_value": format_bp(first[15]) if first[15] else None,
+        "total_salary": sum(sals) if len(sals) == len(lineup) else None,
         "formation": first[0], "team_color": first[1], "played_formation": first[8],
-        "lineup": [{"sp_id": r[2], "position": r[3], "code": r[7], "player": r[4] or card_name(conn, r[2]), "season": r[5], "grade": r[6]} for r in rows],
+        "lineup": lineup,
     }  # fmt: skip
 
 

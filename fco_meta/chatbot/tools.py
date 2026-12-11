@@ -4177,6 +4177,8 @@ class Toolbox:
                 "formation": squad.get("formation"),
                 "team_color": squad.get("team_color"),
                 "played_formation": squad.get("played_formation"),
+                "total_salary": squad.get("total_salary"),
+                "squad_value": squad.get("squad_value"),
                 "lineup": squad["lineup"],
                 "panel_open": show is True,
             })

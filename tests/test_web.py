@@ -2972,6 +2972,8 @@ def test_view_context_and_control_panel_three_turn_flow(db, tmp_path, monkeypatc
     assert "[현재 화면: 감독모드 · 테스터님 전적" in seen_prompts[1]
     assert "[콕 집은 통계: 실점 경로 (section=concede_routes)]" in seen_prompts[1]
     assert tool_outputs[1]["data"]["focused_data"]["박스 안"] == "100%"
+    assert "focus_note" in tool_outputs[1]["data"]
+    assert "focused_data" in tool_outputs[1]["data"]["focus_note"]
     assert ui2[0]["auto_open"] is False and ui2[0]["highlight"] == "concede_routes"
 
     # Turn 3: switch coach mode without repeating nickname or re-attaching %

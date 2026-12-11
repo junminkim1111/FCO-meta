@@ -478,13 +478,26 @@ function openPlayerMenu(anchor, rawPlayer, rawTeamCtx) {
   });
 }
 
+let suppressDragClickUntil = 0;
+let dragGhostEl = null;
+let dragGhostHideTimer = 0;
+
+function ensureDragGhost() {
+  if (dragGhostEl) return dragGhostEl;
+  dragGhostEl = el("div", { class: "drag-player-ghost", ariaHidden: "true", hidden: true });
+  document.body.append(dragGhostEl);
+  return dragGhostEl;
+}
+
 function makePlayerPickable(node, rawPlayer, rawTeamCtx) {
   node.classList.add("pickable");
   node.tabIndex = 0;
   node.setAttribute("aria-haspopup", "menu");
   node.setAttribute("aria-expanded", "false");
+  node.addEventListener("dragstart", (ev) => ev.preventDefault());
   node.addEventListener("click", (ev) => {
     ev.stopPropagation();
+    if (performance.now() < suppressDragClickUntil) return;
     openPlayerMenu(node, rawPlayer, rawTeamCtx);
   });
   node.addEventListener("keydown", (ev) => {
@@ -493,6 +506,99 @@ function makePlayerPickable(node, rawPlayer, rawTeamCtx) {
       ev.stopPropagation();
       openPlayerMenu(node, rawPlayer, rawTeamCtx);
     }
+  });
+  node.addEventListener("pointerdown", (ev) => {
+    if (!ev.isPrimary || ev.button !== 0 || ev.pointerType === "touch" || NARROW.matches) return;
+    const norm = normalizePlayerForChat(rawPlayer);
+    if (!norm) return;
+    const x0 = ev.clientX, y0 = ev.clientY, pointerId = ev.pointerId;
+    const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let active = false, over = false;
+    const chatEl = $("chat"), beamEl = $("msg-beam");
+    const ghost = ensureDragGhost();
+
+    const posTransform = (cx, cy, isOver) => reduced
+      ? `translate3d(${cx}px, ${cy}px, 0) translate(-50%, -120%)`
+      : `translate3d(${cx}px, ${cy}px, 0) translate(-50%, -120%) ${isOver ? "scale(1.04)" : "rotate(-2deg)"}`;
+
+    const startDrag = () => {
+      active = true;
+      hideTip();
+      closePlayerMenuFn?.();
+      clearTimeout(dragGhostHideTimer);
+      const lineCls = posLineOf(norm.position);
+      ghost.className = "drag-player-ghost";
+      ghost.replaceChildren(
+        norm.position ? el("span", { class: lineCls ? `pos-${lineCls}` : "", text: norm.position }) : null,
+        playerTagLabel(norm),
+      );
+      ghost.hidden = false;
+      node.classList.add("dragging-src");
+      document.body.classList.add("is-dragging-player");
+      chatEl?.classList.add("drop-ready");
+      const cr0 = chatEl.getBoundingClientRect(), hint = $("chat-drop-hint"); // + 원은 챗봇 칸 한가운데에
+      hint.style.left = `${cr0.left + cr0.width / 2}px`; hint.style.top = `${cr0.top + cr0.height / 2}px`;
+      hint.classList.add("on");
+    };
+
+    const onMove = (me) => {
+      if (me.pointerId !== pointerId) return;
+      if (!active && Math.hypot(me.clientX - x0, me.clientY - y0) < 8) return;
+      if (!active) startDrag();
+      const cr = chatEl?.getBoundingClientRect();
+      over = !!(cr && me.clientX >= cr.left - 12 && me.clientX <= cr.right + 12 && me.clientY >= cr.top - 12 && me.clientY <= cr.bottom + 12);
+      chatEl?.classList.toggle("drop-over", over);
+      $("chat-drop-hint").classList.toggle("over", over);
+      ghost.classList.toggle("is-over", over);
+      ghost.style.transform = posTransform(me.clientX, me.clientY, over);
+    };
+
+    const hideGhost = () => {
+      ghost.hidden = true;
+      ghost.className = "drag-player-ghost";
+      ghost.style.transform = "";
+      ghost.replaceChildren();
+    };
+
+    const finish = (drop) => {
+      removeEventListener("pointermove", onMove);
+      removeEventListener("pointerup", onUp);
+      removeEventListener("pointercancel", onCancel);
+      removeEventListener("keydown", onKey);
+      removeEventListener("blur", onBlur);
+      if (!active) return;
+      suppressDragClickUntil = performance.now() + 300;
+      node.classList.remove("dragging-src");
+      document.body.classList.remove("is-dragging-player");
+      chatEl?.classList.remove("drop-ready", "drop-over");
+      $("chat-drop-hint").classList.remove("on", "over");
+      if (drop && over) {
+        attachPlayerTag(rawPlayer, rawTeamCtx);
+        if (beamEl) {
+          beamEl.classList.add("drop-flash");
+          setTimeout(() => beamEl.classList.remove("drop-flash"), 380);
+        }
+        const br = beamEl?.getBoundingClientRect();
+        ghost.classList.add("leaving");
+        if (br && br.width) {
+          ghost.style.transform = `translate3d(${br.left + br.width / 2}px, ${br.top + br.height / 2}px, 0) translate(-50%, -50%) scale(.75)`;
+        }
+        dragGhostHideTimer = setTimeout(hideGhost, 160);
+      } else {
+        ghost.classList.add("leaving");
+        dragGhostHideTimer = setTimeout(hideGhost, 150);
+      }
+    };
+
+    const onUp = (ue) => { if (ue.pointerId === pointerId) finish(true); };
+    const onCancel = (ce) => { if (ce.pointerId === pointerId) finish(false); };
+    const onKey = (ke) => { if (ke.key === "Escape") finish(false); };
+    const onBlur = () => finish(false);
+    addEventListener("pointermove", onMove);
+    addEventListener("pointerup", onUp);
+    addEventListener("pointercancel", onCancel);
+    addEventListener("keydown", onKey);
+    addEventListener("blur", onBlur);
   });
   return node;
 }
@@ -588,7 +694,7 @@ const TRAIT_ICON = { "아크로바틱 피니셔": 50, "크로스 포쳐": 51, "�
   "프레데터": 67, "GK 데드아이": 68 };
 const gradeTier = (g) => (g >= 11 ? "platinum" : g >= 8 ? "gold" : g >= 5 ? "silver" : g >= 2 ? "bronze" : "");
 const gradeBadge = (g) => (g ? el("span", { class: "gr " + gradeTier(g), text: String(g), ariaLabel: `${g}강` }) : null);
-function photo(p) {
+function photo(p, { showSalary = false } = {}) {
   const box = el("div", { class: "ph", ariaHidden: "true" });
   const sources = [`${IMG}/playersAction/p${p.sp_id}.png`, `${IMG}/players/p${p.pid}.png`];
   const next = () => {
@@ -603,7 +709,8 @@ function photo(p) {
   const traits = (p.new_traits || []).filter((t) => TRAIT_ICON[t]); // 사진 왼쪽 아래에 신규특성 육각형 (이름은 툴팁에)
   const hex = traits.length ? el("span", { class: "tr" }, ...traits.map((t) =>
     el("img", { src: `${TRAIT_IMG}${TRAIT_ICON[t]}.png`, alt: t, loading: "lazy", onerror() { this.remove(); } }))) : null;
-  return el("div", { class: "pw" }, box, g ? el("span", { class: "gr " + tier, text: String(g), ariaLabel: `${g}강` }) : null, hex);
+  const sal = showSalary && p.salary != null && p.salary !== "" ? el("span", { class: "sal", text: String(p.salary), ariaLabel: `급여 ${p.salary}` }) : null;
+  return el("div", { class: "pw" }, box, sal, g ? el("span", { class: "gr " + tier, text: String(g), ariaLabel: `${g}강` }) : null, hex);
 }
 
 // spposition 코드 → 경기장 위치 [x%, y%] (위쪽이 공격 방향, 오른쪽이 R 포지션)
@@ -681,7 +788,7 @@ function pitch(players, emptyText, detailOf, teamContext = null) {
     const [x, y] = POS[p.position] || [50, 50];
     const short = (p.name || "?").trim().split(" ").pop(); // DB 이름 끝에 공백이 붙은 선수가 있다 ("A. 우에다 ")
     const icon = p.season_img ? el("img", { src: p.season_img, alt: "", loading: "lazy", onerror() { this.remove(); } }) : null;
-    const node = el("div", { class: "pp", style: `left:${x}%;top:${y}%` }, photo(p), el("div", { class: "nm" }, icon, short));
+    const node = el("div", { class: "pp", style: `left:${x}%;top:${y}%` }, photo(p, { showSalary: true }), el("div", { class: "nm" }, icon, short));
     hover(node, () => playerTip(p, detailOf), { showOnClick: !teamContext });
     if (teamContext) makePlayerPickable(node, p, teamContext);
     box.append(node);

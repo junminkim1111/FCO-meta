@@ -529,7 +529,8 @@ def _relay(stream: Any, trace: bool, keep: _TraceLog | None = None, session: _Se
                     keep.comparison = result
                     yield _event(type="comparison", **result, **extra)
                 elif piece.name == "get_ranker_squad" and result.get("lineup"):
-                    view = recorded_view(f"{result['rank']}위 랭커", result["lineup"], result.get("played_formation"), result.get("team_color"))
+                    view = recorded_view(f"{result['rank']}위 랭커", result["lineup"], result.get("played_formation"), result.get("team_color"),
+                                         salary=result.get("total_salary"), price=result.get("squad_value"))
                     if view:
                         session.views[view["ref"]] = view
                         panel = {**view, "open": result.get("panel_open", True)}
@@ -537,7 +538,8 @@ def _relay(stream: Any, trace: bool, keep: _TraceLog | None = None, session: _Se
                         yield _event(type="squad", **panel, **extra)
                 elif piece.name == "get_ranker_profile" and result.get("lineup"):
                     who = f"{result['rank']}위 {result['nickname']}" if result.get("nickname") else f"{result['rank']}위 랭커"
-                    view = recorded_view(who, result["lineup"], result.get("played_formation"), result.get("team_color"))
+                    view = recorded_view(who, result["lineup"], result.get("played_formation"), result.get("team_color"),
+                                         salary=result.get("total_salary"), price=result.get("squad_value"))
                     if view:
                         session.views[view["ref"]] = view
                         panel = {**view, "open": result.get("panel_open", True)}
@@ -918,6 +920,11 @@ def _coach_for_model(payload: dict[str, Any], focus_section: str | None = None) 
         out["focused_section"] = focus_section
         if focus_section in focus_map:
             out["focused_data"] = focus_map[focus_section]
+            out["focus_note"] = (
+                "질문의 주 대상은 focused_section / focused_data입니다."
+                " 나머지 stats·squad·티어 정보는 배경 참고용으로만 쓰고,"
+                " 사용자가 전체 전적을 묻지 않는 한 focused_data 중심으로 답하세요."
+            )
     return out
 
 
