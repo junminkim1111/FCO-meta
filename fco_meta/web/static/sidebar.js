@@ -14,6 +14,7 @@ const ICONS = {
   record: '<circle cx="11" cy="11" r="6"/><path d="m20 20-4.2-4.2"/><path d="M11 8.5a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/>',
   tools: '<rect x="5" y="3.5" width="14" height="17" rx="2.5"/><path d="M8.5 8h7M8.5 12.5h2M13.5 12.5h2M8.5 16.5h2M13.5 16.5h2"/>',
   efficiency: '<path d="M4 17 9.5 11.5l4 4L20 9"/><path d="M15 9h5v5"/>',
+  "squad-maker": '<rect x="4" y="3.5" width="16" height="17" rx="2"/><path d="M4 12h16M8.5 3.5v3h7v-3M8.5 20.5v-3h7v3"/><circle cx="12" cy="12" r="2.2"/>',
 };
 
 const svgIcon = (pathMarkup) => {
@@ -37,6 +38,7 @@ export function mountSidebar({
     { id: "record", label: "전적검색", icon: "record" },
     { id: "tools", label: "편의 기능", icon: "tools" },
     { id: "efficiency", label: "효율", icon: "efficiency" },
+    { id: "squad-maker", label: "스쿼드메이커", icon: "squad-maker" },
   ],
   value = items[0].id,
   onChange,
@@ -318,6 +320,12 @@ export function mountSidebar({
   };
 
   hotzone.addEventListener("pointerenter", revealRail);
+  // 가장자리에 딱 붙지 않아도 조금만 가까이 가면(왼쪽 60px, 손잡이 높이 위아래) 열린다. 가로막는 칸은 만들지 않고 포인터 위치로만 본다
+  document.addEventListener("pointermove", (e) => {
+    if (state !== "peek" || e.pointerType !== "mouse" || e.clientX > 60) return;
+    const r = hotzone.getBoundingClientRect();
+    if (Math.abs(e.clientY - (r.top + r.height / 2)) < 200) revealRail();
+  }, { passive: true });
   handle.addEventListener("pointerenter", revealRail);
   // 반쯤 열린(rail) 상태에서 0.5초 이상 머물면 버튼 없이 완전히 펼친다
   let dwellTimer = 0;

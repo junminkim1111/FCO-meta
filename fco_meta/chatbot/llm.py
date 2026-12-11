@@ -29,7 +29,7 @@ import httpx
 from ..config import LUNA_MODEL
 from . import research
 from .numbers import RECHECK_AT, unsupported_numbers
-from .prompt import JUDGE_PROMPT, SYSTEM_PROMPT, judges
+from .prompt import JUDGE_PROMPT, SQUAD_MAKER_PROMPT, SYSTEM_PROMPT, judges
 from .tools import MODE_TOOLS, Toolbox, for_model, question_mode, tools_for
 
 log = logging.getLogger(__name__)
@@ -189,7 +189,8 @@ class ToolChat:
     def __init__(self, toolbox: Toolbox, model: str, now: Callable[[], float] = time.time, judge: bool | None = None):
         self.toolbox, self.model, self.now = toolbox, model, now
         self.judge = judges(model) if judge is None else judge  # 스쿼드를 모델이 직접 고르는가
-        self.prompt = JUDGE_PROMPT if self.judge else SYSTEM_PROMPT
+        self.squad_maker = bool(getattr(toolbox, "squad_maker", False))
+        self.prompt = SQUAD_MAKER_PROMPT if self.squad_maker else (JUDGE_PROMPT if self.judge else SYSTEM_PROMPT)
         self.last_model: str | None = None
         self.last_provider: str | None = None  # OpenRouter가 고른 제공사 (DeepInfra 등) — 제공사별 품질 차이를 찾으려고
         self.unlimited = False
@@ -401,7 +402,7 @@ class ClaudeChat(ToolChat):
                  judge: bool | None = None):  # fmt: skip
         super().__init__(toolbox, model or self.DEFAULT_MODEL, now, judge)
         self.client = client
-        self.tools = [{k: t[k] for k in ("name", "description", "input_schema")} for t in tools_for(self.judge, squad_panel=getattr(toolbox, "squad_panel", False))]
+        self.tools = [{k: t[k] for k in ("name", "description", "input_schema")} for t in tools_for(self.judge, squad_panel=getattr(toolbox, "squad_panel", False), squad_maker=self.squad_maker)]
 
     def _round(self, messages: list[dict[str, Any]], final: bool) -> Generator[str, None, Reply]:
         with self.client.with_options(timeout=self._left(), max_retries=1).beta.messages.stream(
@@ -445,7 +446,7 @@ class OpenAIChat(ToolChat):
         self.base_url = (base_url or os.environ.get("OPENAI_COMPAT_BASE_URL") or self.DEFAULT_BASE_URL).rstrip("/")
         self.api_key = api_key or os.environ.get("OPENAI_COMPAT_API_KEY") or os.environ.get("OPENROUTER_API_KEY")
         self.tools = [{"type": "function", "function": {"name": t["name"], "description": t["description"],
-                                                        "parameters": t["input_schema"]}} for t in tools_for(self.judge, squad_panel=getattr(toolbox, "squad_panel", False))]  # fmt: skip
+                                                        "parameters": t["input_schema"]}} for t in tools_for(self.judge, squad_panel=getattr(toolbox, "squad_panel", False), squad_maker=self.squad_maker)]  # fmt: skip
 
     def lookup_cost(self, generation_id: str) -> float | None:
         if self.base_url not in (self.DEFAULT_BASE_URL, "https://apis.opengateway.ai/v1"):

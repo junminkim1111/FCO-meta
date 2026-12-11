@@ -1,0 +1,3095 @@
+// Interactive Squad Maker workspace (Nexon Squad Maker parity):
+// - Left: squad maker (title·tabs → one-line summary → toolbar with ⋯ menu → pitch → collapsible bench)
+// - Right: squad AI chat, always shown; the search icon in its header swaps to the manual name search
+// - 11 starters + 7 bench subs + adapt level + affiliation/enhance/relation team colors
+// - Team tactics, player detail modal (stats/profile, season switch, personal tactics/traits/coaches), localStorage vault
+
+import { warmTooltip } from "/static/warm-tooltip.js";
+import { mountStreamingChat } from "/static/streaming-reply.js";
+import { dynamicMenu } from "/static/dynamic-menu.js";
+import { glideSelect } from "/static/glide-select.js";
+import { chipShow } from "/static/tag-chip.js"; // 메인 챗봇과 같은 칩 움직임
+import { mountGooMenu } from "/static/goo-menu.js"; // 메인 챗봇의 + 메뉴 (@ 구단주 · # 피드)
+import { electricBorder } from "/static/electric-border.js"; // 스쿼드봇 원 테두리
+import { cardFlip } from "/static/card-flip.js"; // AI가 바꾼 자리 카드 뒤집기
+
+const STORAGE_KEY = "fclm-squad-maker-v1";
+const VAULT_KEY = "fclm-squad-maker-vault-v1";
+const SALARY_CAP = 315;
+const BENCH_COUNT = 7;
+const OVR_INCREASE = { 1: 0, 2: 1, 3: 2, 4: 4, 5: 6, 6: 8, 7: 11, 8: 15, 9: 17, 10: 19, 11: 21, 12: 24, 13: 27 };
+const PREFER_FAMILIES = [["RW", "RM", "RAM"], ["LW", "LM", "LAM"], ["RB", "RWB"], ["LB", "LWB"]];
+const DEFAULT_ROLE_OF = {
+  0: "GK", 1: "CB", 2: "RWB", 3: "RB", 4: "CB", 5: "CB", 6: "CB", 7: "LB", 8: "LWB",
+  9: "DM", 10: "DM", 11: "DM", 12: "RM", 13: "CM", 14: "CM", 15: "CM", 16: "LM",
+  17: "RAM", 18: "CAM", 19: "LAM", 20: "CF", 21: "CF", 22: "CF", 23: "RW", 24: "ST", 25: "ST", 26: "ST", 27: "LW",
+};
+const POS_ALIAS = { LS: "ST", RS: "ST", LF: "CF", RF: "CF", LAM: "CAM", RAM: "CAM", LCM: "CM", RCM: "CM", LDM: "CDM", RDM: "CDM", DM: "CDM", LCB: "CB", RCB: "CB" };
+
+// 공식 넥슨 스쿼드메이커 28개 포지션 존 (Ev) 및 자동 포메이션 판별 (LC)
+const PITCH_ZONES = [
+  { id: "sw", slot: "SW", code: 1, left: 35, top: 80, width: 30, height: 20 },
+  { id: "rwb", slot: "RWB", code: 2, left: 75, top: 60, width: 20, height: 40 },
+  { id: "rb", slot: "RB", code: 3, left: 75, top: 77, width: 20, height: 23 },
+  { id: "rcb", slot: "RCB", code: 4, left: 50, top: 80, width: 25, height: 20 },
+  { id: "cb", slot: "CB", code: 5, left: 25, top: 80, width: 50, height: 20 },
+  { id: "lcb", slot: "LCB", code: 6, left: 25, top: 80, width: 25, height: 20 },
+  { id: "lb", slot: "LB", code: 7, left: 5, top: 77, width: 20, height: 23 },
+  { id: "lwb", slot: "LWB", code: 8, left: 5, top: 60, width: 20, height: 40 },
+  { id: "rdm", slot: "RDM", code: 9, left: 50, top: 55, width: 25, height: 20 },
+  { id: "cdm", slot: "CDM", code: 10, left: 25, top: 55, width: 50, height: 25 },
+  { id: "ldm", slot: "LDM", code: 11, left: 25, top: 55, width: 25, height: 20 },
+  { id: "rm", slot: "RM", code: 12, left: 75, top: 30, width: 20, height: 30 },
+  { id: "rcm", slot: "RCM", code: 13, left: 50, top: 40, width: 25, height: 20 },
+  { id: "cm", slot: "CM", code: 14, left: 25, top: 40, width: 50, height: 20 },
+  { id: "lcm", slot: "LCM", code: 15, left: 25, top: 40, width: 25, height: 20 },
+  { id: "lm", slot: "LM", code: 16, left: 5, top: 30, width: 20, height: 30 },
+  { id: "ram", slot: "RAM", code: 17, left: 50, top: 25, width: 35, height: 20 },
+  { id: "cam", slot: "CAM", code: 18, left: 25, top: 25, width: 50, height: 20 },
+  { id: "lam", slot: "LAM", code: 19, left: 15, top: 25, width: 35, height: 20 },
+  { id: "rf", slot: "RF", code: 20, left: 50, top: 15, width: 25, height: 20 },
+  { id: "cf", slot: "CF", code: 21, left: 25, top: 10, width: 50, height: 20 },
+  { id: "lf", slot: "LF", code: 22, left: 25, top: 15, width: 25, height: 20 },
+  { id: "rw", slot: "RW", code: 23, left: 75, top: 0, width: 20, height: 35 },
+  { id: "rs", slot: "RS", code: 24, left: 50, top: 0, width: 25, height: 15 },
+  { id: "st", slot: "ST", code: 25, left: 25, top: 0, width: 50, height: 15 },
+  { id: "ls", slot: "LS", code: 26, left: 25, top: 0, width: 25, height: 15 },
+  { id: "lw", slot: "LW", code: 27, left: 5, top: 0, width: 20, height: 35 },
+  { id: "gk", slot: "GK", code: 0, left: 30, top: 105, width: 40, height: 15 },
+];
+const OUTFIELD_ZONES = PITCH_ZONES.filter((z) => z.id !== "gk");
+const ZONE_TIE_PRIORITY = { cb: 0, rcb: 1, lcb: 2, sw: 3 };
+const FW_SLOTS = new Set(["LW", "LS", "ST", "RS", "LF", "CF", "RF", "RW"]);
+const CAM_SLOTS = new Set(["LAM", "CAM", "RAM"]);
+const CM_SLOTS = new Set(["LM", "LCM", "CM", "RCM", "RM"]);
+const DM_SLOTS = new Set(["LDM", "CDM", "RDM"]);
+const DF_SLOTS = new Set(["LWB", "LB", "LCB", "CB", "RCB", "RWB", "RB", "SW"]);
+
+function nexonXToPx(x) {
+  return 6 + Math.max(0, Math.min(100, Number(x ?? 50))) * 0.88;
+}
+function pxToNexonX(px) {
+  return Math.max(4, Math.min(96, (px - 6) / 0.88));
+}
+function nexonYToPy(y, isGk = false) {
+  if (isGk) return 90;
+  return 76 - Math.max(0, Math.min(100, Number(y ?? 50))) * 0.67;
+}
+function nexonTopToPy(top) {
+  return 9 + Math.max(0, Math.min(100, Number(top ?? 50))) * 0.67;
+}
+function pyToNexonTop(py) {
+  return Math.max(0, Math.min(100, ((py - 9) / 67) * 100));
+}
+
+function resolvePitchZone(nx, nTop, prevZoneId, otherOccupiedIds) {
+  const hasCb = otherOccupiedIds?.has("cb");
+  const filterSw = (list) => (hasCb ? list : list.filter((z) => z.id !== "sw"));
+  const inside = filterSw(
+    OUTFIELD_ZONES.filter((z) => nx >= z.left && nx <= z.left + z.width && nTop >= z.top && nTop <= z.top + z.height),
+  );
+  const pool = inside.length ? inside : filterSw(OUTFIELD_ZONES);
+  const swPreferred = hasCb && nTop >= 80 ? (Math.abs(nx - 50) <= 10 ? "sw" : "cb") : null;
+  const dist = (z) => Math.hypot(nx - (z.left + z.width / 2), nTop - (z.top + z.height / 2));
+  const ranked = [...pool].sort((a, b) => {
+    const da = dist(a);
+    const db = dist(b);
+    if (Math.abs(da - db) > 0.25) return da - db;
+    if (swPreferred) {
+      if (a.id === swPreferred) return -1;
+      if (b.id === swPreferred) return 1;
+    }
+    if (a.id === prevZoneId) return -1;
+    if (b.id === prevZoneId) return 1;
+    return (ZONE_TIE_PRIORITY[a.id] ?? 99) - (ZONE_TIE_PRIORITY[b.id] ?? 99);
+  });
+  const topZone = ranked[0];
+  if (!topZone || !prevZoneId || topZone.id === prevZoneId) return topZone;
+  const prevCand = pool.find((z) => z.id === prevZoneId);
+  if (prevCand && dist(topZone) + 2.5 >= dist(prevCand)) return prevCand;
+  return topZone;
+}
+
+function calcFormationFromSlots(slots, fallback = "4-2-2-2") {
+  const list = Array.isArray(slots) ? slots.slice(0, 11) : [];
+  if (!list.length) return fallback;
+  const roles = list.map((s) => String(s?.slot || "").toUpperCase());
+  const fw = roles.filter((r) => FW_SLOTS.has(r)).length;
+  const cam = roles.filter((r) => CAM_SLOTS.has(r)).length;
+  const cm = roles.filter((r) => CM_SLOTS.has(r)).length;
+  const dm = roles.filter((r) => DM_SLOTS.has(r)).length;
+  const df = roles.filter((r) => DF_SLOTS.has(r)).length;
+  const mids = [dm, cm, cam].filter((n) => n !== 0);
+  const midPart = mids.length ? mids.join("-") : "0";
+  const res = `${df}-${midPart}-${fw}`;
+  return res === "0-0-0" ? fallback : res;
+}
+
+const DEFAULT_SLOTS = [ // 4-2-2-2 (서버 메타가 오기 전 기본 배치)
+  { index: 0, slot: "GK", code: 0, x: 50, y: -15 },
+  { index: 1, slot: "RCB", code: 4, x: 63, y: 0 },
+  { index: 2, slot: "LCB", code: 6, x: 38, y: 0 },
+  { index: 3, slot: "RB", code: 3, x: 91, y: 15 },
+  { index: 4, slot: "LB", code: 7, x: 11, y: 15 },
+  { index: 5, slot: "RDM", code: 9, x: 63, y: 42 },
+  { index: 6, slot: "LDM", code: 11, x: 38, y: 42 },
+  { index: 7, slot: "RM", code: 12, x: 85, y: 62 },
+  { index: 8, slot: "LM", code: 16, x: 15, y: 62 },
+  { index: 9, slot: "RS", code: 24, x: 60, y: 100 },
+  { index: 10, slot: "LS", code: 26, x: 40, y: 100 },
+];
+
+const DEFAULT_TEAM_TACTICS = {
+  defensivestyle: 1,
+  defwidth: 6,
+  defdepth: 6,
+  offensive_style_buildup: 1,
+  offensive_style_chancecreation: 1,
+  offwidth: 6,
+  offplayerinbox: 6,
+  offcornerkick: 3,
+  offfreekick: 3,
+  teammentality: 3,
+};
+
+
+const PERSONAL_AR = ["균형잡힌 공격", "뒤에서 침투", "타겟맨", "가짜 공격수", "공격 가담", "공격 시 후방 대기"];
+const PERSONAL_DP = ["기본 수비 지원", "항상 수비 지원", "전방에 대기", "사이드 커버", "센터 커버"];
+const PERSONAL_IN = ["일반적인 차단", "적극적 차단", "소극적 차단"];
+const PERSONAL_SR = ["균형잡힌 침투 지원", "측면에 머물기", "자유 역할", "수비수 돌파"];
+
+const COACH_PRESETS = [
+  "속력·가속력 향상",
+  "침투 패스 요청 시 퍼스트 터치 향상",
+  "능숙한 몸싸움",
+  "스피드 드리블러",
+  "중거리 슛 정확도 향상",
+  "크로스 정확도 향상",
+  "재정비",
+  "압박 수비 능력 향상",
+  "GK 반응 속도 향상",
+];
+
+function formatBpClient(bp) {
+  if (bp == null || bp <= 0) return "0 BP";
+  const jo = Math.floor(bp / 1e12);
+  const eok = Math.floor((bp % 1e12) / 1e8);
+  const man = Math.round((bp % 1e8) / 1e4);
+  if (jo) return eok ? `${jo}조 ${eok.toLocaleString()}억` : `${jo}조`;
+  if (eok) return man ? `${eok.toLocaleString()}억 ${man.toLocaleString()}만` : `${eok.toLocaleString()}억`;
+  if (man) return `${man.toLocaleString()}만`;
+  return `${Math.round(bp).toLocaleString()} BP`;
+}
+
+function slotOvrForGrade(player, slotName, grade) {
+  const g = Math.max(1, Math.min(13, Number(grade || player.grade || 8)));
+  const positions = player.positions || {};
+  const alias = POS_ALIAS[(slotName || "").toUpperCase()] || (slotName || "").toUpperCase();
+  const base = positions[(slotName || "").toUpperCase()] ?? positions[alias] ?? player.base_ovr;
+  if (base == null) return player.ovr ?? null;
+  return Number(base) + (OVR_INCREASE[g] ?? 0);
+}
+
+function refreshPlayerStats(player, slotName, slotCode, grade) {
+  const g = Math.max(1, Math.min(13, Number(grade ?? player.grade ?? 8)));
+  const prices = player.prices || {};
+  const priceBp = prices[String(g)] ?? null;
+  const ovr = slotOvrForGrade(player, slotName, g);
+  const bonus = player.bonus_detail?.total || 0;
+  return {
+    ...player,
+    position: slotCode,
+    code: slotCode,
+    slot: slotName,
+    grade: g,
+    ovr,
+    final_ovr: ovr != null ? ovr + bonus : null,
+    price_bp: priceBp,
+    price: priceBp != null ? formatBpClient(priceBp) : null,
+  };
+}
+
+export function mountSquadMakerView(container, deps) {
+  const {
+    api, el, photo, eyeTracker, rubberSegment, roll, IMG,
+    POS, POS_LINE, playerTip, hover, betaHeaders, sendToMainChat, TRAIT_IMG, TRAIT_ICON,
+  } = deps;
+
+  let meta = {
+    salary_cap: SALARY_CAP,
+    default_formation: "4-2-2-2",
+    default_adap: 5,
+    default_team_tactics: DEFAULT_TEAM_TACTICS,
+    new_traits: [],
+    formations: { "4-2-2-2": DEFAULT_SLOTS },
+    seasons: [],
+  };
+  let metaPromise = null;
+  let state = loadSavedState();
+  let selectedTarget = { type: "starter", index: 10 }; // { type: "starter"|"sub", index }
+  let swapSource = null; // null | { type: "starter"|"sub", index }
+  let activeLeftTab = "squad"; // squad | teamcolor | vault
+  let tcHighlightIndices = new Set();
+  const undoStack = [];
+  let aiUpdatedIndices = new Set();
+  let evalTimer = 0;
+  let evalSeq = 0;
+
+  // Search state
+  let advOpen = false;
+  let previewGrade = 8;
+  let searchResults = [];
+  let searchTimer = 0;
+  let liveTimer = 0;
+  let searchSeq = 0;
+
+  // AI chat overlay state
+  let chatOpen = false; // 처음엔 챗봇을 내린 채 (선수 검색 + 빈 경기장)
+  let smSessionId = "";
+  let attachedTeam = null;
+  let busy = false;
+  let streamerAbort = null;
+  let popOpen = false;
+  let compPopOpen = false;
+  let compMark = "@";
+  let compTeamMode = state.mode;
+
+  // --- Persistence & State Helpers ---
+  function emptySlots(formation) {
+    const tpls = meta.formations[formation] || DEFAULT_SLOTS;
+    return tpls.map((t) => ({ ...t, player: null }));
+  }
+
+  function emptySubs() {
+    return Array.from({ length: BENCH_COUNT }, (_, index) => ({ index, player: null }));
+  }
+
+  function loadSavedState() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
+      if (raw && Array.isArray(raw.slots) && raw.slots.length === 11) {
+        return recomputeClientTotals({
+          title: raw.title || "스쿼드메이커",
+          formation: raw.formation || "4-2-2-2",
+          mode: raw.mode === "manager" ? "manager" : "official",
+          adap: 5,
+          selected_aff: raw.selected_aff || null,
+          selected_rel: raw.selected_rel || null,
+          team_tactics: { ...DEFAULT_TEAM_TACTICS, ...(raw.team_tactics || {}) },
+          slots: raw.slots,
+          subs: Array.isArray(raw.subs) && raw.subs.length === BENCH_COUNT ? raw.subs : emptySubs(),
+          team_colors_detail: raw.team_colors_detail || null,
+        });
+      }
+    } catch {}
+    return recomputeClientTotals({
+      title: "스쿼드메이커",
+      formation: "4-2-2-2",
+      mode: "official",
+      adap: 5,
+      selected_aff: null,
+      selected_rel: null,
+      team_tactics: { ...DEFAULT_TEAM_TACTICS },
+      slots: emptySlots("4-2-2-2"),
+      subs: emptySubs(),
+      team_colors_detail: null,
+    });
+  }
+
+  function persistState() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        title: state.title,
+        formation: state.formation,
+        mode: state.mode,
+        adap: state.adap,
+        selected_aff: state.selected_aff,
+        selected_rel: state.selected_rel,
+        team_tactics: state.team_tactics,
+        slots: state.slots,
+        subs: state.subs,
+        team_colors_detail: state.team_colors_detail,
+      }));
+    } catch {}
+  }
+
+  function cloneState() {
+    return JSON.parse(JSON.stringify({
+      title: state.title,
+      formation: state.formation,
+      mode: state.mode,
+      adap: state.adap,
+      selected_aff: state.selected_aff,
+      selected_rel: state.selected_rel,
+      team_tactics: state.team_tactics,
+      slots: state.slots,
+      subs: state.subs,
+      team_colors_detail: state.team_colors_detail,
+    }));
+  }
+
+  function pushUndo() {
+    undoStack.push(cloneState());
+    if (undoStack.length > 15) undoStack.shift();
+  }
+
+  function recomputeClientTotals(next) {
+    const slots = next.slots;
+    const subs = next.subs || emptySubs();
+    const adapBonus = Math.max(0, Math.min(5, Number(next.adap || 5)) - 1);
+    const filledPlayers = slots.map((s) => s.player).filter(Boolean);
+    const subPlayers = subs.map((s) => s.player).filter(Boolean);
+
+    let totalSalary = 0;
+    let starterPriceBp = 0;
+    let subsPriceBp = 0;
+    let unpriced = 0;
+    const ovrs = [];
+    const lineOvrs = { FW: [], MF: [], DF: [], GK: [] };
+    const clubCounts = new Map();
+    const nationCounts = new Map();
+
+    for (const s of slots) {
+      const p = s.player;
+      if (!p) continue;
+      if (p.salary != null) totalSalary += Number(p.salary);
+      if (p.price_bp != null) starterPriceBp += Number(p.price_bp);
+      else unpriced += 1;
+
+      const b = p.bonus_detail?.total != null ? p.bonus_detail.total : adapBonus;
+      const effOvr = p.final_ovr != null ? Number(p.final_ovr) : (p.ovr != null ? Number(p.ovr) + b : null);
+      if (effOvr != null) {
+        ovrs.push(effOvr);
+        if (s.code >= 20) lineOvrs.FW.push(effOvr);
+        else if (s.code >= 9) lineOvrs.MF.push(effOvr);
+        else if (s.code >= 1) lineOvrs.DF.push(effOvr);
+        else lineOvrs.GK.push(effOvr);
+      }
+      for (const c of p.clubs || []) clubCounts.set(c, (clubCounts.get(c) || 0) + 1);
+      if (p.nation) nationCounts.set(p.nation, (nationCounts.get(p.nation) || 0) + 1);
+    }
+
+    for (const s of subs) {
+      const p = s.player;
+      if (!p) continue;
+      if (p.price_bp != null) subsPriceBp += Number(p.price_bp);
+      else unpriced += 1;
+    }
+
+    const tcList = [];
+    for (const [name, count] of clubCounts) if (count >= 2) tcList.push({ name, count, kind: "club" });
+    for (const [name, count] of nationCounts) if (count >= 2) tcList.push({ name, count, kind: "nation" });
+    tcList.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+
+    const lineAvg = {};
+    for (const [k, arr] of Object.entries(lineOvrs)) {
+      if (arr.length) lineAvg[k] = Math.round(arr.reduce((a, b) => a + b, 0) / arr.length);
+    }
+    const totalPriceBp = starterPriceBp + subsPriceBp;
+    return {
+      ...next,
+      subs,
+      totals: {
+        filled: filledPlayers.length,
+        subs_filled: subPlayers.length,
+        total_salary: totalSalary,
+        salary_cap: meta.salary_cap || SALARY_CAP,
+        over_salary: totalSalary > (meta.salary_cap || SALARY_CAP),
+        starter_price_bp: starterPriceBp,
+        subs_price_bp: subsPriceBp,
+        total_price_bp: totalPriceBp,
+        total_price: totalPriceBp > 0 ? formatBpClient(totalPriceBp) : "0 BP",
+        unpriced,
+        avg_ovr: ovrs.length ? Number((ovrs.reduce((a, b) => a + b, 0) / ovrs.length).toFixed(1)) : null,
+        line_ovr: lineAvg,
+        team_colors: tcList.slice(0, 4),
+      },
+    };
+  }
+
+  function scheduleServerEval(delayMs = 90) {
+    clearTimeout(evalTimer);
+    evalTimer = setTimeout(async () => {
+      const seq = ++evalSeq;
+      const snap = cloneState();
+      try {
+        const evaluated = await api("/api/squad-maker/evaluate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...betaHeaders() },
+          body: JSON.stringify(snap),
+        });
+        if (seq !== evalSeq || !evaluated || !Array.isArray(evaluated.slots)) return;
+        state = {
+          ...state,
+          formation: evaluated.formation || state.formation,
+          selected_aff: evaluated.selected_aff,
+          selected_rel: evaluated.selected_rel,
+          slots: evaluated.slots,
+          subs: evaluated.subs || state.subs,
+          team_colors_detail: evaluated.team_colors_detail,
+          totals: evaluated.totals,
+        };
+        persistState();
+        renderSquadSide();
+      } catch {}
+    }, delayMs);
+  }
+
+  function commitState(next, { pushHistory = true, persist = true, evalServer = true } = {}) {
+    if (pushHistory) pushUndo();
+    state = recomputeClientTotals(next);
+    if (persist) persistState();
+    renderSquadSide();
+    if (evalServer) scheduleServerEval();
+  }
+
+  function remapFormation(nextFm) {
+    const tpls = meta.formations[nextFm];
+    if (!tpls) return;
+    const oldPlayers = state.slots.map((s) => s.player).filter(Boolean);
+    const taken = new Array(tpls.length).fill(null);
+    const left = [...oldPlayers];
+
+    const pCode = (p) => p.code ?? p.position ?? null;
+    tpls.forEach((tpl, i) => {
+      const idx = left.findIndex((p) => pCode(p) === tpl.code || (p.slot || "").toUpperCase() === tpl.slot);
+      if (idx >= 0) taken[i] = left.splice(idx, 1)[0];
+    });
+    tpls.forEach((tpl, i) => {
+      if (taken[i]) return;
+      const role = DEFAULT_ROLE_OF[tpl.code];
+      const idx = left.findIndex((p) => DEFAULT_ROLE_OF[pCode(p)] === role);
+      if (idx >= 0) taken[i] = left.splice(idx, 1)[0];
+    });
+    tpls.forEach((tpl, i) => {
+      if (taken[i]) return;
+      const role = DEFAULT_ROLE_OF[tpl.code];
+      const idx = left.findIndex((p) => PREFER_FAMILIES.some((f) => f.includes(role) && f.includes(DEFAULT_ROLE_OF[pCode(p)])));
+      if (idx >= 0) taken[i] = left.splice(idx, 1)[0];
+    });
+    tpls.forEach((_, i) => {
+      if (!taken[i] && left.length) taken[i] = left.shift();
+    });
+
+    const newSlots = tpls.map((tpl, i) => ({
+      ...tpl,
+      player: taken[i] ? refreshPlayerStats(taken[i], tpl.slot, tpl.code, taken[i].grade) : null,
+    }));
+    swapSource = null;
+    commitState({ ...state, formation: nextFm, slots: newSlots });
+  }
+
+  function clearDuplicatePid(nextSlots, nextSubs, pid, keepTarget) {
+    if (pid == null) return;
+    nextSlots.forEach((s, i) => {
+      if (!(keepTarget.type === "starter" && keepTarget.index === i) && s.player?.pid === pid) s.player = null;
+    });
+    nextSubs.forEach((s, i) => {
+      if (!(keepTarget.type === "sub" && keepTarget.index === i) && s.player?.pid === pid) s.player = null;
+    });
+  }
+
+  function placeCardInTarget(card, target) {
+    const t = target || selectedTarget;
+    const nextSlots = state.slots.map((s) => ({ ...s, player: s.player ? { ...s.player } : null }));
+    const nextSubs = state.subs.map((s) => ({ ...s, player: s.player ? { ...s.player } : null }));
+    clearDuplicatePid(nextSlots, nextSubs, card.pid, t);
+    const desiredGrade = card.grade || previewGrade || 8;
+    if (t.type === "sub") {
+      const idx = Math.max(0, Math.min(BENCH_COUNT - 1, t.index));
+      const pos = (card.main_position || "ST").toUpperCase();
+      nextSubs[idx].player = refreshPlayerStats(card, pos, card.code ?? 25, desiredGrade);
+      selectedTarget = { type: "sub", index: idx };
+    } else {
+      const idx = Math.max(0, Math.min(10, t.index));
+      const tpl = nextSlots[idx];
+      nextSlots[idx].player = refreshPlayerStats(card, tpl.slot, tpl.code, desiredGrade);
+      selectedTarget = { type: "starter", index: idx };
+    }
+    swapSource = null;
+    commitState({ ...state, slots: nextSlots, subs: nextSubs });
+  }
+
+  function swapTargets(src, dst) {
+    if (!src || !dst || (src.type === dst.type && src.index === dst.index)) return;
+    const nextSlots = state.slots.map((s) => ({ ...s, player: s.player ? { ...s.player } : null }));
+    const nextSubs = state.subs.map((s) => ({ ...s, player: s.player ? { ...s.player } : null }));
+    const getP = (loc) => (loc.type === "sub" ? nextSubs[loc.index].player : nextSlots[loc.index].player);
+    const setP = (loc, val) => {
+      if (loc.type === "sub") {
+        if (!val) { nextSubs[loc.index].player = null; return; }
+        const pos = (val.main_position || val.slot || "ST").toUpperCase();
+        nextSubs[loc.index].player = refreshPlayerStats(val, pos, val.code ?? 25, val.grade);
+      } else {
+        const tpl = nextSlots[loc.index];
+        nextSlots[loc.index].player = val ? refreshPlayerStats(val, tpl.slot, tpl.code, val.grade) : null;
+      }
+    };
+    const pa = getP(src);
+    const pb = getP(dst);
+    setP(src, pb);
+    setP(dst, pa);
+    selectedTarget = { ...dst };
+    swapSource = null;
+    commitState({ ...state, slots: nextSlots, subs: nextSubs });
+  }
+
+  function applyRemoteState(nextState, { highlightChanged = true } = {}) {
+    pushUndo();
+    const prevIds = new Map(state.slots.map((s) => [s.index, s.player?.sp_id ?? null]));
+    const prevGrades = new Map(state.slots.map((s) => [s.index, s.player?.grade ?? null]));
+    const prevPlayers = state.slots.map((s) => s.player || null);
+    const nextObj = {
+      title: nextState.title || state.title,
+      formation: nextState.formation || state.formation,
+      mode: nextState.mode === "manager" ? "manager" : (state.mode || "official"),
+      adap: Number(nextState.adap ?? state.adap ?? 5),
+      selected_aff: nextState.selected_aff ?? state.selected_aff,
+      selected_rel: nextState.selected_rel ?? state.selected_rel,
+      team_tactics: nextState.team_tactics ? { ...DEFAULT_TEAM_TACTICS, ...nextState.team_tactics } : state.team_tactics,
+      slots: (nextState.slots || state.slots).map((s) => ({ ...s })),
+      subs: Array.isArray(nextState.subs) && nextState.subs.length === BENCH_COUNT ? nextState.subs.map((s) => ({ ...s })) : state.subs,
+      team_colors_detail: nextState.team_colors_detail || null,
+    };
+    state = nextState.totals ? { ...nextObj, totals: nextState.totals } : recomputeClientTotals(nextObj);
+    persistState();
+    modePills.set(state.mode);
+    titleInput.value = state.title || "스쿼드메이커";
+    syncMenus();
+
+    if (highlightChanged) {
+      aiUpdatedIndices = new Set();
+      for (const s of state.slots) {
+        const spNow = s.player?.sp_id ?? null;
+        const grNow = s.player?.grade ?? null;
+        if (spNow !== prevIds.get(s.index) || grNow !== prevGrades.get(s.index)) aiUpdatedIndices.add(s.index);
+      }
+      setTimeout(() => {
+        aiUpdatedIndices.clear();
+        pitchBox.querySelectorAll(".sm-slot.is-ai-updated").forEach((n) => n.classList.remove("is-ai-updated"));
+      }, 1500);
+    }
+    renderSquadSide();
+    if (highlightChanged) playCardFlips(prevPlayers);
+    // 서버 평가가 돌아오면 경기장을 다시 그리므로, 카드 뒤집기가 끝난 뒤로 미룬다
+    if (!nextState.team_colors_detail) scheduleServerEval(highlightChanged ? 1300 : 10);
+  }
+
+  // AI가 바꾼 자리마다: 사진 원이 뒤집히며 이전 얼굴 → 새 얼굴, 새 선수 강화 색으로 번쩍 (0.09초 간격으로 차례로)
+  const GRADE_GLOW = (g) => (g >= 11 ? "#dfe3f5" : g >= 8 ? "#f9dd62" : g >= 5 ? "#d8d9dc" : g >= 2 ? "#de946b" : "#ffffff");
+  function playCardFlips(prevPlayers) {
+    const nodes = pitchBox.querySelectorAll(".sm-slot");
+    let n = 0;
+    state.slots.forEach((slot, i) => {
+      const before = prevPlayers[i], now = slot.player || null;
+      if ((before?.sp_id ?? null) === (now?.sp_id ?? null) && (before?.grade ?? null) === (now?.grade ?? null)) return;
+      const host = nodes[i]?.querySelector(".ph, .sm-empty-circle");
+      if (!host) return;
+      let cover = null;
+      if (before) {
+        const srcs = [`${IMG}/playersAction/p${before.sp_id}.png`, `${IMG}/players/p${before.pid}.png`];
+        cover = el("img", { alt: "", src: srcs.shift() });
+        cover.onerror = () => { const s = srcs.shift(); if (s) cover.src = s; else cover.remove(); };
+      }
+      cardFlip(host, { cover, color: GRADE_GLOW((now || before)?.grade || 1), delay: n++ * 90 });
+    });
+  }
+
+  function undoLast() {
+    if (!undoStack.length) return false;
+    showState(undoStack.pop());
+    return true;
+  }
+
+  // 챗봇 카드의 되돌리기: 되돌린 뒤 다시 적용할 함수를 돌려준다 (카드 버튼이 "적용하기"로 바뀜)
+  // 챗봇 카드용: 보내기 전·후 스쿼드에서 바뀐 선수 (자리, 전, 후)
+  function squadChanges(before, after) {
+    if (!after) return [];
+    const brief = (p) => p && {
+      name: (p.name || "?").trim().split(" ").pop(), season: p.season || "", grade: p.grade || null,
+      imgs: [`${IMG}/playersAction/p${p.sp_id}.png`, `${IMG}/players/p${p.pid}.png`],
+    };
+    const key = (p) => (p ? `${p.sp_id}:${p.grade || ""}` : "");
+    const out = [];
+    const diff = (a = [], b = [], label) => b.forEach((s, i) => {
+      const from = a[i]?.player || null, to = s?.player || null;
+      if (key(from) !== key(to)) out.push({ slot: label(s, i), from: brief(from), to: brief(to) });
+    });
+    diff(before.slots, after.slots, (s) => s.slot);
+    diff(before.subs, after.subs, (_, i) => `후보${i + 1}`);
+    return out;
+  }
+
+  // 주전 전원이 바뀌었으면 "통째로 짠 스쿼드"로 보고 카드 제목을 "{소속 팀컬러} 스쿼드 구성"으로
+  function addChangeCard(reply, before, after, summaries, undoAvailable) {
+    const changes = squadChanges(before, after);
+    const starters = after?.slots || [];
+    const starterChanged = changes.filter((c) => !c.slot.startsWith("후보")).length;
+    const fullBuild = starters.length && starterChanged === starters.length && starters.every((s) => s.player);
+    const fullTitle = fullBuild ? `${after.selected_aff ? after.selected_aff + " " : ""}스쿼드 구성` : "";
+    reply.addSquadCard(summaries, after || state, undoAvailable ? undoWithRedo : null, changes, fullTitle);
+  }
+
+  function undoWithRedo() {
+    const applied = state;
+    if (!undoLast()) return null;
+    return () => { pushUndo(); showState(applied); };
+  }
+
+  function showState(next) {
+    state = recomputeClientTotals(next);
+    swapSource = null;
+    persistState();
+    modePills.set(state.mode);
+    titleInput.value = state.title || "스쿼드메이커";
+    syncMenus();
+    renderSquadSide();
+    scheduleServerEval(20);
+  }
+
+  // --- Left Panel DOM: Topbars ---
+  const titleInput = el("input", {
+    type: "text",
+    class: "sm-title-in",
+    value: state.title || "스쿼드메이커",
+    maxLength: 50,
+    placeholder: "스쿼드 제목",
+    ariaLabel: "스쿼드 제목",
+  });
+  titleInput.addEventListener("input", () => {
+    state.title = titleInput.value.trim() || "스쿼드메이커";
+    persistState();
+  });
+
+  // 왼쪽에 떠 있는 Dynamic Menu 하나: 누르면 포메이션·일괄 강화·적응도가 떠오르고,
+  // 그중 하나를 누르면 같은 자리에서 그 선택창이 한 번 더 열린다 (dynamic-menu.js)
+  const gradeOptions = Array.from({ length: 13 }, (_, i) => ({ value: i + 1, label: `+${i + 1}` }));
+  function applyBulkGrade(g) {
+    const nextSlots = state.slots.map((s) => (
+      s.player ? { ...s, player: refreshPlayerStats(s.player, s.slot, s.code, g) } : { ...s }
+    ));
+    const nextSubs = state.subs.map((s) => {
+      if (!s.player) return { ...s };
+      const pos = (s.player.main_position || s.player.slot || "ST").toUpperCase();
+      return { ...s, player: refreshPlayerStats(s.player, pos, s.player.code ?? 25, g) };
+    });
+    commitState({ ...state, slots: nextSlots, subs: nextSubs });
+  }
+  const fmOptions = () => {
+    const names = Object.keys(meta.formations || {});
+    return (names.length ? names : [state.formation]).map((fm) => ({ value: fm, label: fm }));
+  };
+  let lastShownFm = state.formation;
+  let fmPulseTimer = 0;
+  const fmMenu = dynamicMenu({
+    label: state.formation,
+    options: fmOptions(),
+    value: state.formation,
+    columns: 3,
+    width: 300,
+    ariaLabel: "포메이션 선택",
+    headH: 40,
+    onChange: (fm) => remapFormation(fm),
+  });
+  fmMenu.classList.add("sm-fm-menu");
+
+  // 일괄 강화: 메뉴에서 고르면 같은 자리에 선택창이 떠서 +1~13을 고른다 (적응도는 5로 고정)
+  const bulkGradeMenu = () => ({
+    label: "일괄 강화", options: gradeOptions, columns: 4, width: 230, ariaLabel: "전체 선수 강화 일괄 적용",
+    onChange: (g) => applyBulkGrade(g),
+  });
+  function syncMenus() {
+    fmMenu.setLabel(state.formation);
+    fmMenu.setValue(state.formation);
+    if (state.formation !== lastShownFm) {
+      lastShownFm = state.formation;
+      fmMenu.classList.add("is-fm-changed");
+      clearTimeout(fmPulseTimer);
+      fmPulseTimer = setTimeout(() => fmMenu.classList.remove("is-fm-changed"), 600);
+    }
+  }
+
+  const modeWrap = el("div", { class: "sm-mode-wrap" });
+  const modePills = rubberSegment({
+    items: [{ value: "official", label: "공식경기" }, { value: "manager", label: "감독모드" }],
+    value: state.mode,
+    ariaLabel: "스쿼드메이커 기준 모드",
+    onChange: (v) => {
+      state = { ...state, mode: v };
+      compTeamMode = v;
+      topImportMode = v;
+      topModePills.set(v);
+      compModePills.set(v);
+      persistState();
+    },
+  });
+  modeWrap.append(modePills);
+
+  const subTabsBar = rubberSegment({
+    items: [{ value: "squad", label: "스쿼드" }, { value: "teamcolor", label: "팀컬러" }, { value: "vault", label: "보관함" }],
+    value: activeLeftTab,
+    ariaLabel: "스쿼드메이커 섹션",
+    className: "sm-subtabs",
+    onChange: (v) => setLeftTab(v),
+  });
+
+  const importBtn = el("button", { type: "button", class: "sm-menu-item", role: "menuitem", text: "@구단주 · #피드 불러오기" });
+  const saveVaultBtn = el("button", { type: "button", class: "sm-menu-item", role: "menuitem", text: "보관함에 저장" });
+  const toChatBtn = el("button", { type: "button", class: "sm-menu-item", role: "menuitem", text: "메인 챗봇으로 보내기" });
+  const clearBtn = el("button", { type: "button", class: "sm-menu-item danger", role: "menuitem", text: "스쿼드 초기화" });
+  const undoBtn = el("button", { type: "button", class: "sm-act sm-icon-act", ariaLabel: "되돌리기", title: "되돌리기" });
+  undoBtn.innerHTML = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>`;
+  const moreBtn = el("button", { type: "button", class: "sm-act sm-icon-act", text: "⋯", ariaLabel: "더보기", title: "더보기", ariaHasPopup: "menu", ariaExpanded: "false" });
+  const exportBtn = el("button", { type: "button", class: "sm-act sm-act-primary", text: "내보내기 ↗" });
+
+  let topImportMode = state.mode;
+  const topPopInput = el("input", { type: "text", class: "sm-pop-input", placeholder: "구단주명 또는 #피드ID", maxLength: 30, ariaLabel: "불러올 구단주명 또는 피드ID" });
+  const topPopHint = el("span", { class: "sm-pop-hint" });
+  const topModeWrap = el("div", { class: "sm-pop-mode" });
+  const topModePills = rubberSegment({
+    items: [{ value: "official", label: "공식경기" }, { value: "manager", label: "감독모드" }],
+    value: topImportMode,
+    ariaLabel: "불러올 팀 모드",
+    onChange: (v) => { topImportMode = v; },
+  });
+  topModeWrap.append(topModePills);
+  const topPopOk = el("button", { type: "button", class: "sm-pop-ok", text: "적용" });
+  const topPop = el("div", { class: "sm-import-pop", hidden: true },
+    el("div", { class: "sm-pop-row" }, topPopInput, topPopOk),
+    topModeWrap,
+    topPopHint,
+  );
+  const exportBanner = el("div", { class: "sm-export-banner", hidden: true });
+
+  // 자주 안 쓰는 동작(모드·불러오기·보관·메인 챗봇·초기화)은 ⋯ 메뉴에 접어 둔다
+  const moreMenu = el("div", { class: "sm-more-menu", role: "menu", hidden: true },
+    modeWrap, importBtn, saveVaultBtn, toChatBtn, clearBtn);
+  const setMoreOpen = (open) => { moreMenu.hidden = !open; moreBtn.ariaExpanded = String(open); };
+  moreBtn.addEventListener("click", (ev) => { ev.stopPropagation(); setMoreOpen(moreMenu.hidden); });
+  moreMenu.addEventListener("click", (ev) => { if (ev.target.closest(".sm-menu-item")) setMoreOpen(false); });
+
+  // 오른쪽 위 메뉴: 왼쪽 위(포메이션·설정)와 같은 펼침 메뉴
+  const ICON = (p) => `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
+  const actionMenu = dynamicMenu({
+    label: "⋯",
+    width: 220,
+    headH: 38,
+    ariaLabel: "더보기",
+    options: [
+      { value: "grade", label: "일괄 강화", hint: "+1~13", icon: ICON('<path d="M7 11l5-5 5 5"/><path d="M7 18l5-5 5 5"/>') },
+      { value: "vault", label: "보관함에 저장하기", icon: ICON('<path d="M12 3.5v10.85"/><path d="M7.5 10.5l3.12 3.12c.97.97 1.79.97 2.76 0l3.12-3.12"/><path d="M4 15.5v1.1C4 19.33 5.17 20.5 7.9 20.5h8.2c2.73 0 3.9-1.17 3.9-3.9v-1.1"/>') },
+      { value: "image", label: "스쿼드 이미지 저장하기", icon: ICON('<path d="M3 9.79C3 7.49 3.99 6.5 6.29 6.5h.63c.62 0 1.02-.23 1.33-.76l.6-.98C9.16 4.23 9.56 4 10.18 4h3.64c.62 0 1.02.23 1.33.76l.6.98c.31.53.71.76 1.33.76h.63C20.01 6.5 21 7.49 21 9.79v6.8c0 2.39-1.02 3.41-3.41 3.41H6.41C4.02 20 3 18.98 3 16.59V9.79Z"/><circle cx="12" cy="13" r="3.5"/>') },
+    ],
+    onChange: (key) => {
+      if (key === "grade") {
+        const r = actionMenu.getBoundingClientRect();
+        setTimeout(() => { // 메뉴가 접힌 뒤, 같은 자리·같은 크기에서 선택창이 열린다 (밑의 메뉴 칸은 숨겨 겹쳐 비치지 않게)
+          const sub = dynamicMenu({ ...bulkGradeMenu(), headH: 40, floating: true, onRemove: () => { actionMenu.style.visibility = ""; } });
+          sub.classList.add("dm-right");
+          sub.style.left = `${r.left}px`;
+          sub.style.top = `${r.top}px`;
+          sub.querySelector(".dm-sizer").style.minWidth = `${r.width}px`;
+          actionMenu.style.visibility = "hidden";
+          document.body.append(sub);
+        }, 120);
+      }
+      else if (key === "vault") saveVaultBtn.click();
+      else if (key === "image") saveSquadImage();
+    },
+  });
+  actionMenu.classList.add("sm-action-menu");
+  // 메뉴 위의 따로 칸: 되돌리기(기존 undoBtn) · 초기화
+  const resetBtn = el("button", { type: "button", class: "sm-act sm-icon-act sm-act-danger", ariaLabel: "초기화하기", title: "초기화하기" });
+  resetBtn.innerHTML = ICON('<path d="M5.5 7h13l-.81 10.97c-.13 1.77-.95 2.53-2.73 2.53H9.04c-1.78 0-2.6-.76-2.73-2.53L5.5 7Z"/><path d="M3.5 7h17"/><path d="M9 7V5.05c0-.91.39-1.3 1.3-1.3h3.4c.91 0 1.3.39 1.3 1.3V7"/><path d="M10 11v5.5M14 11v5.5"/>');
+  resetBtn.addEventListener("click", () => { allResetConfirm.hidden = false; allResetYes.focus(); });
+  warmTooltip(undoBtn, "되돌리기", { side: "bottom" });
+  warmTooltip(resetBtn, "삭제", { side: "bottom" });
+  warmTooltip(actionMenu.querySelector(".dm-head"), "더보기", { side: "bottom" });
+  // 전체 초기화 확인 창 (왼쪽 칸 가운데)
+  const allResetYes = el("button", { type: "button", class: "sm-confirm-yes", text: "초기화" });
+  const allResetNo = el("button", { type: "button", class: "sm-confirm-no", text: "취소" });
+  const allResetConfirm = el("div", { class: "sm-confirm sm-confirm-left", hidden: true },
+    el("div", { class: "sm-confirm-box", role: "alertdialog", ariaLabel: "초기화 확인" },
+      el("p", { class: "sm-confirm-title", text: "스쿼드메이커 전체 내용을 초기화합니다." }),
+      el("p", { class: "sm-confirm-desc", text: "초기화를 진행 하시겠습니까?" }),
+      el("div", { class: "sm-confirm-row" }, allResetNo, allResetYes)));
+  allResetNo.addEventListener("click", () => { allResetConfirm.hidden = true; });
+  allResetConfirm.addEventListener("pointerdown", (ev) => { if (ev.target === allResetConfirm) allResetConfirm.hidden = true; });
+  allResetConfirm.addEventListener("keydown", (ev) => { if (ev.key === "Escape") { ev.stopPropagation(); allResetConfirm.hidden = true; } });
+  allResetYes.addEventListener("click", () => {
+    allResetConfirm.hidden = true;
+    swapSource = null;
+    smAttached.length = 0;
+    renderAttachedChips();
+    commitState({ ...state, title: "스쿼드메이커", slots: emptySlots(state.formation), subs: emptySubs(), team_colors_detail: null });
+    titleInput.value = "스쿼드메이커";
+    resetChat();
+  });
+
+  const headRow = el("div", { class: "sm-head" }, titleInput, subTabsBar);
+  const summaryBox = el("div", { class: "sm-summary" });
+  const toolbar = el("div", { class: "sm-toolbar" },
+    el("div", { class: "sm-tool-stack" },
+      el("div", { class: "sm-tool-pair" }, undoBtn, resetBtn, actionMenu),
+      fmMenu,
+    ),
+    topPop,
+  );
+
+  // --- Sub-views on Left ---
+  const zoneHighlight = el("div", { class: "sm-zone-hl", hidden: true });
+  const pitchBox = el("div", { class: "sm-pitch pitch" },
+    el("div", { class: "mid" }), el("div", { class: "circle" }),
+    el("div", { class: "box top" }), el("div", { class: "box bottom" }),
+    zoneHighlight,
+  );
+  const subsBox = el("div", { class: "sm-subs-wrap" });
+  const benchLabel = el("strong");
+  const benchBox = el("details", { class: "sm-bench", open: state.subs.some((s) => s.player) },
+    el("summary", {}, benchLabel),
+    subsBox,
+  );
+
+  const squadSubView = el("div", { class: "sm-subview sm-squad-view" }, toolbar, el("div", { class: "sm-pitch-wrap" }, pitchBox), benchBox);
+  const tcSubView = el("div", { class: "sm-subview", hidden: true });
+  const vaultSubView = el("div", { class: "sm-subview", hidden: true });
+
+  function setLeftTab(nextTab) {
+    activeLeftTab = nextTab;
+    subTabsBar.set(nextTab);
+    squadSubView.hidden = nextTab !== "squad";
+    tcSubView.hidden = nextTab !== "teamcolor";
+    vaultSubView.hidden = nextTab !== "vault";
+    if (nextTab === "teamcolor") renderTeamColorsView();
+    if (nextTab === "vault") renderVaultView();
+  }
+
+  const leftPane = el("section", { class: "sm-left sm-panel", ariaLabel: "스쿼드 구성" },
+    headRow, summaryBox, exportBanner, squadSubView, tcSubView, vaultSubView, allResetConfirm,
+  );
+
+  // --- Player Detail Modal Dialog ---
+  const detailDialog = el("dialog", { class: "sm-detail-dialog", ariaLabel: "선수 상세 정보" });
+  container.append(detailDialog);
+
+  function closeDetailDialog() {
+    if (detailDialog.open) detailDialog.close();
+  }
+
+  // 검색 목록에서 누른 카드: 능력치·시세를 보고 "배치"로 지금 고른 자리에 넣는다
+  async function openCardPreview(c) {
+    const g = c.grade || previewGrade || 8;
+    const boost = (OVR_INCREASE[g] ?? 0) + Math.max(0, (state.adap || 5) - 1);
+    const t = selectedTarget;
+    const where = t.type === "sub" ? `후보 ${t.index + 1}` : (state.slots[t.index]?.slot || "선택한 자리");
+    const closeBtn = el("button", { type: "button", class: "sm-modal-close", text: "✕", ariaLabel: "닫기" });
+    closeBtn.addEventListener("click", closeDetailDialog);
+    const placeBtn = el("button", { type: "button", class: "sm-modal-place", text: `${where}에 배치` });
+    placeBtn.addEventListener("click", () => { placeCardInTarget(c, selectedTarget); closeDetailDialog(); });
+    const modalBody = el("div", { class: "sm-modal-body" }, el("p", { class: "stat", text: "상세 능력치를 불러오는 중…" }));
+    detailDialog.replaceChildren(
+      el("div", { class: "sm-modal-head" },
+        el("div", { class: "sm-modal-title" },
+          c.season_img ? el("img", { src: c.season_img, alt: c.season || "", class: "sm-ss-img" }) : null,
+          el("strong", { text: c.name }),
+          el("span", { class: "sm-modal-pos", text: `${c.main_position || "-"} · OVR ${c.ovr ?? "-"} (+${g})` }),
+        ),
+        closeBtn,
+      ),
+      modalBody,
+      el("div", { class: "sm-modal-foot" }, placeBtn),
+    );
+    if (!detailDialog.open) detailDialog.showModal();
+    placeBtn.focus();
+    let d;
+    try { d = await api(`/api/squad-maker/card/${c.sp_id}`); } catch { d = { summary: {}, stats: {}, prices: c.prices || {} }; }
+    if (!detailDialog.open || !modalBody.isConnected) return;
+    const prof = [d.height && `${d.height}cm`, d.weight && `${d.weight}kg`, d.body_type,
+      d.left_foot && d.right_foot && `L${d.left_foot}/R${d.right_foot}`, d.nation].filter(Boolean).join(" · ");
+    const cell = (k, v, cls) => el("div", { class: cls }, el("span", { text: k }), el("strong", { text: String(Number(v) + boost) }));
+    const stats = Object.entries(d.stats || {});
+    const prices = Object.entries(d.prices || {}).sort((a, b) => Number(a[0]) - Number(b[0]));
+    modalBody.replaceChildren(
+      prof || d.traits?.length ? el("div", { class: "sm-modal-prof" },
+        prof ? el("div", { text: prof }) : null,
+        d.clubs?.length ? el("div", { class: "sm-clubs-line", text: `소속 경력: ${d.clubs.slice(0, 6).join(", ")}` }) : null,
+        d.traits?.length ? el("div", { class: "sm-traits-line", text: `고유 특성: ${d.traits.join(", ")}` }) : null,
+      ) : null,
+      Object.keys(d.summary || {}).length ? el("div", { class: "sm-sum-grid" }, ...Object.entries(d.summary).map(([k, v]) => cell(k, v, "sm-sum-item"))) : null,
+      prices.length ? el("div", { class: "sm-price-grid" }, ...prices.map(([gr, bp]) =>
+        el("span", { class: "sm-price-pill" + (Number(gr) === g ? " on" : ""), text: `+${gr}강 ${formatBpClient(bp)}` }))) : null,
+      stats.length ? el("div", { class: "sm-stat-grid" }, ...stats.map(([k, v]) => {
+        const tv = Number(v) + boost;
+        return cell(k, v, "sm-stat-cell " + (tv >= 130 ? "hi" : tv >= 115 ? "mid" : ""));
+      })) : el("p", { class: "stat", text: "세부 능력치를 가져오지 못했어요." }),
+    );
+  }
+
+  async function openPlayerDetailModal(targetLoc, initialTab = "stats") {
+    const loc = targetLoc || selectedTarget;
+    const slotObj = loc.type === "sub" ? state.subs[loc.index] : state.slots[loc.index];
+    const p = slotObj?.player;
+    if (!p) return;
+
+    let activeTab = initialTab; // stats | seasons | setup
+    let detailData = null;
+
+    const closeBtn = el("button", { type: "button", class: "sm-modal-close", text: "✕", ariaLabel: "닫기" });
+    closeBtn.addEventListener("click", closeDetailDialog);
+
+    const headerTitle = el("div", { class: "sm-modal-title" },
+      p.season_img ? el("img", { src: p.season_img, alt: p.season || "", class: "sm-ss-img" }) : null,
+      el("strong", { text: `${p.season ? p.season + " " : ""}${p.name}` }),
+      el("span", { class: "sm-modal-pos", text: `${loc.type === "sub" ? "후보" : slotObj.slot} · OVR ${p.final_ovr ?? p.ovr ?? "-"} (+${p.grade || 8})` }),
+    );
+    const tabBtns = [["stats", "능력치·시세"], ["seasons", "시즌 변경"], ["setup", "개인전술·특성·코치"]].map(([id, lbl]) => {
+      const b = el("button", { type: "button", class: "sm-tab-btn" + (id === activeTab ? " on" : ""), text: lbl });
+      b.addEventListener("click", () => {
+        activeTab = id;
+        tabRow.querySelectorAll(".sm-tab-btn").forEach((n, idx) => n.classList.toggle("on", idx === [["stats", "seasons", "setup"].indexOf(activeTab)][0]));
+        renderBody();
+      });
+      return b;
+    });
+    const tabRow = el("div", { class: "sm-modal-tabs" }, ...tabBtns);
+    const modalBody = el("div", { class: "sm-modal-body" }, el("p", { class: "stat", text: "상세 정보를 불러오는 중…" }));
+
+    detailDialog.replaceChildren(
+      el("div", { class: "sm-modal-head" }, headerTitle, closeBtn),
+      tabRow,
+      modalBody,
+    );
+    if (!detailDialog.open) detailDialog.showModal();
+
+    const renderBody = () => {
+      const curSlot = loc.type === "sub" ? state.subs[loc.index] : state.slots[loc.index];
+      const curP = curSlot?.player || p;
+      const g = curP.grade || 8;
+      const bTotal = curP.bonus_detail?.total ?? Math.max(0, (state.adap || 5) - 1);
+      const relStats = curP.relation_stats || {};
+      const statBoost = (OVR_INCREASE[g] ?? 0) + bTotal;
+
+      if (activeTab === "stats") {
+        if (!detailData) {
+          modalBody.replaceChildren(el("p", { class: "stat", text: "상세 능력치를 불러오는 중…" }));
+          return;
+        }
+        const summ = Object.entries(detailData.summary || {}).map(([k, v]) => {
+          const val = Number(v) + statBoost;
+          return el("div", { class: "sm-sum-item" },
+            el("span", { text: k }),
+            el("strong", { text: String(val) }),
+          );
+        });
+        const profBits = [
+          detailData.height && `${detailData.height}cm`,
+          detailData.weight && `${detailData.weight}kg`,
+          detailData.body_type,
+          detailData.skill_moves && `개인기 ★${detailData.skill_moves}`,
+          detailData.left_foot && detailData.right_foot && `L${detailData.left_foot}/R${detailData.right_foot}`,
+          detailData.nation,
+          detailData.reputation,
+        ].filter(Boolean).join(" · ");
+
+        const statGrid = el("div", { class: "sm-stat-grid" });
+        for (const [k, rawV] of Object.entries(detailData.stats || {})) {
+          const extraRel = relStats[k] || 0;
+          const totalV = Number(rawV) + statBoost + extraRel;
+          const rowCls = totalV >= 130 ? "hi" : totalV >= 115 ? "mid" : "";
+          statGrid.append(
+            el("div", { class: "sm-stat-cell " + rowCls },
+              el("span", { text: k }),
+              el("strong", { text: extraRel ? `${totalV} (+${extraRel})` : String(totalV) }),
+            ),
+          );
+        }
+
+        const bonusBreakdown = curP.bonus_detail
+          ? `기본 ${curP.ovr ?? "-"} + 적응도 +${curP.bonus_detail.adapt} + 소속 +${curP.bonus_detail.affiliation} + 강화 +${curP.bonus_detail.enhance}${curP.bonus_detail.relation_all ? ` + 특성 +${curP.bonus_detail.relation_all}` : ""} = ${curP.final_ovr}`
+          : "";
+
+        const pricePills = Object.entries(detailData.prices || {}).sort((a, b) => Number(a[0]) - Number(b[0])).map(([grKey, bp]) => {
+          const pill = el("button", { type: "button", class: "sm-price-pill" + (Number(grKey) === g ? " on" : ""), text: `+${grKey}강 ${formatBpClient(bp)}` });
+          pill.addEventListener("click", () => {
+            const nextSlots = state.slots.map((s) => ({ ...s }));
+            const nextSubs = state.subs.map((s) => ({ ...s }));
+            if (loc.type === "sub") {
+              const pos = (curP.main_position || "ST").toUpperCase();
+              nextSubs[loc.index].player = refreshPlayerStats(curP, pos, curP.code ?? 25, Number(grKey));
+            } else {
+              nextSlots[loc.index].player = refreshPlayerStats(curP, curSlot.slot, curSlot.code, Number(grKey));
+            }
+            commitState({ ...state, slots: nextSlots, subs: nextSubs });
+            renderBody();
+          });
+          return pill;
+        });
+
+        const clubs = detailData.clubs?.length ? detailData.clubs : curP.clubs;
+        const traits = detailData.traits?.length ? detailData.traits : curP.traits;
+        modalBody.replaceChildren(
+          el("div", { class: "sm-modal-prof" },
+            el("div", { text: profBits || "신체 정보 없음" }),
+            bonusBreakdown ? el("div", { class: "sm-bonus-line", text: bonusBreakdown }) : null,
+            clubs?.length ? el("div", { class: "sm-clubs-line", text: `소속 경력: ${clubs.slice(0, 6).join(", ")}` }) : null,
+            traits?.length ? el("div", { class: "sm-traits-line", text: `고유 특성: ${traits.join(", ")}` }) : null,
+          ),
+          summ.length ? el("div", { class: "sm-sum-grid" }, ...summ) : null,
+          pricePills.length ? el("div", { class: "sm-price-grid" }, ...pricePills) : null,
+          Object.keys(detailData.stats || {}).length ? statGrid : el("p", { class: "stat", text: "세부 능력치가 아직 수집되지 않은 카드예요." }),
+        );
+      } else if (activeTab === "seasons") {
+        if (!detailData) {
+          modalBody.replaceChildren(el("p", { class: "stat", text: "다른 시즌 카드를 불러오는 중…" }));
+          return;
+        }
+        const seasonsList = detailData.other_seasons || [];
+        if (!seasonsList.length) {
+          modalBody.replaceChildren(el("p", { class: "stat", text: "다른 시즌 카드가 없어요." }));
+          return;
+        }
+        const rows = seasonsList.map((sc) => {
+          const isCur = sc.sp_id === curP.sp_id;
+          const b = el("button", { type: "button", class: "sm-season-row" + (isCur ? " on" : "") },
+            sc.season_img ? el("img", { src: sc.season_img, alt: sc.season || "", class: "sm-ss-img" }) : null,
+            el("strong", { text: sc.season || "?" }),
+            el("span", { text: sc.main_position || "-" }),
+            el("span", { text: `OVR ${sc.ovr ?? "-"}` }),
+            el("span", { text: sc.salary != null ? `급여 ${sc.salary}` : "-" }),
+            el("span", { text: sc.price || (sc.ovr == null ? "선택 시 자동 조회" : "시세 없음") }),
+          );
+          b.addEventListener("click", () => {
+            if (!isCur) {
+              placeCardInTarget({ ...sc, grade: curP.grade || sc.grade || 8 }, loc);
+            }
+            closeDetailDialog();
+          });
+          return b;
+        });
+        modalBody.replaceChildren(el("div", { class: "sm-season-list" }, ...rows));
+      } else {
+        // 개인전술 · 획득 특성 · 훈련 코치
+        const setup = {
+          tactics: { ar: "균형잡힌 공격", dp: "기본 수비 지원", in: "일반적인 차단", sr: "균형잡힌 침투 지원", att: 2, def: 2, ...(curP.tactics || {}) },
+          acquired_traits: [...(curP.acquired_traits || [])],
+          coaches: [...(curP.coaches || [])],
+        };
+        const saveSetup = () => {
+          const nextSlots = state.slots.map((s) => ({ ...s }));
+          const nextSubs = state.subs.map((s) => ({ ...s }));
+          const targetObj = loc.type === "sub" ? nextSubs[loc.index] : nextSlots[loc.index];
+          if (targetObj?.player) {
+            targetObj.player = { ...targetObj.player, ...setup };
+            commitState({ ...state, slots: nextSlots, subs: nextSubs }, { pushHistory: false, evalServer: false });
+          }
+        };
+
+        const mkSel = (label, opts, curVal, onPick) => {
+          const sel = el("select", { class: "sm-mini-select" },
+            ...opts.map((o) => el("option", { value: String(o), text: String(o), selected: o === curVal })));
+          sel.addEventListener("change", () => { onPick(sel.value); saveSetup(); });
+          return el("label", { class: "sm-setup-field" }, el("span", { text: label }), sel);
+        };
+
+        const traitOptions = (meta.new_traits?.length ? meta.new_traits : [
+          "라인 브레이커", "트릭스터", "파이터", "체이서", "2개의 심장", "아크로바틱 피니셔", "스피드스터", "타이탄", "레이저 슈터", "프레데터", "블로커", "커맨더",
+        ]);
+        const traitWrap = el("div", { class: "sm-trait-chips" });
+        for (const trName of traitOptions) {
+          const on = setup.acquired_traits.includes(trName);
+          const chip = el("button", { type: "button", class: "sm-pos-chip" + (on ? " on" : ""), text: trName });
+          chip.addEventListener("click", () => {
+            if (setup.acquired_traits.includes(trName)) {
+              setup.acquired_traits = setup.acquired_traits.filter((x) => x !== trName);
+            } else {
+              if (setup.acquired_traits.length >= 2) setup.acquired_traits.shift();
+              setup.acquired_traits.push(trName);
+            }
+            chip.classList.toggle("on", setup.acquired_traits.includes(trName));
+            saveSetup();
+          });
+          traitWrap.append(chip);
+        }
+
+        const coachWrap = el("div", { class: "sm-coach-list" });
+        const renderCoaches = () => {
+          const pills = setup.coaches.map((cName, ci) => {
+            const rm = el("button", { type: "button", class: "sm-coach-rm", text: "✕", ariaLabel: "코치 제거" });
+            rm.addEventListener("click", () => { setup.coaches.splice(ci, 1); saveSetup(); renderCoaches(); });
+            return el("span", { class: "sm-coach-pill" }, el("span", { text: cName }), rm);
+          });
+          const coachSel = el("select", { class: "sm-mini-select" },
+            el("option", { value: "", text: setup.coaches.length >= 3 ? "훈련 코치 최대 3개 적용됨" : "+ 훈련 코치 특성 추가" }),
+            ...COACH_PRESETS.filter((c) => !setup.coaches.includes(c)).map((c) => el("option", { value: c, text: c })));
+          coachSel.disabled = setup.coaches.length >= 3;
+          coachSel.addEventListener("change", () => {
+            if (!coachSel.value || setup.coaches.length >= 3) return;
+            setup.coaches.push(coachSel.value);
+            saveSetup();
+            renderCoaches();
+          });
+          coachWrap.replaceChildren(el("div", { class: "sm-coach-pills" }, ...pills), coachSel);
+        };
+        renderCoaches();
+
+        modalBody.replaceChildren(
+          el("div", { class: "sm-setup-group" },
+            el("h4", { text: "개인 전술" }),
+            el("div", { class: "sm-setup-grid" },
+              mkSel("공격 참여도", [1, 2, 3], setup.tactics.att, (v) => { setup.tactics.att = Number(v); }),
+              mkSel("수비 참여도", [1, 2, 3], setup.tactics.def, (v) => { setup.tactics.def = Number(v); }),
+              mkSel("공격 가담", PERSONAL_AR, setup.tactics.ar, (v) => { setup.tactics.ar = v; }),
+              mkSel("수비 지원", PERSONAL_DP, setup.tactics.dp, (v) => { setup.tactics.dp = v; }),
+              mkSel("차단", PERSONAL_IN, setup.tactics.in, (v) => { setup.tactics.in = v; }),
+              mkSel("침투 지원", PERSONAL_SR, setup.tactics.sr, (v) => { setup.tactics.sr = v; }),
+            ),
+          ),
+          el("div", { class: "sm-setup-group" },
+            el("h4", { text: "획득 특성 (5·8강 최대 2개)" }),
+            traitWrap,
+          ),
+          el("div", { class: "sm-setup-group" },
+            el("h4", { text: "훈련 코치 (최대 3개)" }),
+            coachWrap,
+          ),
+        );
+      }
+    };
+
+    try {
+      detailData = await api(`/api/squad-maker/card/${p.sp_id}`);
+      renderBody();
+    } catch {
+      detailData = { summary: {}, stats: {}, prices: p.prices || {}, other_seasons: [] };
+      renderBody();
+    }
+  }
+
+  // --- Right Panel DOM: Search + Adv Filters + Avatar FAB + Chat Overlay ---
+  const searchForm = el("form", { class: "rec-search-bar" });
+  searchForm.addEventListener("submit", (ev) => { ev.preventDefault(); clearTimeout(searchTimer); runSearch({ immediateLive: true }); });
+  const advToggleBtn = el("button", { type: "button", class: "sm-adv-btn", ariaExpanded: "false" }, el("span", { text: "상세 필터" }), el("i", { class: "sm-adv-plus", ariaHidden: "true" }));
+  const searchInput = el("input", {
+    type: "search",
+    class: "rec-input",
+    autocomplete: "off",
+    placeholder: "선수 이름 검색 (예: 호나우두, 조규성)",
+    maxLength: 40,
+    ariaLabel: "선수 이름 검색",
+  });
+
+  searchForm.append(searchInput, el("button", { type: "submit", class: "rec-submit", text: "검색" }));
+  // 검색 필터 선택칸: 다른 화면과 같은 glideSelect. 기존 <select>처럼 .value와 "change" 이벤트로 쓴다
+  const pickSel = (ariaLabel, options, value = "") => {
+    const holder = el("div", { class: "sm-pick" });
+    let g = null;
+    holder.setOptions = (opts) => {
+      const v = g ? g.value : value;
+      g = glideSelect({ options: opts, value: opts.some((o) => o.value === v) ? v : opts[0].value, ariaLabel,
+        onChange: () => holder.dispatchEvent(new Event("change")) });
+      holder.replaceChildren(g);
+    };
+    Object.defineProperty(holder, "value", { get: () => g.value, set: (v) => { g.value = v; } });
+    holder.setOptions(options);
+    return holder;
+  };
+  const seasonSelect = pickSel("시즌 필터", [{ value: "", label: "시즌 전체" }]);
+  const gradeSelect = pickSel("미리보기 강화 단계", Array.from({ length: 13 }, (_, i) => ({ value: String(i + 1), label: `+${i + 1}강` })), String(previewGrade));
+
+  // Advanced Filters Drawer
+  const teamColorInput = el("input", { type: "text", class: "sm-mini-input", placeholder: "클럽/국가/특성팀컬러 (예: 레알, 2002 대한민국)", maxLength: 35 });
+  const minSalInput = el("input", { type: "number", class: "sm-mini-input", placeholder: "최소", min: 5, max: 40 });
+  const maxSalInput = el("input", { type: "number", class: "sm-mini-input", placeholder: "최대", min: 5, max: 40 });
+  const minOvrInput = el("input", { type: "number", class: "sm-mini-input", placeholder: "최소", min: 50, max: 160 });
+  const maxOvrInput = el("input", { type: "number", class: "sm-mini-input", placeholder: "최대", min: 50, max: 160 });
+  const weakFootSel = pickSel("약발", [{ value: "", label: "약발 전체" }, { value: "4", label: "약발 4↑" }, { value: "5", label: "양발 (5)" }]);
+  const skillSel = pickSel("개인기", [{ value: "", label: "개인기 전체" }, { value: "4", label: "개인기 4★↑" }, { value: "5", label: "개인기 5★" }]);
+  const bodySel = pickSel("체형", [{ value: "", label: "체형 전체" }, { value: "마름", label: "마름" }, { value: "보통", label: "보통" },
+    { value: "건장", label: "건장" }, { value: "고유", label: "고유 체형" }]);
+  const minHeightInput = el("input", { type: "number", class: "sm-mini-input", placeholder: "최소", min: 150, max: 215 });
+  const maxHeightInput = el("input", { type: "number", class: "sm-mini-input", placeholder: "최대", min: 150, max: 215 });
+  const traitSel = pickSel("신규특성", [{ value: "", label: "신규특성 전체" }]);
+  const advResetBtn = el("button", { type: "button", class: "sm-act", text: "필터 초기화" });
+
+  // 이름표 위, 입력 아래인 한 칸. 범위는 "최소 ~ 최대"
+  const field = (label, ...controls) => el("label", { class: "sm-adv-field" }, el("span", { text: label }), ...controls);
+  const range = (label, a, b) => field(label, el("span", { class: "sm-adv-range" }, a, el("em", { text: "~" }), b));
+  const advPanel = el("div", { class: "sm-adv-panel", hidden: true },
+    el("div", { class: "sm-adv-grid" },
+      field("시즌", seasonSelect),
+      field("미리보기 강화", gradeSelect),
+      el("div", { class: "sm-adv-wide" }, field("팀컬러", teamColorInput)),
+      range("급여", minSalInput, maxSalInput),
+      range("OVR", minOvrInput, maxOvrInput),
+      field("약발", weakFootSel),
+      field("개인기", skillSel),
+      field("체형", bodySel),
+      field("신규특성", traitSel),
+      range("키 (cm)", minHeightInput, maxHeightInput),
+    ),
+    el("div", { class: "sm-adv-foot" }, advResetBtn),
+  );
+  // 펼치면 목록에서 떠올라 따로 카드가 되고, + 가 × 로 돈다
+  const advBox = el("div", { class: "sm-adv" }, advToggleBtn, advPanel);
+
+  advToggleBtn.addEventListener("click", () => {
+    advOpen = !advOpen;
+    advPanel.hidden = !advOpen;
+    advBox.classList.toggle("is-open", advOpen);
+    advToggleBtn.setAttribute("aria-expanded", String(advOpen));
+  });
+
+  function countAdvFilters() {
+    return [
+      teamColorInput.value.trim(),
+      minSalInput.value.trim(), maxSalInput.value.trim(),
+      minOvrInput.value.trim(), maxOvrInput.value.trim(),
+      weakFootSel.value, skillSel.value, bodySel.value,
+      minHeightInput.value.trim(), maxHeightInput.value.trim(), traitSel.value,
+    ].filter(Boolean).length;
+  }
+
+  function syncAdvBadge() {
+    const cnt = countAdvFilters();
+    advToggleBtn.firstChild.textContent = cnt ? `상세 필터 (${cnt})` : "상세 필터";
+  }
+
+  advResetBtn.addEventListener("click", () => {
+    [teamColorInput, minSalInput, maxSalInput, minOvrInput, maxOvrInput, minHeightInput, maxHeightInput].forEach((i) => { i.value = ""; });
+    [weakFootSel, skillSel, bodySel, traitSel].forEach((s) => { s.value = ""; });
+    syncAdvBadge();
+    runSearch({ immediateLive: true });
+  });
+
+  const resultsStatus = el("div", { class: "sm-results-status" });
+  const resultsList = el("div", { class: "sm-results-list" });
+  // 포인터 아래 줄로 미끄러져 따라가는 하이라이트 하나
+  const resultsHl = el("div", { class: "sm-results-hl", ariaHidden: "true" });
+  resultsList.addEventListener("pointerover", (ev) => {
+    const row = ev.target.closest?.(".sm-card-row");
+    if (!row) return;
+    resultsHl.style.transform = `translateY(${row.offsetTop}px)`;
+    resultsHl.style.height = `${row.offsetHeight}px`;
+    resultsHl.classList.add("on");
+  });
+  resultsList.addEventListener("pointerleave", () => resultsHl.classList.remove("on"));
+
+  // 챗봇을 내리면 왼쪽 아래에 아바타 원이 남고, 누르면 그 아바타가 챗봇 위쪽 가운데로 올라가며 칸이 열린다
+  const backToChatBtn = eyeTracker({ size: 50, shape: "Hex flat", eyeScale: 1.35, follow: 26, within: ".sm-right", label: "스쿼드 봇 열기" });
+  backToChatBtn.classList.add("sm-ai-fab");
+  // 원 둘레에 번개 테두리 (React Bits Electric Border 기본값, 색만 우리 accent). 1배 해상도, 처음 보인 10초만
+  const fabAccent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#a5b4fc";
+  const fabBolt = electricBorder(backToChatBtn, { color: fabAccent, borderRadius: 37, maxPixelRatio: 1, duration: 10 });
+  // 마우스를 올리면 노란 번개 (10초가 지나 꺼졌어도 올려 둔 동안은 다시 켠다)
+  backToChatBtn.addEventListener("pointerenter", () => { fabBolt.setColor("#f2cc60"); fabBolt.setActive(true); });
+  backToChatBtn.addEventListener("pointerleave", () => { fabBolt.setColor(fabAccent); fabBolt.setActive(false); });
+  backToChatBtn.title = "스쿼드 봇 열기";
+  const searchPane = el("div", { class: "sm-search-pane" },
+    el("h3", { class: "sm-search-title", text: "선수 검색" }),
+    el("div", { class: "sm-search-controls" }, searchForm, advBox),
+    resultsStatus,
+    resultsList,
+  );
+
+  const headerEye = eyeTracker({
+    size: 52,
+    shape: "Hex flat",
+    eyeScale: 1.35,
+    follow: 26,
+    within: ".sm-chat-overlay",
+    label: "스쿼드메이커 AI",
+  });
+  headerEye.classList.add("sm-chat-avatar");
+  const chatSessionTag = el("span", { class: "sm-chat-team-badge", hidden: true });
+  const chatResetBtn = el("button", { type: "button", class: "sm-chat-hdr-icon", ariaLabel: "새 대화", title: "새 대화" });
+  chatResetBtn.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19.05 14.56A7.5 7.5 0 1 1 17.3 6.7L18.96 8.36"/><path d="M19.43 3.82v3.05c0 1.36-.59 1.95-1.95 1.95h-3.05"/></svg>`;
+  const chatCloseBtn = el("button", { type: "button", class: "sm-chat-hdr-icon end", ariaLabel: "챗봇 내리기", title: "챗봇 내리기 (선수 직접 검색)" });
+  chatCloseBtn.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>`;
+  const resetYes = el("button", { type: "button", class: "sm-confirm-yes", text: "초기화" });
+  const resetNo = el("button", { type: "button", class: "sm-confirm-no", text: "취소" });
+  const resetConfirm = el("div", { class: "sm-confirm", hidden: true },
+    el("div", { class: "sm-confirm-box", role: "alertdialog", ariaLabel: "새 대화 확인" },
+      el("p", { class: "sm-confirm-title", text: "정말 초기화할까요?" }),
+      el("p", { class: "sm-confirm-desc", text: "지금까지의 대화가 모두 지워지고 새 대화가 시작돼요." }),
+      el("div", { class: "sm-confirm-row" }, resetNo, resetYes)));
+
+  const chatLogBox = el("div", { class: "sm-chat-log", ariaLive: "polite" });
+  const scrollChatLog = ({ force = false } = {}) => {
+    const gap = chatLogBox.scrollHeight - chatLogBox.scrollTop - chatLogBox.clientHeight;
+    if (force || gap < 110) chatLogBox.scrollTop = chatLogBox.scrollHeight;
+  };
+  const streamer = mountStreamingChat(chatLogBox, { onScroll: scrollChatLog });
+
+  const gooRoot = el("div", { class: "goo" });
+  const chatInput = el("input", {
+    type: "text",
+    class: "sm-chat-input",
+    placeholder: "메시지 보내기",
+    maxLength: 500,
+    ariaLabel: "스쿼드 AI 요청",
+  });
+  const sendBtn = el("button", { type: "submit", class: "sm-send-btn", ariaLabel: "보내기", disabled: true });
+  sendBtn.innerHTML = `<svg class="i-send" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5"/></svg><svg class="i-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/></svg>`;
+
+  const compModeWrap = el("div", { class: "team-mode" });
+  const compModePills = rubberSegment({
+    items: [{ value: "official", label: "공식경기" }, { value: "manager", label: "감독모드" }],
+    value: compTeamMode,
+    ariaLabel: "불러올 팀 모드",
+    onChange: (v) => { compTeamMode = v; },
+  });
+  compModeWrap.append(compModePills);
+  const compPopInput = el("input", { type: "text", class: "sm-pop-input", placeholder: "구단주 닉네임", maxLength: 30, ariaLabel: "불러올 닉네임 또는 피드 ID" });
+  const compPopOk = el("button", { type: "button", class: "sm-pop-ok", ariaLabel: "팀 불러오기" });
+  compPopOk.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>`;
+  const compPopHint = el("span", { class: "sm-pop-hint hint" });
+  const compPop = el("div", { class: "sm-comp-pop", hidden: true },
+    el("div", { class: "field" }, compPopInput, compModeWrap, compPopOk),
+    compPopHint,
+  );
+
+  const smAttached = []; // 채팅 입력창에 드래그 첨부된 선수/빈 자리 (최대 4개)
+  const attachedChipsBox = el("span", { class: "player-chips", hidden: true }); // 메인 챗봇과 같은 칩 (입력창 안, 글 앞에 이어 붙는다)
+  const renderedAttKeys = new Set();
+
+  function renderAttachedChips() {
+    attachedChipsBox.hidden = !smAttached.length;
+    if (!smAttached.length) {
+      attachedChipsBox.replaceChildren();
+      chatInput.placeholder = "메시지 보내기";
+      return;
+    }
+    chatInput.placeholder = "첨부한 선수·자리에 대해 물어보세요";
+    const live = new Set(smAttached.map((x) => x._key));
+    for (const k of [...renderedAttKeys]) if (!live.has(k)) renderedAttKeys.delete(k);
+    const nodes = smAttached.map((item, idx) => {
+      const text = item.label || item.chipText;
+      const chip = el("span", { class: "player-chip", title: text },
+        el("span", { class: "player-chip-name", text }),
+        el("button", { type: "button", class: "player-off", ariaLabel: `${text} 떼기`, text: "✕",
+          onclick: () => { smAttached.splice(idx, 1); renderAttachedChips(); chatInput.focus(); } }));
+      if (!renderedAttKeys.has(item._key)) { chip.hidden = true; renderedAttKeys.add(item._key); chip._animateIn = true; }
+      return chip;
+    });
+    attachedChipsBox.replaceChildren(...nodes);
+    for (const chip of nodes) if (chip._animateIn) chipShow(chip, true);
+  }
+
+  function attachSmItem(raw) {
+    if (!raw || !raw._key) return;
+    const idx = smAttached.findIndex((x) => x._key === raw._key);
+    if (idx >= 0) smAttached[idx] = raw;
+    else {
+      if (smAttached.length >= 4) smAttached.shift();
+      smAttached.push(raw);
+    }
+    renderAttachedChips();
+  }
+
+  const buildAttachFromSlot = (slot, idx) => {
+    const p = slot.player;
+    if (!p) {
+      return {
+        _key: `slot:${idx}:${slot.slot}:empty`,
+        slot: slot.slot,
+        index: idx,
+        is_sub: false,
+        empty: true,
+        label: `[${slot.slot}] 빈 자리`,
+        chipText: "빈 자리",
+      };
+    }
+    const cardLbl = [p.season, p.name, p.grade ? `+${p.grade}` : null].filter(Boolean).join(" ");
+    return {
+      _key: `sp:${p.sp_id}:slot:${idx}`,
+      slot: slot.slot,
+      index: idx,
+      is_sub: false,
+      empty: false,
+      sp_id: p.sp_id,
+      name: p.name,
+      season: p.season || "",
+      grade: p.grade || 8,
+      salary: p.salary ?? null,
+      ovr: p.final_ovr ?? p.ovr ?? null,
+      price: p.price || null,
+      label: `[${slot.slot}] ${cardLbl}`,
+      chipText: cardLbl,
+    };
+  };
+
+  const buildAttachFromSub = (sub, idx) => {
+    const p = sub.player;
+    const lbl = `후보${idx + 1}`;
+    if (!p) {
+      return {
+        _key: `sub:${idx}:empty`,
+        slot: lbl,
+        index: idx,
+        is_sub: true,
+        empty: true,
+        label: `${lbl} 빈 자리`,
+        chipText: "빈 자리",
+      };
+    }
+    const cardLbl = [p.season, p.name, p.grade ? `+${p.grade}` : null].filter(Boolean).join(" ");
+    return {
+      _key: `sp:${p.sp_id}:sub:${idx}`,
+      slot: lbl,
+      index: idx,
+      is_sub: true,
+      empty: false,
+      sp_id: p.sp_id,
+      name: p.name,
+      season: p.season || "",
+      grade: p.grade || 8,
+      salary: p.salary ?? null,
+      ovr: p.ovr ?? null,
+      price: p.price || null,
+      label: `[${lbl}] ${cardLbl}`,
+      chipText: cardLbl,
+    };
+  };
+
+  const buildAttachFromCard = (c) => {
+    const gr = c.grade || previewGrade || 8;
+    const pos = (c.main_position || "").toUpperCase();
+    const cardLbl = [c.season, c.name, `+${gr}`].filter(Boolean).join(" ");
+    return {
+      _key: `search:${c.sp_id}:${gr}`,
+      slot: pos,
+      is_sub: false,
+      empty: false,
+      sp_id: c.sp_id,
+      name: c.name,
+      season: c.season || "",
+      grade: gr,
+      salary: c.salary ?? null,
+      ovr: c.ovr ?? null,
+      price: c.price || null,
+      label: pos ? `[${pos}] ${cardLbl}` : cardLbl,
+      chipText: cardLbl,
+    };
+  };
+
+  const composerForm = el("form", { class: "sm-composer" },
+    compPop,
+    el("div", { class: "sm-composer-pill" }, gooRoot, el("span", { class: "sm-plus-gap", ariaHidden: "true" }),
+      el("div", { class: "input-flow sm-input-flow" }, attachedChipsBox, chatInput), sendBtn),
+  );
+
+  const chatRing = el("span", { class: "sm-chat-avatar-ring" }, headerEye);
+  const chatOverlay = el("div", { class: "sm-chat-overlay", hidden: true, ariaLabel: "스쿼드메이커 AI 채팅" },
+    el("div", { class: "sm-chat-head" },
+      chatResetBtn,
+      el("div", { class: "sm-chat-identity" }, chatRing, el("span", { class: "sm-chat-name-pill", text: "스쿼드 봇" }), chatSessionTag),
+      chatCloseBtn,
+    ),
+    chatLogBox,
+    el("div", { class: "sm-chat-bottom" }, composerForm),
+    resetConfirm,
+  );
+
+  const rightPane = el("section", { class: "sm-right sm-panel", ariaLabel: "선수 검색 및 스쿼드 AI" },
+    searchPane, chatOverlay, backToChatBtn,
+  );
+  const layout = el("div", { class: "sm-layout" }, leftPane, rightPane);
+  container.replaceChildren(layout, detailDialog);
+
+  // 인사: 점 세 개가 1초쯤 뜬 뒤 말이 풀려나온다
+  const GREETING = "안녕하세요! 저는 구단주님의 스쿼드 진단, 선수 배치, 선수 평가 등 스쿼드에 관한 모든걸 도와드리는 스쿼드 봇이에요! 무엇을 도와드릴까요?";
+  let greetTimer = 0, greeted = false;
+  function greet() {
+    greeted = true;
+    clearTimeout(greetTimer);
+    const reply = streamer.beginAiReply({ statusLabel: "생각 중" });
+    greetTimer = setTimeout(() => { reply.pushDelta(GREETING); reply.finish(); }, 1000);
+  }
+
+  // 오른쪽 칸은 챗봇이 기본, 돋보기를 누르면 이름 직접 검색으로 바뀐다
+  function setChatOpen(open) {
+    if (chatOpen === open) return;
+    chatOpen = open;
+    closeCompPop();
+    gooMenu.close();
+    chatAnims.forEach((a) => a.cancel());
+    chatAnims = [];
+    const fabR = backToChatBtn.getBoundingClientRect();
+    if (open) {
+      backToChatBtn.hidden = true;
+      chatOverlay.hidden = false;
+      if (!greeted) greet(); // 처음 열 때 인사
+      scrollChatLog({ force: true });
+      if (fabR.width) animateChatFlip(true, fabR);
+      chatInput.focus({ preventScroll: true });
+    } else {
+      if (!searchResults.length) runSearch();
+      const ringR = chatRing.getBoundingClientRect();
+      const finish = () => { if (chatOpen) return; chatOverlay.hidden = true; backToChatBtn.hidden = false; searchInput.focus({ preventScroll: true }); };
+      // 아바타가 내려갈 자리(왼쪽 아래 원)는 숨김을 풀어야 잴 수 있어 위치만 먼저 확보한다
+      backToChatBtn.hidden = false; backToChatBtn.style.visibility = "hidden";
+      const target = backToChatBtn.getBoundingClientRect();
+      backToChatBtn.style.visibility = "";
+      if (!ringR.width || !target.width || reducedMotion.matches) return finish();
+      backToChatBtn.hidden = true;
+      animateChatFlip(false, target).forEach((a) => a.finished.then(finish, () => {}));
+    }
+  }
+
+  // 아바타 원(fab)과 챗봇 위쪽 가운데 아바타 사이를 오가며, 칸은 그 원에서 퍼져 나오고 접힌다
+  let chatAnims = [];
+  function animateChatFlip(open, fabR) {
+    if (reducedMotion.matches) return [];
+    const ov = chatOverlay.getBoundingClientRect(), ring = chatRing.getBoundingClientRect();
+    const ox = fabR.left + fabR.width / 2 - ov.left, oy = fabR.top + fabR.height / 2 - ov.top;
+    const dx = fabR.left + fabR.width / 2 - (ring.left + ring.width / 2), dy = fabR.top + fabR.height / 2 - (ring.top + ring.height / 2);
+    const sc = fabR.width / ring.width;
+    const reach = Math.hypot(Math.max(ox, ov.width - ox), Math.max(oy, ov.height - oy)) + 8;
+    const clip = [`circle(${fabR.width / 2}px at ${ox}px ${oy}px)`, `circle(${reach}px at ${ox}px ${oy}px)`];
+    const fly = [{ transform: `translate(${dx}px, ${dy}px) scale(${sc})` }, { transform: "none" }];
+    const ease = open ? "cubic-bezier(.2, .9, .25, 1)" : "cubic-bezier(.5, 0, .75, .2)";
+    const opt = { duration: open ? 460 : 340, easing: ease, fill: "both" };
+    const dir = open ? 1 : -1;
+    chatAnims = [
+      chatOverlay.animate({ clipPath: dir > 0 ? clip : [...clip].reverse() }, opt),
+      chatRing.animate(dir > 0 ? fly : [...fly].reverse(), opt),
+    ];
+    return chatAnims;
+  }
+
+  chatCloseBtn.addEventListener("click", () => setChatOpen(false));
+  backToChatBtn.addEventListener("click", () => setChatOpen(true));
+
+  // --- Unified Pointer Drag: Free Pitch Move (Auto-Formation), Bench Swap, & Drag-to-Chat ---
+  let smDragGhost = null;
+  let suppressClickUntil = 0;
+  let dragGhostTimer = 0;
+  const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+
+  function ensureSmDragGhost() {
+    if (smDragGhost) return smDragGhost;
+    smDragGhost = el("div", { class: "drag-player-ghost", ariaHidden: "true", hidden: true });
+    document.body.append(smDragGhost);
+    return smDragGhost;
+  }
+
+  const pointInRect = (cx, cy, r, pad = 0) => !!(
+    r && r.width > 0 && cx >= r.left - pad && cx <= r.right + pad && cy >= r.top - pad && cy <= r.bottom + pad
+  );
+
+  // 메인 챗봇과 같은 드래그 표시: 칸을 어둡게 + 테두리, 가운데에 + 원 (점선 → 칸 위에서 실선)
+  const dropHint = document.getElementById("chat-drop-hint");
+  function setChatDropVisual(active, over) {
+    if (dropHint) {
+      const r = chatOverlay.getBoundingClientRect();
+      if (active && chatOpen) { dropHint.style.left = `${r.left + r.width / 2}px`; dropHint.style.top = `${r.top + r.height / 2}px`; }
+      dropHint.classList.toggle("on", !!(active && chatOpen));
+      dropHint.classList.toggle("over", !!(active && chatOpen && over));
+    }
+    if (chatOpen) {
+      chatOverlay.classList.toggle("is-drop-ready", active);
+      chatOverlay.classList.toggle("is-drop-over", active && over);
+      backToChatBtn.classList.remove("is-drop-ready", "is-drop-over");
+    } else {
+      backToChatBtn.classList.toggle("is-drop-ready", active);
+      backToChatBtn.classList.toggle("is-drop-over", active && over);
+      chatOverlay.classList.remove("is-drop-ready", "is-drop-over");
+    }
+  }
+
+  function findHitInNodes(nodes, cx, cy, pad = 8) {
+    let bestIdx = null;
+    let bestDist = Infinity;
+    nodes.forEach((n, idx) => {
+      const r = n.getBoundingClientRect();
+      if (!pointInRect(cx, cy, r, pad)) return;
+      const d = Math.hypot(cx - (r.left + r.width / 2), cy - (r.top + r.height / 2));
+      if (d < bestDist) { bestDist = d; bestIdx = idx; }
+    });
+    return bestIdx;
+  }
+
+  function renderGhostAt(ghost, attachItem, cx, cy, isOverChat) {
+    if (ghost.hidden) {
+      const lineCls = POS_LINE[attachItem.slot] || "mf";
+      ghost.className = "drag-player-ghost";
+      ghost.replaceChildren(
+        attachItem.slot ? el("span", { class: `pos-${lineCls}`, text: attachItem.slot }) : null,
+        attachItem.chipText || attachItem.label,
+      );
+      ghost.hidden = false;
+    }
+    ghost.classList.toggle("is-over", isOverChat);
+    ghost.style.transform = reducedMotion.matches
+      ? `translate3d(${cx}px, ${cy}px, 0) translate(-50%, -120%)`
+      : `translate3d(${cx}px, ${cy}px, 0) translate(-50%, -120%) ${isOverChat ? "scale(1.04)" : "rotate(-2deg)"}`;
+  }
+
+  function hideDragGhostSoon(ghost, snapBack = false) {
+    clearTimeout(dragGhostTimer);
+    if (!ghost || ghost.hidden) return;
+    if (snapBack) {
+      ghost.classList.add("leaving");
+      dragGhostTimer = setTimeout(() => {
+        ghost.hidden = true;
+        ghost.className = "drag-player-ghost";
+        ghost.style.transform = "";
+        ghost.replaceChildren();
+      }, 140);
+    } else {
+      ghost.hidden = true;
+      ghost.className = "drag-player-ghost";
+      ghost.style.transform = "";
+      ghost.replaceChildren();
+    }
+  }
+
+  function wireStarterPointerDrag(node, i, origPx, origPy, badge) {
+    const slot = state.slots[i];
+    const isGk = slot.code === 0;
+    const origLabel = slot.slot;
+    const origLine = POS_LINE[origLabel] || "mf";
+    const origOvr = slot.player ? (slot.player.final_ovr != null ? slot.player.final_ovr : slot.player.ovr) : null;
+
+    node.addEventListener("pointerdown", (ev) => {
+      if (!ev.isPrimary || (ev.pointerType === "mouse" && ev.button !== 0)) return;
+      if (ev.target.closest(".sm-slot-rm, .sm-gr-btn, .sm-season-btn")) return;
+
+      const x0 = ev.clientX;
+      const y0 = ev.clientY;
+      const pointerId = ev.pointerId;
+      const initRect = node.getBoundingClientRect();
+      const grabDx = x0 - (initRect.left + initRect.width / 2);
+      const grabDy = y0 - (initRect.top + initRect.height / 2);
+      const attachItem = buildAttachFromSlot(slot, i);
+      const otherOccupied = new Set(
+        state.slots.filter((_, j) => j !== i).map((s) => String(s.slot || "").toLowerCase()),
+      );
+      const ghost = ensureSmDragGhost();
+      let active = false;
+      let overChat = false;
+      let overSubIdx = null;
+      let inPitch = true;
+      let activeZone = null;
+      let swapIdx = null;
+      let finalNx = slot.x ?? pxToNexonX(origPx);
+      let finalNy = slot.y ?? (100 - pyToNexonTop(origPy));
+
+      const setBadgePreview = (slotName, ovrVal) => {
+        if (!badge) return;
+        const lc = POS_LINE[slotName] || "mf";
+        const bEl = badge.querySelector("b");
+        if (bEl) { bEl.className = `pos-${lc}`; bEl.textContent = slotName; }
+        const ovrEl = badge.querySelector("span");
+        if (ovrEl && ovrVal != null) ovrEl.textContent = String(ovrVal);
+      };
+
+      const startDrag = () => {
+        active = true;
+        clearTimeout(dragGhostTimer);
+        document.body.classList.add("is-dragging-player");
+        setChatDropVisual(true, false);
+      };
+
+      const clearTransient = () => {
+        node.classList.remove("is-free-dragging", "dragging-src");
+        pitchBox.querySelectorAll(".sm-slot.is-swap-target").forEach((n) => n.classList.remove("is-swap-target"));
+        subsBox.querySelectorAll(".sm-sub-slot.is-drag-over").forEach((n) => n.classList.remove("is-drag-over"));
+        zoneHighlight.hidden = true;
+        zoneHighlight.classList.remove("is-swap");
+        setChatDropVisual(false, false);
+        document.body.classList.remove("is-dragging-player");
+      };
+
+      const onMove = (me) => {
+        if (me.pointerId !== pointerId) return;
+        const cx = me.clientX;
+        const cy = me.clientY;
+        if (!active && Math.hypot(cx - x0, cy - y0) < 6) return;
+        if (!active) startDrag();
+
+        const chatTarget = chatOpen ? chatOverlay : backToChatBtn;
+        overChat = pointInRect(cx, cy, chatTarget.getBoundingClientRect(), 12);
+        const subNodes = [...subsBox.querySelectorAll(".sm-sub-slot")];
+        overSubIdx = findHitInNodes(subNodes, cx, cy, 4);
+        const pitchRect = pitchBox.getBoundingClientRect();
+        inPitch = !overChat && overSubIdx == null && pointInRect(cx, cy, pitchRect, 10);
+
+        subsBox.querySelectorAll(".sm-sub-slot").forEach((n, si) => n.classList.toggle("is-drag-over", si === overSubIdx));
+        setChatDropVisual(true, overChat);
+
+        if (inPitch && !isGk && pitchRect.width > 0 && pitchRect.height > 0) {
+          hideDragGhostSoon(ghost, false);
+          node.classList.remove("dragging-src");
+          node.classList.add("is-free-dragging");
+
+          const cardCx = cx - grabDx;
+          const cardCy = cy - grabDy;
+          const rawPx = ((cardCx - pitchRect.left) / pitchRect.width) * 100;
+          const rawPy = ((cardCy - pitchRect.top) / pitchRect.height) * 100;
+          const px = Math.max(nexonXToPx(4), Math.min(nexonXToPx(96), rawPx));
+          const py = Math.max(nexonYToPy(100), Math.min(nexonYToPy(0), rawPy));
+          node.style.left = `${px.toFixed(2)}%`;
+          node.style.top = `${py.toFixed(2)}%`;
+
+          finalNx = pxToNexonX(px);
+          const nTop = pyToNexonTop(py);
+          finalNy = 100 - nTop;
+
+          activeZone = resolvePitchZone(finalNx, nTop, activeZone?.id || origLabel.toLowerCase(), otherOccupied);
+
+          // 다른 선수 카드 박스 위거나, 같은 포지션 슬롯이 이미 있으면 자리만 유지한 채 선수만 교체
+          const slotNodes = [...pitchBox.querySelectorAll(".sm-slot")];
+          let directSwap = null;
+          let minD = Infinity;
+          slotNodes.forEach((otherEl, j) => {
+            if (j === i || state.slots[j]?.code === 0) return;
+            const r = otherEl.getBoundingClientRect();
+            if (!pointInRect(cx, cy, r, 6) && !pointInRect(cardCx, cardCy, r, 4)) return;
+            const d = Math.hypot(cardCx - (r.left + r.width / 2), cardCy - (r.top + r.height / 2));
+            if (d < minD) { minD = d; directSwap = j; }
+          });
+          if (directSwap != null) {
+            swapIdx = directSwap;
+          } else if (activeZone) {
+            const dupIdx = state.slots.findIndex((s, j) => j !== i && s.code !== 0 && s.slot === activeZone.slot);
+            swapIdx = dupIdx >= 0 ? dupIdx : null;
+          } else {
+            swapIdx = null;
+          }
+
+          const targetSlot = swapIdx != null ? state.slots[swapIdx] : null;
+          const displayZone = targetSlot
+            ? (PITCH_ZONES.find((z) => z.slot === targetSlot.slot) || activeZone)
+            : activeZone;
+
+          slotNodes.forEach((otherEl, j) => otherEl.classList.toggle("is-swap-target", j === swapIdx));
+          if (displayZone) {
+            const zoneLabel = targetSlot ? targetSlot.slot : displayZone.slot;
+            zoneHighlight.hidden = false;
+            zoneHighlight.classList.toggle("is-swap", swapIdx != null);
+            zoneHighlight.style.left = `${nexonXToPx(displayZone.left).toFixed(2)}%`;
+            zoneHighlight.style.top = `${nexonTopToPy(displayZone.top).toFixed(2)}%`;
+            zoneHighlight.style.width = `${(displayZone.width * 0.88).toFixed(2)}%`;
+            zoneHighlight.style.height = `${(displayZone.height * 0.67).toFixed(2)}%`;
+            zoneHighlight.textContent = swapIdx != null ? `${zoneLabel} 교체` : zoneLabel;
+            const previewOvr = slot.player ? slotOvrForGrade(slot.player, zoneLabel, slot.player.grade) : null;
+            setBadgePreview(zoneLabel, previewOvr);
+          }
+        } else {
+          // 피치 밖 / GK / 채팅방 또는 후보 위: 떠다니는 고스트로 전환
+          node.style.left = `${origPx}%`;
+          node.style.top = `${origPy}%`;
+          node.classList.remove("is-free-dragging");
+          node.classList.add("dragging-src");
+          zoneHighlight.hidden = true;
+          pitchBox.querySelectorAll(".sm-slot.is-swap-target").forEach((n) => n.classList.remove("is-swap-target"));
+          setBadgePreview(origLabel, origOvr);
+          activeZone = null;
+          swapIdx = null;
+          renderGhostAt(ghost, attachItem, cx, cy, overChat);
+        }
+      };
+
+      const finish = (commitDrop) => {
+        removeEventListener("pointermove", onMove);
+        removeEventListener("pointerup", onUp);
+        removeEventListener("pointercancel", onCancel);
+        removeEventListener("keydown", onKey);
+        removeEventListener("blur", onBlur);
+        if (!active) return;
+        suppressClickUntil = performance.now() + 260;
+        clearTransient();
+
+        if (!commitDrop) {
+          hideDragGhostSoon(ghost, true);
+          renderPitch();
+          return;
+        }
+        if (overChat) {
+          hideDragGhostSoon(ghost, true);
+          attachSmItem(attachItem);
+          renderPitch();
+          if (!chatOpen) setChatOpen(true);
+          setTimeout(() => chatInput.focus(), 40);
+          return;
+        }
+        if (overSubIdx != null) {
+          hideDragGhostSoon(ghost, false);
+          swapTargets({ type: "starter", index: i }, { type: "sub", index: overSubIdx });
+          return;
+        }
+        if (inPitch && !isGk && activeZone) {
+          hideDragGhostSoon(ghost, false);
+          if (swapIdx != null) {
+            swapTargets({ type: "starter", index: i }, { type: "starter", index: swapIdx });
+            return;
+          }
+          const nextSlots = state.slots.map((s) => ({ ...s, player: s.player ? { ...s.player } : null }));
+          const curP = nextSlots[i].player;
+          nextSlots[i] = {
+            ...nextSlots[i],
+            slot: activeZone.slot,
+            code: activeZone.code,
+            x: Math.round(finalNx * 10) / 10,
+            y: Math.round(finalNy * 10) / 10,
+            player: curP ? refreshPlayerStats(curP, activeZone.slot, activeZone.code, curP.grade) : null,
+          };
+          const nextFm = calcFormationFromSlots(nextSlots, state.formation);
+          selectedTarget = { type: "starter", index: i };
+          commitState({ ...state, formation: nextFm, slots: nextSlots });
+          return;
+        }
+        hideDragGhostSoon(ghost, true);
+        renderPitch();
+      };
+
+      const onUp = (ue) => { if (ue.pointerId === pointerId) finish(true); };
+      const onCancel = (ce) => { if (ce.pointerId === pointerId) finish(false); };
+      const onKey = (ke) => { if (ke.key === "Escape") finish(false); };
+      const onBlur = () => finish(false);
+
+      addEventListener("pointermove", onMove);
+      addEventListener("pointerup", onUp);
+      addEventListener("pointercancel", onCancel);
+      addEventListener("keydown", onKey);
+      addEventListener("blur", onBlur);
+    });
+  }
+
+  function wireFloatingSourceDrag(elNode, attachItem, onDropToPitch, onDropToSub) {
+    elNode.addEventListener("pointerdown", (ev) => {
+      if (!ev.isPrimary || (ev.pointerType === "mouse" && ev.button !== 0)) return;
+      if (ev.target.closest(".sm-slot-rm, .sm-gr-btn, .sm-season-btn, .sm-card-acts button")) return;
+
+      const x0 = ev.clientX;
+      const y0 = ev.clientY;
+      const pointerId = ev.pointerId;
+      const ghost = ensureSmDragGhost();
+      let active = false;
+      let overChat = false;
+      let overPitchIdx = null;
+      let overSubIdx = null;
+
+      const clearTransient = () => {
+        elNode.classList.remove("dragging-src");
+        pitchBox.querySelectorAll(".sm-slot.is-drag-over").forEach((n) => n.classList.remove("is-drag-over"));
+        subsBox.querySelectorAll(".sm-sub-slot.is-drag-over").forEach((n) => n.classList.remove("is-drag-over"));
+        setChatDropVisual(false, false);
+        document.body.classList.remove("is-dragging-player");
+      };
+
+      const onMove = (me) => {
+        if (me.pointerId !== pointerId) return;
+        const cx = me.clientX;
+        const cy = me.clientY;
+        if (!active && Math.hypot(cx - x0, cy - y0) < 6) return;
+        if (!active) {
+          active = true;
+          clearTimeout(dragGhostTimer);
+          elNode.classList.add("dragging-src");
+          document.body.classList.add("is-dragging-player");
+          setChatDropVisual(true, false);
+        }
+        const chatTarget = chatOpen ? chatOverlay : backToChatBtn;
+        overChat = pointInRect(cx, cy, chatTarget.getBoundingClientRect(), 12);
+        const slotNodes = [...pitchBox.querySelectorAll(".sm-slot")];
+        const subNodes = [...subsBox.querySelectorAll(".sm-sub-slot")];
+        overPitchIdx = overChat ? null : findHitInNodes(slotNodes, cx, cy, 8);
+        overSubIdx = overChat || overPitchIdx != null ? null : findHitInNodes(subNodes, cx, cy, 4);
+        slotNodes.forEach((n, idx) => n.classList.toggle("is-drag-over", idx === overPitchIdx));
+        subNodes.forEach((n, idx) => n.classList.toggle("is-drag-over", idx === overSubIdx));
+        setChatDropVisual(true, overChat);
+        renderGhostAt(ghost, attachItem, cx, cy, overChat);
+      };
+
+      const finish = (commitDrop) => {
+        removeEventListener("pointermove", onMove);
+        removeEventListener("pointerup", onUp);
+        removeEventListener("pointercancel", onCancel);
+        removeEventListener("keydown", onKey);
+        removeEventListener("blur", onBlur);
+        if (!active) return;
+        suppressClickUntil = performance.now() + 260;
+        clearTransient();
+        hideDragGhostSoon(ghost, true);
+
+        if (!commitDrop) return;
+        if (overChat) {
+          attachSmItem(attachItem);
+          if (!chatOpen) setChatOpen(true);
+          setTimeout(() => chatInput.focus(), 40);
+        } else if (overPitchIdx != null) {
+          onDropToPitch?.(overPitchIdx);
+        } else if (overSubIdx != null) {
+          onDropToSub?.(overSubIdx);
+        }
+      };
+
+      const onUp = (ue) => { if (ue.pointerId === pointerId) finish(true); };
+      const onCancel = (ce) => { if (ce.pointerId === pointerId) finish(false); };
+      const onKey = (ke) => { if (ke.key === "Escape") finish(false); };
+      const onBlur = () => finish(false);
+
+      addEventListener("pointermove", onMove);
+      addEventListener("pointerup", onUp);
+      addEventListener("pointercancel", onCancel);
+      addEventListener("keydown", onKey);
+      addEventListener("blur", onBlur);
+    });
+  }
+
+  // --- Rendering Left Squad Side ---
+  // 공식 스쿼드메이커 윗줄처럼 팀컬러 | 급여 | OVR | 가치를 한 줄로. 숫자는 바뀔 때 오도미터처럼 굴러간다
+  const TC_GLYPH = {
+    aff: '<path d="M6 21V4"/><path d="M6 4h11l-2.5 4L17 12H6"/>',
+    enh: '<path d="M12 18V6"/><path d="m6.5 11.5 5.5-5.5 5.5 5.5"/><path d="M6 21h12"/>',
+    rel: '<circle cx="9" cy="12" r="4.5"/><circle cx="15" cy="12" r="4.5"/>',
+  };
+  const tierOf = (g) => (g >= 11 ? "platinum" : g >= 8 ? "gold" : g >= 5 ? "silver" : "bronze");
+  const sumVals = { sal: el("b", { class: "v" }), ovr: el("b", { class: "v" }), price: el("b", { class: "v" }) };
+  const tcBox = el("div", { class: "sm-sum-tcs" });
+  const sumCell = (k, body) => el("div", { class: "sm-sum-cell" }, el("span", { class: "k", text: k }), body);
+  summaryBox.append(sumCell("팀컬러", tcBox), sumCell("급여", sumVals.sal), sumCell("OVR", sumVals.ovr), sumCell("스쿼드 가치", sumVals.price));
+
+  function setOdo(node, text) {
+    const was = node.dataset.v;
+    if (was === text) return;
+    node.dataset.v = text;
+    const moving = was != null && /\d/.test(text) && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+    node.replaceChildren(moving ? roll(text, was) : text);
+  }
+
+  function renderSummary() {
+    const t = state.totals || {};
+    const det = state.team_colors_detail || {};
+    const tc = (kind, label, cur, near) => {
+      const members = cur?.member_indices || near?.member_indices;
+      let art = null;
+      if (cur && kind === "aff") {
+        const path = meta.team_color_icons?.[cur.kind === "nation" ? `${cur.name}(국가)` : cur.name];
+        if (path) art = el("img", { src: `${IMG}/${path}`, alt: "", loading: "lazy", onerror() { this.replaceWith(el("span", { class: "sm-tc-initial", text: cur.name.slice(0, 1) })); } });
+        else art = el("span", { class: "sm-tc-initial", text: cur.name.slice(0, 1) });
+      } else if (cur && kind === "enh") {
+        art = el("span", { class: `gr ${tierOf(cur.min_grade)}`, text: String(cur.min_grade) });
+      }
+      const b = el("button", {
+        type: "button",
+        class: "sm-tc-ic" + (cur ? " on" : ""),
+        ariaLabel: cur ? `${label}팀컬러 ${cur.name} ${cur.count}명` : `${label}팀컬러 미적용`,
+        title: cur ? `${label}팀컬러 · ${cur.name} (${cur.count}명)`
+          : near ? `${label}팀컬러 · 근접 ${near.name} (${near.count}/${near.min_players})` : `${label}팀컬러 미적용`,
+      });
+      if (!art) b.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${TC_GLYPH[kind]}</svg>`;
+      else b.append(art);
+      b.append(el("small", { text: cur ? String(cur.count) : "0" }));
+      if (members?.length) {
+        b.addEventListener("pointerenter", () => applyTcHighlight(members));
+        b.addEventListener("pointerleave", () => applyTcHighlight([]));
+      }
+      b.addEventListener("click", () => setLeftTab("teamcolor"));
+      return b;
+    };
+    tcBox.replaceChildren(
+      tc("aff", "소속", det.affiliation?.current),
+      tc("enh", "강화", det.enhance?.current),
+      tc("rel", "특성", det.relation?.current, det.relation?.near?.[0]),
+    );
+    setOdo(sumVals.sal, `${t.total_salary || 0}/${t.salary_cap || SALARY_CAP}`);
+    sumVals.sal.classList.toggle("is-over", !!t.over_salary);
+    setOdo(sumVals.ovr, t.avg_ovr != null ? String(Math.round(t.avg_ovr)) : "–");
+    setOdo(sumVals.price, (t.filled || t.subs_filled) ? t.total_price : "–");
+  }
+
+  function applyTcHighlight(indices) {
+    tcHighlightIndices = new Set(indices || []);
+    pitchBox.querySelectorAll(".sm-slot").forEach((n, idx) => {
+      n.classList.toggle("is-tc-hl", tcHighlightIndices.has(idx));
+    });
+  }
+
+  // 경기장 카드: 강화 배지를 누르면 강화 메뉴, 시즌 아이콘을 누르면 시즌 바꾸기, 올리면 오른쪽 위에 ✕
+  function wireCardControls(node, loc, seasonIcon, removeLabel) {
+    const pw = node.querySelector(".pw");
+    const gr = pw?.querySelector(".gr");
+    if (gr) {
+      gr.classList.add("sm-gr-btn");
+      gr.role = "button";
+      gr.tabIndex = 0;
+      gr.title = "강화 바꾸기";
+      const openIt = (ev) => { ev.stopPropagation(); openGradeMenu(gr, loc); };
+      gr.addEventListener("click", openIt);
+      gr.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); openIt(ev); } });
+    }
+    if (seasonIcon) {
+      seasonIcon.classList.add("sm-season-btn");
+      seasonIcon.title = "시즌 바꾸기";
+      seasonIcon.addEventListener("click", (ev) => { ev.stopPropagation(); openPlayerDetailModal(loc, "seasons"); });
+    }
+    const rm = el("button", { type: "button", class: "sm-slot-rm", text: "✕", ariaLabel: removeLabel, title: "빼기" });
+    rm.addEventListener("click", (ev) => { ev.stopPropagation(); setPlayerAt(loc, () => null); });
+    pw?.append(rm);
+  }
+
+  // loc 자리의 선수를 fn(선수)로 바꾼다 (null이면 비움)
+  function setPlayerAt(loc, fn) {
+    swapSource = null;
+    if (loc.type === "sub") {
+      const nextSubs = state.subs.map((s) => ({ ...s }));
+      nextSubs[loc.index] = { ...nextSubs[loc.index], player: fn(nextSubs[loc.index].player, null) };
+      commitState({ ...state, subs: nextSubs });
+    } else {
+      const nextSlots = state.slots.map((s) => ({ ...s }));
+      nextSlots[loc.index] = { ...nextSlots[loc.index], player: fn(nextSlots[loc.index].player, nextSlots[loc.index]) };
+      commitState({ ...state, slots: nextSlots });
+    }
+  }
+
+  function openGradeMenu(anchor, loc) {
+    const cur = loc.type === "sub" ? state.subs[loc.index]?.player : state.slots[loc.index]?.player;
+    if (!cur) return;
+    openGradePicker(anchor, cur.grade || 8, (g) => setPlayerAt(loc, (p, slot) => (
+      slot ? refreshPlayerStats(p, slot.slot, slot.code, g)
+        : refreshPlayerStats(p, (p.main_position || "ST").toUpperCase(), p.code ?? 25, g)
+    )));
+  }
+
+  // 경기장·검색 목록이 같이 쓰는 강화 단계 선택 (+1~+13)
+  function openGradePicker(anchor, grade, onPick) {
+    const r = anchor.getBoundingClientRect();
+    const menu = dynamicMenu({
+      label: `+${grade}`,
+      options: gradeOptions,
+      value: grade,
+      columns: 4,
+      width: 200,
+      floating: true,
+      ariaLabel: "강화 단계",
+      onChange: onPick,
+    });
+    menu.style.left = `${Math.max(8, Math.min(r.left - 4, innerWidth - 212))}px`;
+    menu.style.top = `${Math.max(8, Math.min(r.top - 4, innerHeight - 220))}px`;
+    document.body.append(menu);
+  }
+
+  function renderPitch() {
+    zoneHighlight.hidden = true;
+    zoneHighlight.classList.remove("is-swap");
+    // 포메이션 변경 등으로 자리가 옮겨지면 같은 선수 카드가 예전 위치에서 새 위치로 미끄러지게 (FLIP)
+    const oldPos = new Map();
+    pitchBox.querySelectorAll(".sm-slot").forEach((n) => {
+      const r = n.getBoundingClientRect();
+      if (r.width) oldPos.set(n.dataset.flipKey, [r.left, r.top]);
+      n.remove();
+    });
+    state.slots.forEach((slot, i) => {
+      const isGk = slot.code === 0;
+      const [px, py] = (slot.x != null && slot.y != null)
+        ? [nexonXToPx(slot.x), nexonYToPy(slot.y, isGk)]
+        : (POS[slot.code] || [50, 50]);
+      const p = slot.player;
+      const lineCls = POS_LINE[slot.slot] || "mf";
+      const isSelected = selectedTarget.type === "starter" && selectedTarget.index === i;
+      const isSwapSrc = swapSource?.type === "starter" && swapSource.index === i;
+      const cls = [
+        "pp",
+        "sm-slot",
+        p ? "is-filled" : "is-empty",
+        isSelected ? "is-selected" : "",
+        isSwapSrc ? "is-swap-src" : "",
+        aiUpdatedIndices.has(i) ? "is-ai-updated" : "",
+        tcHighlightIndices.has(i) ? "is-tc-hl" : "",
+      ].filter(Boolean).join(" ");
+
+      const node = el("div", {
+        class: cls,
+        style: `left:${px}%;top:${py}%`,
+        tabIndex: 0,
+        role: "button",
+        ariaLabel: p ? `${slot.slot} ${p.season || ""} ${p.name} ${p.grade}강` : `${slot.slot} 빈 자리`,
+      });
+
+      let badge = null;
+      if (p) {
+        const short = (p.name || "?").trim().split(" ").pop();
+        const sIcon = p.season_img ? el("img", { src: p.season_img, alt: "", loading: "lazy", onerror() { this.remove(); } }) : null;
+        const dispOvr = p.final_ovr != null ? p.final_ovr : p.ovr;
+        badge = el("span", { class: "sm-slot-pill" },
+          el("b", { class: `pos-${lineCls}`, text: slot.slot }),
+          dispOvr != null ? el("span", { text: String(dispOvr) }) : null,
+        );
+        node.append(photo(p, { showSalary: true }), el("div", { class: "nm" }, sIcon, short), badge);
+        wireCardControls(node, { type: "starter", index: i }, sIcon, `${slot.slot} 비우기`);
+        // 정보 말풍선은 OVR 표시에만 (사진에 올리면 ✕만 보이게)
+        hover(badge, () => playerTip({ ...p, position: slot.code, ovr: dispOvr }, () => ""), { showOnClick: false });
+      } else {
+        const circle = el("div", { class: "sm-empty-circle" }, el("span", { class: "sm-empty-plus", text: "+" }));
+        badge = el("span", { class: "sm-slot-pill is-empty" }, el("b", { class: `pos-${lineCls}`, text: slot.slot }));
+        node.append(circle, badge);
+      }
+
+      wireStarterPointerDrag(node, i, px, py, badge);
+
+      node.addEventListener("click", () => {
+        if (performance.now() < suppressClickUntil) return;
+        const clicked = { type: "starter", index: i };
+        if (swapSource) {
+          if (swapSource.type === "starter" && swapSource.index === i) { swapSource = null; renderSquadSide(); }
+          else swapTargets(swapSource, clicked);
+          return;
+        }
+        selectedTarget = clicked;
+        renderPitch();
+        renderSubs();
+        updateTargetBadge();
+      });
+
+      node.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); node.click(); }
+      });
+
+      node.dataset.flipKey = p ? `p:${p.sp_id}` : `e:${i}`;
+      pitchBox.append(node);
+    });
+    if (!oldPos.size || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    pitchBox.querySelectorAll(".sm-slot").forEach((n) => {
+      const from = oldPos.get(n.dataset.flipKey);
+      if (!from) return;
+      const r = n.getBoundingClientRect();
+      const dx = from[0] - r.left, dy = from[1] - r.top;
+      if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
+      n.animate({ translate: [`${dx}px ${dy}px`, "0 0"] }, { duration: 560, easing: "cubic-bezier(.22, 1.18, .36, 1)" });
+    });
+  }
+
+  function renderSubs() {
+    const filledSubs = state.subs.filter((s) => s.player).length;
+    const row = el("div", { class: "sm-subs-row" });
+
+    state.subs.forEach((sub, i) => {
+      const p = sub.player;
+      const isSelected = selectedTarget.type === "sub" && selectedTarget.index === i;
+      const isSwapSrc = swapSource?.type === "sub" && swapSource.index === i;
+      const cardCls = ["sm-sub-slot", p ? "is-filled" : "is-empty", isSelected ? "is-selected" : "", isSwapSrc ? "is-swap-src" : ""].filter(Boolean).join(" ");
+      const slotEl = el("div", { class: cardCls, tabIndex: 0, role: "button", ariaLabel: p ? `후보 ${i + 1} ${p.name}` : `후보 ${i + 1} 빈 자리` });
+
+      if (p) {
+        slotEl.append(
+          photo(p, { showSalary: false }),
+          el("div", { class: "sm-sub-name", text: (p.name || "?").trim().split(" ").pop() }),
+          el("div", { class: "sm-sub-meta", text: `${p.main_position || "SUB"} · ${p.ovr ?? "-"}` }),
+        );
+        wireCardControls(slotEl, { type: "sub", index: i }, null, `후보 ${i + 1} 비우기`);
+      } else {
+        slotEl.append(el("span", { class: "sm-sub-plus", text: "+" }), el("span", { class: "sm-sub-lbl", text: `후보 ${i + 1}` }));
+      }
+
+      wireFloatingSourceDrag(
+        slotEl,
+        buildAttachFromSub(sub, i),
+        (pitchIdx) => swapTargets({ type: "sub", index: i }, { type: "starter", index: pitchIdx }),
+        (subIdx) => { if (subIdx !== i) swapTargets({ type: "sub", index: i }, { type: "sub", index: subIdx }); },
+      );
+
+      slotEl.addEventListener("click", () => {
+        if (performance.now() < suppressClickUntil) return;
+        const clicked = { type: "sub", index: i };
+        if (swapSource) {
+          if (swapSource.type === "sub" && swapSource.index === i) { swapSource = null; renderSquadSide(); }
+          else swapTargets(swapSource, clicked);
+          return;
+        }
+        selectedTarget = clicked;
+        renderPitch();
+        renderSubs();
+        updateTargetBadge();
+      });
+
+      row.append(slotEl);
+    });
+
+    benchLabel.textContent = `후보 선수 ${filledSubs}/${BENCH_COUNT}`;
+    subsBox.replaceChildren(row);
+  }
+
+  function renderTeamColorsView() {
+    const det = state.team_colors_detail;
+    if (!det) {
+      tcSubView.replaceChildren(el("p", { class: "stat", text: "선발 선수를 배치하면 소속·강화·특성 팀컬러가 계산돼요." }));
+      return;
+    }
+    const aff = det.affiliation || { active: [], near: [], selected: null };
+    const enh = det.enhance || { active: [] };
+    const rel = det.relation || { active: [], near: [], selected: null };
+
+    const iconOf = (it) => meta.team_color_icons?.[it.kind === "nation" ? `${it.name}(국가)` : it.name];
+    const mark = (kind, it) => { // 팀 마크: 소속=엠블럼·국기, 강화=등급 배지, 특성=기본 그림
+      if (kind === "enh") return el("span", { class: `gr sm-tc-mark-gr ${tierOf(it.min_grade)}`, text: String(it.min_grade) });
+      const path = kind === "aff" ? iconOf(it) : null;
+      if (path) return el("img", { class: "sm-tc-mark", src: `${IMG}/${path}`, alt: "", loading: "lazy", onerror() { this.replaceWith(el("span", { class: "sm-tc-mark sm-tc-initial", text: it.name.slice(0, 1) })); } });
+      const g = el("span", { class: "sm-tc-mark sm-tc-glyph" });
+      g.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${TC_GLYPH[kind]}</svg>`;
+      return g;
+    };
+    const effectLines = (it) => (it.effects && it.effects.length ? it.effects : (it.bonus ? [`전체 능력치 +${it.bonus}`] : []));
+    // 위쪽 세 칸: 마크 · 이름 · 받는 능력치 (여러 개가 발동하면 아래에서 골라 바꾼다)
+    const hero = (label, kind, cur, list, selectedName, onSelect, emptyText) => {
+      const box = el("div", { class: "sm-tc-box " + (kind === "aff" ? "sm-tc-main" : "sm-tc-side") }, el("h4", { text: label }));
+      if (!cur) { box.append(el("p", { class: "sm-tc-empty", text: emptyText })); return box; }
+      const next = cur.next_players ? `${cur.next_players}명이면 ${cur.next_bonus != null ? `전체 능력치 +${cur.next_bonus}` : "다음 단계"}` : "";
+      box.append(
+        el("div", { class: "sm-tc-hero" },
+          mark(kind, cur),
+          el("strong", { class: "sm-tc-name", text: cur.name }),
+          el("span", { class: "sm-tc-count", text: cur.min_players ? `${cur.count}/${cur.min_players}명` : `${cur.count}명` }),
+        ),
+        el("ul", { class: "sm-tc-eff" }, ...effectLines(cur).map((t2) => el("li", { text: t2 }))),
+      );
+      if (next) box.append(el("p", { class: "sm-tc-next", text: next }));
+      if (onSelect && list.length > 1) {
+        box.append(el("div", { class: "sm-tc-alts" }, ...list.map((it) => {
+          const b = el("button", { type: "button", class: "sm-tc-alt" + (it.name === selectedName ? " on" : ""), text: it.name, title: effectLines(it).join(" · ") });
+          b.addEventListener("click", () => onSelect(it));
+          return b;
+        })));
+      }
+      return box;
+    };
+    // 근접한 팀컬러: 누르면 챗봇 입력창에 태그로 붙고 "어떻게 하면 만족시킬까?"를 물어볼 수 있다
+    // 소속이 11명으로 덜 찼으면 가장 11명에 가까운 소속 하나, 11명 소속이 있으면 소속은 빼고 강화(5·8장 목표)·특성 중 가까운 3개
+    const affFull = (aff.active || []).some((x) => x.count >= 11);
+    const affAll = affFull ? [] : [...(aff.active || []), ...(aff.near || [])].sort((x, y) => y.count - x.count);
+    const nearItems = [];
+    if (affAll.length) {
+      const it = affAll[0];
+      const need = it.next_players || 3;
+      nearItems.push({ ...it, _k: "aff", min_players: need, need_more: need - it.count, effects: it.next_bonus ? [`${need}명이면 전체 능력치 +${it.next_bonus}`] : [] });
+    } else {
+      const cands = [];
+      for (const [name, g] of [["백금 (11강+)", 11], ["금카 (8강+)", 8], ["은카 (5강+)", 5]]) {
+        const cnt = state.slots.filter((sl) => sl.player && Number(sl.player.grade || 1) >= g).length;
+        if (cnt === 0 || cnt >= 8) continue;
+        const need = cnt >= 5 ? 8 : 5;
+        cands.push({ _k: "enh", name, min_grade: g, count: cnt, min_players: need, need_more: need - cnt, effects: [`${need}명이면 전체 능력치 +${need === 8 ? (g === 11 ? 5 : g === 8 ? 4 : 3) : (g === 11 ? 3 : g === 8 ? 2 : 1)}`] });
+      }
+      for (const it of rel.near || []) cands.push({ ...it, _k: "rel" });
+      cands.sort((x, y) => x.need_more - y.need_more || y.count - x.count);
+      nearItems.push(...cands.slice(0, 3));
+    }
+    const nearBox = el("div", { class: "sm-tc-box sm-tc-side" }, el("h4", { text: "근접한 팀컬러" }));
+    if (!nearItems.length) nearBox.append(el("p", { class: "sm-tc-empty", text: "조금만 더 채우면 발동하는 팀컬러가 아직 없어요." }));
+    else {
+      const list = el("div", { class: "sm-tc-near-list" });
+      for (const it of nearItems) {
+        const total = it.min_players;
+        const eff = effectLines(it);
+        const b = el("button", { type: "button", class: "sm-tc-near", title: `${it.name} — 챗봇에 붙이기` },
+          mark(it._k, it),
+          el("span", { class: "sm-tc-near-main" },
+            el("strong", { text: it.name }),
+            el("small", { text: `${it.count}/${total}명 · ${it.need_more || total - it.count}명 더 필요${eff.length ? ` · ${eff.join(", ")}` : (it.next_bonus ? ` · 전체 능력치 +${it.next_bonus}` : "")}` }),
+          ),
+        );
+        b.addEventListener("click", () => attachNearTeamColor(it, total, eff));
+        list.append(b);
+      }
+      nearBox.append(list, el("p", { class: "sm-tc-hint", text: "눌러서 챗봇에 붙이고 만족시키는 방법을 물어보세요." }));
+    }
+
+    tcSubView.replaceChildren(
+      el("div", { class: "sm-tc-grid" },
+        hero("소속 팀컬러", "aff", aff.current || (aff.active || [])[0], aff.active || [], aff.selected,
+          null, "3명 이상 같은 클럽·국가·스페셜 선수가 있으면 발동해요."),
+        hero("강화 팀컬러", "enh", enh.current, enh.active || [], null, null, "5강 이상 선발 5명부터 강화 팀컬러가 적용돼요."),
+        hero("특성 팀컬러", "rel", rel.current || (rel.active || [])[0], rel.active || [], rel.selected,
+          (it) => commitState({ ...state, selected_rel: it.name }), "현재 선발에서 발동된 특성 팀컬러가 없어요."),
+        nearBox,
+      ),
+    );
+  }
+
+  // 근접한 팀컬러를 챗봇 입력창에 태그로 붙인다 (선수 첨부와 같은 칩)
+  function attachNearTeamColor(it, total, eff) {
+    const members = (it.member_indices || []).map((i) => state.slots[i]?.player?.name).filter(Boolean);
+    const lbl = `[근접한 팀케미] ${it.name}`;
+    attachSmItem({
+      _key: `tcnear:${it.name}`, label: lbl, chipText: lbl,
+      tc_near: true, name: it.name, count: it.count, need_total: total, need_more: it.need_more || total - it.count,
+      effects: eff, members,
+    });
+    if (!chatOpen) setChatOpen(true);
+    if (!chatInput.value.trim()) chatInput.value = "을(를) 만족시키고 싶은데 어떻게 하는 게 좋을까?";
+    chatInput.dispatchEvent(new Event("input"));
+    chatInput.focus();
+    chatInput.setSelectionRange(0, 0);
+  }
+
+  function loadVault() {
+    try { return JSON.parse(localStorage.getItem(VAULT_KEY) || "[]"); } catch { return []; }
+  }
+  function saveVaultList(list) {
+    try { localStorage.setItem(VAULT_KEY, JSON.stringify(list.slice(0, 20))); } catch {}
+  }
+
+  function renderVaultView() {
+    const list = loadVault();
+    const saveNowBtn = el("button", { type: "button", class: "sm-act sm-act-primary", text: "현재 스쿼드 보관함에 저장" });
+    saveNowBtn.addEventListener("click", () => {
+      const entry = {
+        id: Date.now().toString(36),
+        title: state.title || `스쿼드 ${state.formation}`,
+        formation: state.formation,
+        filled: state.totals?.filled || 0,
+        subs_filled: state.totals?.subs_filled || 0,
+        total_salary: state.totals?.total_salary || 0,
+        avg_ovr: state.totals?.avg_ovr || null,
+        total_price: state.totals?.total_price || "0 BP",
+        saved_at: new Date().toLocaleString("ko-KR", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }),
+        snapshot: cloneState(),
+      };
+      saveVaultList([entry, ...list]);
+      renderVaultView();
+    });
+
+    const rows = list.map((item) => {
+      const loadBtn = el("button", { type: "button", class: "sm-ins-btn", text: "불러오기" });
+      loadBtn.addEventListener("click", () => {
+        applyRemoteState(item.snapshot, { highlightChanged: true });
+        setLeftTab("squad");
+      });
+      const delBtn = el("button", { type: "button", class: "sm-ins-btn danger", text: "삭제" });
+      delBtn.addEventListener("click", () => {
+        saveVaultList(list.filter((x) => x.id !== item.id));
+        renderVaultView();
+      });
+      return el("div", { class: "sm-vault-row" },
+        el("div", { class: "sm-vault-info" },
+          el("strong", { text: item.title }),
+          el("span", { text: `${item.formation} · ${item.filled}/11 (후보 ${item.subs_filled || 0}) · 급여 ${item.total_salary} · OVR ${item.avg_ovr ?? "-"} · ${item.saved_at}` }),
+        ),
+        el("div", { class: "sm-vault-acts" }, loadBtn, delBtn),
+      );
+    });
+
+    vaultSubView.replaceChildren(
+      el("div", { class: "sm-vault-head" }, el("h4", { text: `내 보관함 (${list.length}/20)` }), saveNowBtn),
+      rows.length ? el("div", { class: "sm-vault-list" }, ...rows) : el("p", { class: "stat", text: "저장된 스쿼드가 없어요. 위 버튼으로 현재 스쿼드를 보관할 수 있어요." }),
+    );
+  }
+
+  function updateTargetBadge() {
+    if (!smAttached.length) chatInput.placeholder = "메시지 보내기";
+  }
+
+  function renderSquadSide() {
+    renderSummary();
+    renderPitch();
+    renderSubs();
+    updateTargetBadge();
+    if (activeLeftTab === "teamcolor") renderTeamColorsView();
+    undoBtn.disabled = undoStack.length === 0;
+    const filled = state.totals?.filled || 0;
+    exportBtn.disabled = filled !== 11;
+    exportBtn.title = filled === 11 ? "넥슨 스쿼드메이커로 내보내기" : `11명을 모두 배치해야 내보낼 수 있어요 (${filled}/11)`;
+    toChatBtn.disabled = filled === 0;
+    syncMenus();
+  }
+
+  // --- Topbar Actions ---
+  undoBtn.addEventListener("click", () => undoLast());
+  clearBtn.addEventListener("click", () => {
+    if (!(state.totals?.filled) && !(state.totals?.subs_filled)) return;
+    swapSource = null;
+    commitState({ ...state, slots: emptySlots(state.formation), subs: emptySubs(), team_colors_detail: null });
+  });
+
+  saveVaultBtn.addEventListener("click", () => {
+    const list = loadVault();
+    const entry = {
+      id: Date.now().toString(36),
+      title: state.title || `스쿼드 ${state.formation}`,
+      formation: state.formation,
+      filled: state.totals?.filled || 0,
+      subs_filled: state.totals?.subs_filled || 0,
+      total_salary: state.totals?.total_salary || 0,
+      avg_ovr: state.totals?.avg_ovr || null,
+      total_price: state.totals?.total_price || "0 BP",
+      saved_at: new Date().toLocaleString("ko-KR", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }),
+      snapshot: cloneState(),
+    };
+    saveVaultList([entry, ...list]);
+    saveVaultBtn.textContent = "저장됨";
+    setTimeout(() => { saveVaultBtn.textContent = "보관함에 저장"; }, 1200);
+    if (activeLeftTab === "vault") renderVaultView();
+  });
+
+  toChatBtn.addEventListener("click", () => {
+    const players = state.slots.filter((s) => s.player).map((s) => ({
+      sp_id: s.player.sp_id, pid: s.player.pid, position: s.slot.toLowerCase(), code: s.code,
+      player: s.player.name, season: s.player.season, season_img: s.player.season_img,
+      grade: s.player.grade, salary: s.player.salary, ovr: s.player.final_ovr ?? s.player.ovr,
+      price: s.player.price, new_traits: s.player.new_traits || [],
+    }));
+    if (!players.length) return;
+    sendToMainChat?.({
+      title: `${state.title || "내 스쿼드"} ${state.formation}${state.mode === "manager" ? " (감독모드)" : ""}`,
+      formation: state.formation,
+      mode: state.mode,
+      team_color: state.team_colors_detail?.affiliation?.current?.name || null,
+      salary: state.totals?.total_salary ?? null,
+      price: state.totals?.total_price ?? null,
+      players,
+    });
+  });
+
+  // 스쿼드 이미지: 경기장 배치를 캔버스에 그려 PNG로 저장 (선수 사진은 외부 이미지라 빼고 글자·OVR로 그린다)
+  function saveSquadImage() {
+    const W = 900, H = 1180, cv = document.createElement("canvas");
+    cv.width = W; cv.height = H;
+    const g = cv.getContext("2d");
+    const F = '"Pretendard Variable", Pretendard, sans-serif';
+    g.fillStyle = "#101116"; g.fillRect(0, 0, W, H);
+    g.fillStyle = "#f3f4f6"; g.font = `800 40px ${F}`; g.textBaseline = "alphabetic";
+    g.fillText(state.title || "스쿼드메이커", 48, 78);
+    const t = state.totals || {};
+    g.fillStyle = "#9ca3af"; g.font = `600 24px ${F}`;
+    g.fillText(`${state.formation} · 급여 ${t.total_salary || 0}/${t.salary_cap || SALARY_CAP} · OVR ${t.avg_ovr != null ? Math.round(t.avg_ovr) : "-"} · 가치 ${(t.filled || t.subs_filled) ? t.total_price : "-"}`, 48, 120);
+    const px = 48, py = 150, pw = W - 96, ph = H - 150 - 48;
+    g.fillStyle = "#143222"; g.beginPath(); g.roundRect(px, py, pw, ph, 20); g.fill();
+    g.strokeStyle = "rgba(255,255,255,.18)"; g.lineWidth = 3;
+    g.strokeRect(px + 24, py + 24, pw - 48, ph - 48);
+    g.beginPath(); g.moveTo(px + 24, py + ph / 2); g.lineTo(px + pw - 24, py + ph / 2); g.stroke();
+    g.beginPath(); g.arc(px + pw / 2, py + ph / 2, 90, 0, Math.PI * 2); g.stroke();
+    const LINE = { FW: "#f87171", MF: "#4ade80", DF: "#60a5fa", GK: "#facc15" };
+    const fit = (txt, max) => { let s2 = txt; while (s2.length > 1 && g.measureText(s2).width > max) s2 = s2.slice(0, -1); return s2 === txt ? txt : s2 + "…"; };
+    for (const sl of state.slots) {
+      const cx = px + 70 + (sl.x / 100) * (pw - 140);
+      const cy = py + 70 + (1 - (sl.y + 15) / 115) * (ph - 190);
+      const p = sl.player;
+      const col = LINE[POS_LINE[sl.slot]?.toUpperCase()] || "#9ca3af";
+      g.lineWidth = 4; g.strokeStyle = p ? col : "rgba(255,255,255,.35)"; g.fillStyle = p ? "#1c1e24" : "rgba(0,0,0,.25)";
+      g.setLineDash(p ? [] : [8, 8]);
+      g.beginPath(); g.arc(cx, cy, 38, 0, Math.PI * 2); g.fill(); g.stroke(); g.setLineDash([]);
+      g.textAlign = "center";
+      g.fillStyle = col; g.font = `800 17px ${F}`; g.fillText(sl.slot, cx, cy - 46);
+      if (!p) continue;
+      g.fillStyle = "#f3f4f6"; g.font = `800 28px ${F}`; g.fillText(String(Math.round(p.final_ovr ?? p.ovr ?? "")), cx, cy + 10);
+      g.font = `700 20px ${F}`; g.fillText(fit((p.name || "").trim(), 130), cx, cy + 68);
+      g.fillStyle = "#cbd5e1"; g.font = `600 16px ${F}`;
+      g.fillText(fit(`${p.season || ""}${p.grade ? ` +${p.grade}` : ""}`, 130), cx, cy + 90);
+    }
+    g.textAlign = "left";
+    cv.toBlob((blob) => {
+      if (!blob) return;
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `${(state.title || "스쿼드메이커").replace(/[\\/:*?"<>|]/g, "_")}.png`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    }, "image/png");
+  }
+
+  exportBtn.addEventListener("click", async () => {
+    if ((state.totals?.filled || 0) !== 11) return;
+    const win = window.open("about:blank", "_blank");
+    exportBtn.disabled = true;
+    exportBanner.hidden = true;
+    try {
+      const subsPayload = state.subs.filter((s) => s.player).map((s) => ({
+        position: (s.player.main_position || "st").toLowerCase(),
+        sp_id: s.player.sp_id,
+        grade: s.player.grade || 8,
+      }));
+      const res = await api("/api/squad-maker/export", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...betaHeaders() },
+        body: JSON.stringify({
+          title: state.title || `FCLM ${state.formation}`,
+          formation: state.formation,
+          adap: state.adap || 5,
+          players: state.slots.map((s) => ({
+            position: s.slot.toLowerCase(),
+            sp_id: s.player.sp_id,
+            grade: s.player.grade || 8,
+            x: s.x,
+            y: s.y,
+          })),
+          subs: subsPayload,
+          team_tactics: state.team_tactics,
+        }),
+      });
+      if (win && !win.closed) {
+        win.location = res.send_url;
+      } else {
+        exportBanner.hidden = false;
+        exportBanner.replaceChildren(
+          el("span", { text: "내보내기 링크가 준비됐어요: " }),
+          el("a", { href: res.send_url, target: "_blank", rel: "noopener", text: "넥슨 스쿼드메이커에서 저장 ↗" }),
+        );
+      }
+    } catch (err) {
+      if (win && !win.closed) win.close();
+      exportBanner.hidden = false;
+      exportBanner.replaceChildren(el("span", { class: "error", text: err.message || "내보내기에 실패했어요." }));
+    } finally {
+      renderSquadSide();
+    }
+  });
+
+  // --- Shared @팀 / #피드 Import ---
+  async function loadTeamIntoSquadMaker(rawInput, modeVal, { hintEl, onDone } = {}) {
+    let text = rawInput.trim();
+    if (!text) return;
+    if (!text.startsWith("@") && !text.startsWith("#")) text = `@${text}`;
+    if (hintEl) { hintEl.className = "sm-pop-hint"; hintEl.textContent = "팀을 불러오는 중…"; }
+    try {
+      const res = await api("/api/team", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...betaHeaders() },
+        body: JSON.stringify({
+          nickname: text,
+          session_id: smSessionId || null,
+          mode: modeVal,
+          surface: "squad_maker",
+        }),
+      });
+      smSessionId = res.session_id || smSessionId;
+      attachedTeam = res.mention || text;
+      updateSessionTeamBadge();
+      if (res.squad_state) {
+        applyRemoteState(res.squad_state, { highlightChanged: true });
+      }
+      if (hintEl) hintEl.textContent = "";
+      onDone?.(res);
+    } catch (err) {
+      if (hintEl) { hintEl.className = "sm-pop-hint error"; hintEl.textContent = err.message || "팀을 찾지 못했어요."; }
+    }
+  }
+
+  importBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    popOpen = !popOpen;
+    topPop.hidden = !popOpen;
+    if (popOpen) { topPopInput.focus(); topPopHint.textContent = ""; }
+  });
+  topPopOk.addEventListener("click", () => {
+    const val = topPopInput.value.trim();
+    const full = val.startsWith("@") || val.startsWith("#") ? val : "@" + val;
+    loadTeamIntoSquadMaker(full, topImportMode, {
+      hintEl: topPopHint,
+      onDone: () => { popOpen = false; topPop.hidden = true; topPopInput.value = ""; },
+    });
+  });
+  topPopInput.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && !ev.isComposing) { ev.preventDefault(); topPopOk.click(); }
+    if (ev.key === "Escape") { popOpen = false; topPop.hidden = true; }
+  });
+
+  function updateSessionTeamBadge() {
+    if (attachedTeam) {
+      chatSessionTag.hidden = false;
+      chatSessionTag.textContent = attachedTeam;
+    } else {
+      chatSessionTag.hidden = true;
+      chatSessionTag.textContent = "";
+    }
+  }
+
+  function syncCompPop() {
+    compPop.hidden = !compPopOpen;
+    if (compPopOpen) {
+      compPopHint.textContent = "";
+      compPopInput.focus();
+    }
+  }
+
+  function closeCompPop() {
+    if (!compPopOpen) return;
+    compPopOpen = false;
+    syncCompPop();
+  }
+
+  // 메인 챗봇처럼 + 메뉴에서 @ / #를 고르면 그 종류의 불러오기 칸이 열린다
+  function openCompPop(mark) {
+    compMark = mark;
+    compModeWrap.hidden = mark === "#";
+    compPopInput.placeholder = mark === "#" ? "스쿼드 피드 ID" : "구단주 닉네임";
+    compPopOpen = true;
+    syncCompPop();
+  }
+  const gooMenu = mountGooMenu(gooRoot, [
+    { mark: "@", label: "구단주명으로 스쿼드 가져오기", run: () => openCompPop("@") },
+    { mark: "#", label: "스쿼드 피드 ID로 스쿼드 가져오기", run: () => openCompPop("#") },
+  ]);
+
+  compPopOk.addEventListener("click", () => {
+    const val = compPopInput.value.trim();
+    const full = val.startsWith("@") || val.startsWith("#") ? val : compMark + val;
+    loadTeamIntoSquadMaker(full, compTeamMode, {
+      hintEl: compPopHint,
+      onDone: (res) => {
+        closeCompPop();
+        compPopInput.value = "";
+        streamer.addStaticTurn({
+          aiText: `${res.mention || full} 스쿼드(${res.formation || state.formation})를 왼쪽 캔버스에 불러왔어요. 바꿀 자리나 조건을 말씀해 주세요.`,
+        });
+      },
+    });
+  });
+  compPopInput.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && !ev.isComposing) { ev.preventDefault(); compPopOk.click(); }
+    if (ev.key === "Escape") closeCompPop();
+  });
+
+  document.addEventListener("pointerdown", (ev) => {
+    if (popOpen && !topPop.contains(ev.target) && ev.target !== importBtn) { popOpen = false; topPop.hidden = true; }
+    if (compPopOpen && !compPop.contains(ev.target)) { closeCompPop(); }
+    if (!moreMenu.hidden && !moreMenu.contains(ev.target) && ev.target !== moreBtn) setMoreOpen(false);
+  });
+
+  // --- Player Search ---
+  function buildSearchParams() {
+    const qs = new URLSearchParams();
+    if (searchInput.value.trim()) qs.set("q", searchInput.value.trim());
+    if (seasonSelect.value) qs.set("season", seasonSelect.value);
+    if (teamColorInput.value.trim()) qs.set("team_color", teamColorInput.value.trim());
+    if (minSalInput.value.trim()) qs.set("min_salary", minSalInput.value.trim());
+    if (maxSalInput.value.trim()) qs.set("max_salary", maxSalInput.value.trim());
+    if (minOvrInput.value.trim()) qs.set("min_ovr", minOvrInput.value.trim());
+    if (maxOvrInput.value.trim()) qs.set("max_ovr", maxOvrInput.value.trim());
+    if (weakFootSel.value) qs.set("weak_foot", weakFootSel.value);
+    if (skillSel.value) qs.set("skill_moves", skillSel.value);
+    if (bodySel.value) qs.set("body_type", bodySel.value);
+    if (minHeightInput.value.trim()) qs.set("min_height", minHeightInput.value.trim());
+    if (maxHeightInput.value.trim()) qs.set("max_height", maxHeightInput.value.trim());
+    if (traitSel.value) qs.set("trait", traitSel.value);
+    qs.set("sort", "ovr");
+    qs.set("grade", String(previewGrade));
+    qs.set("limit", "30");
+    return qs;
+  }
+
+  function hasActiveSearchFilter() {
+    return Boolean(
+      searchInput.value.trim()
+      || seasonSelect.value
+      || countAdvFilters() > 0,
+    );
+  }
+
+  function mergeLiveAndLocal(liveCards, localCards) {
+    const localById = new Map(localCards.map((c) => [c.sp_id, c]));
+    const mergeCard = (liveC, localC) => {
+      if (!localC) return liveC;
+      if (!liveC) return localC;
+      return {
+        ...localC,
+        ...liveC,
+        season_img: liveC.season_img || localC.season_img || null,
+        left_foot: liveC.left_foot ?? localC.left_foot ?? null,
+        right_foot: liveC.right_foot ?? localC.right_foot ?? null,
+        skill_moves: liveC.skill_moves ?? localC.skill_moves ?? null,
+        clubs: liveC.clubs?.length ? liveC.clubs : (localC.clubs || []),
+        traits: liveC.traits?.length ? liveC.traits : (localC.traits || []),
+        new_traits: liveC.new_traits?.length ? liveC.new_traits : (localC.new_traits || []),
+        positions: Object.keys(liveC.positions || {}).length ? liveC.positions : (localC.positions || {}),
+      };
+    };
+
+    const out = [];
+    const seen = new Set();
+    for (const dc of liveCards) {
+      if (seen.has(dc.sp_id)) continue;
+      seen.add(dc.sp_id);
+      out.push(mergeCard(dc, localById.get(dc.sp_id)));
+    }
+    for (const lc of localCards) {
+      if (seen.has(lc.sp_id)) continue;
+      seen.add(lc.sp_id);
+      out.push(lc);
+    }
+    out.sort((x, y) => (y.ovr ?? -1) - (x.ovr ?? -1)); // 데이터센터·DB 결과를 합친 뒤에도 OVR순
+    return out.slice(0, 40);
+  }
+
+  function renderSearchResults(cards) {
+    if (!cards.length) {
+      resultsStatus.textContent = "";
+      resultsList.replaceChildren(el("div", { class: "sm-empty-search", text: "조건에 맞는 선수가 없어요. 이름이나 필터를 바꿔 보세요." }));
+      return;
+    }
+    resultsStatus.textContent = "";
+    resultsList.replaceChildren(resultsHl, ...cards.map((c) => buildCardRow(c)));
+    resultsHl.classList.remove("on");
+  }
+
+  // 입력한 글자와 맞는 부분만 진하게
+  function markMatch(text, q) {
+    const i = q ? text.toLowerCase().indexOf(q.toLowerCase()) : -1;
+    if (i < 0) return [text];
+    return [text.slice(0, i), el("mark", { class: "sm-hl", text: text.slice(i, i + q.length) }), text.slice(i + q.length)];
+  }
+
+  // 검색 목록 한 줄: 급여 | 사진 | 시즌·이름·포지션 OVR·약발 / 강화·미리보기+·시세 | 신규특성
+  function buildCardRow(c) {
+    c.grade = c.grade || previewGrade || 8;
+    const sIcon = c.season_img ? el("img", { class: "sm-ss-img", src: c.season_img, alt: c.season || "", loading: "lazy", onerror() { this.remove(); } }) : null;
+    const lineCls = POS_LINE[(c.main_position || "").toUpperCase()] || "mf";
+    const sal = el("span", { class: "sal sm-card-sal", text: c.salary != null && c.salary !== "" ? String(c.salary) : "-", title: `급여 ${c.salary ?? "-"}` });
+    const thumb = el("div", { class: "sm-card-thumb" }, photo({ ...c, grade: null }, { showSalary: false }));
+    const traitIcons = (c.new_traits || []).filter((t) => TRAIT_ICON[t]).map((t) =>
+      el("img", { class: "sm-card-tr", src: `${TRAIT_IMG}${TRAIT_ICON[t]}.png`, alt: t, title: t, loading: "lazy", onerror() { this.remove(); } }));
+    const lf = Number(c.left_foot), rf = Number(c.right_foot);
+    const foot = lf && rf ? el("span", { class: "sm-card-foot" },
+      el(lf > rf ? "b" : "span", { text: `L${lf}` }), "-", el(rf >= lf ? "b" : "span", { text: `R${rf}` })) : null;
+    const ovrEl = el("span", { class: "sm-card-ovr" });
+    const priceEl = el("span", { class: "sm-card-price" });
+    const paint = () => {
+      const g = c.grade;
+      ovrEl.textContent = c.base_ovr != null ? String(Number(c.base_ovr) + (OVR_INCREASE[g] ?? 0)) : String(c.ovr ?? "-");
+      const bp = c.prices?.[g] ?? c.prices?.[String(g)];
+      const txt = bp ? formatBpClient(bp) : "시세 없음";
+      priceEl.textContent = /BP$|없음/.test(txt) ? txt : `${txt} BP`;
+    };
+    paint();
+    const gradeSel = el("button", { type: "button", class: "sm-card-grade", ariaLabel: `${c.name} 강화 단계`, title: "강화 바꾸기" });
+    const paintGrade = () => {
+      const g = c.grade;
+      gradeSel.className = "sm-card-grade " + (g >= 11 ? "platinum" : g >= 8 ? "gold" : g >= 5 ? "silver" : g >= 2 ? "bronze" : "");
+      gradeSel.textContent = String(g);
+    };
+    paintGrade();
+    gradeSel.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      openGradePicker(gradeSel, c.grade, (g) => { c.grade = g; paintGrade(); paint(); });
+    });
+    const previewBtn = el("button", { type: "button", class: "sm-card-pv", text: "미리보기" });
+    const addBtn = el("button", { type: "button", class: "sm-card-add", text: "+", ariaLabel: `${c.name} 배치` });
+    previewBtn.addEventListener("click", (ev) => { ev.stopPropagation(); openCardPreview(c); });
+    addBtn.addEventListener("click", (ev) => { ev.stopPropagation(); placeCardInTarget(c, selectedTarget); });
+
+    const row = el("div", { class: "sm-card-row", tabIndex: 0 },
+      sal,
+      thumb,
+      el("div", { class: "sm-card-info" },
+        el("div", { class: "sm-card-top" },
+          sIcon,
+          el("strong", {}, ...markMatch(c.name || "", searchInput.value.trim())),
+          el("span", { class: `sm-card-pos pos-${lineCls}`, text: c.main_position || "-" }),
+          ovrEl,
+          foot ? el("i", { class: "sm-card-sep", ariaHidden: "true" }) : null,
+          foot,
+        ),
+        el("div", { class: "sm-card-acts" }, gradeSel, el("span", { class: "sm-card-pvgrp" }, previewBtn, addBtn), priceEl),
+      ),
+      el("div", { class: "sm-card-trs" }, ...traitIcons),
+    );
+
+    const openPreview = () => openCardPreview(c);
+    row.addEventListener("click", () => { if (performance.now() < suppressClickUntil) return; openPreview(); });
+    row.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); openPreview(); } });
+    wireFloatingSourceDrag(
+      row,
+      buildAttachFromCard(c),
+      (pitchIdx) => placeCardInTarget(c, { type: "starter", index: pitchIdx }),
+      (subIdx) => placeCardInTarget(c, { type: "sub", index: subIdx }),
+    );
+    return row;
+  }
+
+  async function runSearch({ immediateLive = false } = {}) {
+    clearTimeout(liveTimer);
+    syncAdvBadge();
+    const seq = ++searchSeq;
+    const qs = buildSearchParams();
+    resultsStatus.textContent = "선수를 찾고 있어요…";
+    let localCards = [];
+    try {
+      const data = await api(`/api/squad-maker/cards?${qs}`);
+      if (seq !== searchSeq) return;
+      localCards = data.cards || [];
+      searchResults = localCards;
+    } catch (err) {
+      if (seq !== searchSeq) return;
+      resultsStatus.textContent = err.message || "선수 검색에 실패했어요.";
+      return;
+    }
+
+    const shouldAutoLive = hasActiveSearchFilter();
+    if (!shouldAutoLive) {
+      renderSearchResults(localCards);
+      return;
+    }
+
+    if (localCards.length) {
+      renderSearchResults(localCards);
+    } else {
+      resultsStatus.textContent = "선수를 찾고 있어요…";
+      resultsList.replaceChildren();
+    }
+
+    liveTimer = setTimeout(async () => {
+      if (seq !== searchSeq) return;
+      const liveQs = buildSearchParams();
+      try {
+        const liveData = await api(`/api/squad-maker/cards/live?${liveQs}`, { headers: betaHeaders() });
+        if (seq !== searchSeq) return;
+        const merged = mergeLiveAndLocal(liveData.cards || [], localCards);
+        searchResults = merged;
+        if (!merged.length) {
+          renderSearchResults([]);
+          return;
+        }
+        renderSearchResults(merged);
+      } catch (err) {
+        if (seq !== searchSeq) return;
+        if (localCards.length) {
+          renderSearchResults(localCards);
+        } else {
+          resultsList.replaceChildren(el("div", { class: "sm-empty-search", text: "잠시 뒤 다시 검색해 보세요." }));
+          resultsStatus.textContent = err.message || "선수 검색에 실패했어요.";
+        }
+      }
+    }, immediateLive ? 0 : 260);
+  }
+
+  const debouncedSearch = () => {
+    clearTimeout(searchTimer);
+    clearTimeout(liveTimer);
+    searchTimer = setTimeout(() => runSearch({ immediateLive: false }), 180);
+  };
+  [searchInput, teamColorInput, minSalInput, maxSalInput, minOvrInput, maxOvrInput, minHeightInput, maxHeightInput].forEach((inp) => {
+    inp.addEventListener("input", debouncedSearch);
+    inp.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") { ev.preventDefault(); clearTimeout(searchTimer); runSearch({ immediateLive: true }); }
+    });
+  });
+  [seasonSelect, weakFootSel, skillSel, bodySel, traitSel].forEach((sel) => sel.addEventListener("change", () => runSearch({ immediateLive: true })));
+  gradeSelect.addEventListener("change", () => {
+    previewGrade = Number(gradeSelect.value) || 8;
+    runSearch({ immediateLive: true });
+  });
+
+  // --- Squad Maker AI Chat Submit ---
+  function setChatBusy(on) {
+    busy = on;
+    sendBtn.classList.toggle("is-stop", on);
+    sendBtn.disabled = !on && !chatInput.value.trim();
+    sendBtn.setAttribute("aria-label", on ? "중지" : "보내기");
+    headerEye.setWorking?.(on);
+  }
+
+  chatInput.addEventListener("input", () => {
+    if (!busy) sendBtn.disabled = !chatInput.value.trim();
+    headerEye.peek?.(chatInput);
+  });
+  chatInput.addEventListener("keydown", (ev) => {
+    if (ev.key === "Backspace" && !chatInput.value && smAttached.length) {
+      smAttached.pop();
+      renderAttachedChips();
+    }
+  });
+
+  chatResetBtn.addEventListener("click", () => { resetConfirm.hidden = false; resetYes.focus(); });
+  resetNo.addEventListener("click", () => { resetConfirm.hidden = true; chatInput.focus(); });
+  resetConfirm.addEventListener("pointerdown", (ev) => { if (ev.target === resetConfirm) resetConfirm.hidden = true; });
+  resetConfirm.addEventListener("keydown", (ev) => { if (ev.key === "Escape") { ev.stopPropagation(); resetConfirm.hidden = true; } });
+  resetYes.addEventListener("click", () => { resetConfirm.hidden = true; resetChat(); });
+  function resetChat() {
+    if (busy) streamerAbort?.abort();
+    smSessionId = "";
+    attachedTeam = null;
+    smAttached.length = 0;
+    renderAttachedChips();
+    updateSessionTeamBadge();
+    chatLogBox.replaceChildren();
+    greet();
+  }
+
+  async function submitAiMessage(textOverride = null) {
+    const msg = (textOverride ?? chatInput.value).trim();
+    if (!msg || busy) return;
+    if (textOverride == null) chatInput.value = "";
+    closeCompPop();
+    if (!chatOpen) setChatOpen(true);
+
+    const attachedPayload = smAttached.map(({ _key, label, chipText, ...rest }) => rest);
+    const attachedTags = smAttached.map((item) => item.label);
+    if (smAttached.length) {
+      smAttached.length = 0;
+      renderAttachedChips();
+    }
+
+    streamer.addUserBubble(msg, attachedTags);
+    const reply = streamer.beginAiReply({ statusLabel: "생각 중" });
+    setChatBusy(true);
+    streamerAbort = new AbortController();
+
+    const appliedSummaries = [];
+    const beforeState = state;
+    let undoAvailable = false;
+    let latestSquadSnap = null;
+
+    try {
+      const res = await fetch("/api/squad-maker/chat", {
+        method: "POST",
+        signal: streamerAbort.signal,
+        headers: { "Content-Type": "application/json", ...betaHeaders() },
+        body: JSON.stringify({
+          message: msg,
+          session_id: smSessionId || null,
+          mode: state.mode,
+          selected_players: attachedPayload,
+          squad: {
+            title: state.title,
+            formation: state.formation,
+            mode: state.mode,
+            adap: state.adap,
+            selected_aff: state.selected_aff,
+            selected_rel: state.selected_rel,
+            team_tactics: state.team_tactics,
+            slots: state.slots,
+            subs: state.subs,
+          },
+        }),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        throw new Error(typeof d.detail === "string" ? d.detail : "잠시 문제가 생겼어요.");
+      }
+
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      let lineBuf = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        lineBuf += dec.decode(value, { stream: true });
+        const lines = lineBuf.split("\n");
+        lineBuf = lines.pop() || "";
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          let ev;
+          try { ev = JSON.parse(line); } catch { continue; }
+          if (ev.type === "start") {
+            smSessionId = ev.session_id || smSessionId;
+          } else if (ev.type === "status" && ev.text) {
+            reply.setStatus(ev.text);
+          } else if (ev.type === "tool") {
+            const labelMap = {
+              edit_squad_maker: "스쿼드 수정 중",
+              get_previous_squad_context: "이전 조건 확인 중",
+              recommend_squad: "초안 짜는 중",
+              check_squad: "스쿼드 검토 중",
+              recommend_players: "선수 찾는 중",
+              squad_candidates: "후보 고르는 중",
+              diagnose_team: "스쿼드 진단 중",
+              get_card_reviews: "체감·후기 확인 중",
+              query_squads: "스탯·기록 조회 중",
+              get_formation_overview: "포메이션 메타 확인 중",
+              get_team_color_overview: "팀컬러 메타 확인 중",
+              get_player_detail: "카드 정보 확인 중",
+              search_players: "선수 검색 중",
+              get_team_color_info: "팀컬러 확인 중",
+              get_ranker_squad: "랭커 스쿼드 확인 중",
+              resolve_terms: "용어 확인 중",
+            };
+            reply.setStatus(labelMap[ev.name] || "처리 중");
+          } else if (ev.type === "squad_update" && ev.squad) {
+            applyRemoteState(ev.squad, { highlightChanged: true });
+            latestSquadSnap = ev.squad;
+            undoAvailable = true;
+            if (Array.isArray(ev.summary)) appliedSummaries.push(...ev.summary);
+            attachedTeam = null;
+            updateSessionTeamBadge();
+          } else if (ev.type === "reset") {
+            reply.reset();
+          } else if (ev.type === "delta") {
+            reply.pushDelta(ev.text);
+          } else if (ev.type === "done") {
+            if (latestSquadSnap || appliedSummaries.length) addChangeCard(reply, beforeState, latestSquadSnap, appliedSummaries, undoAvailable);
+            reply.finish();
+            headerEye.smile?.();
+            attachedTeam = null;
+            updateSessionTeamBadge();
+          }
+        }
+      }
+      if (lineBuf.trim()) {
+        try {
+          const ev = JSON.parse(lineBuf);
+          if (ev.type === "delta") reply.pushDelta(ev.text);
+          if (ev.type === "done") {
+            if (latestSquadSnap || appliedSummaries.length) addChangeCard(reply, beforeState, latestSquadSnap, appliedSummaries, undoAvailable);
+            reply.finish();
+            headerEye.smile?.();
+          }
+        } catch {}
+      }
+    } catch (err) {
+      if (err.name === "AbortError") reply.fail("요청을 멈췄어요.");
+      else {
+        reply.fail(err.message || "AI 응답에 실패했어요.");
+        headerEye.sad?.();
+      }
+    } finally {
+      streamerAbort = null;
+      setChatBusy(false);
+    }
+  }
+
+  composerForm.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    if (busy) { streamerAbort?.abort(); return; }
+    submitAiMessage();
+  });
+
+  // --- Initial Meta Load + Render ---
+  async function ensureMeta() {
+    if (metaPromise) return metaPromise;
+    metaPromise = api("/api/squad-maker/meta")
+      .then((d) => {
+        meta = d || meta;
+        fmMenu.setOptions(fmOptions());
+        syncMenus();
+        seasonSelect.setOptions([{ value: "", label: "시즌 전체" }, ...(meta.seasons || []).map((s) => ({ value: s.code, label: s.code }))]);
+        traitSel.setOptions([{ value: "", label: "신규특성 전체" }, ...(meta.new_traits || []).map((t) => ({ value: t, label: t }))]);
+        const tpls = meta.formations?.[state.formation];
+        const needsTemplate = state.slots.some((s) => s.x == null || s.y == null || !s.slot);
+        if (tpls && state.slots.length === tpls.length && needsTemplate) {
+          state = recomputeClientTotals({
+            ...state,
+            slots: tpls.map((tpl, i) => {
+              const p = state.slots[i]?.player;
+              return { ...tpl, player: p ? { ...p, position: tpl.code, code: tpl.code, slot: tpl.slot } : null };
+            }),
+          });
+          renderSquadSide();
+        }
+        if ((state.totals?.filled || 0) > 0) scheduleServerEval(10);
+      })
+      .catch(() => {});
+    return metaPromise;
+  }
+
+  renderSquadSide();
+
+  return {
+    onShow() {
+      ensureMeta();
+      renderSquadSide();
+      if (!chatOpen && !searchResults.length) runSearch();
+    },
+    applyExternalView(view) {
+      const nextFm = view?.formation && meta.formations?.[view.formation] ? view.formation : state.formation;
+      const tpls = meta.formations?.[nextFm] || DEFAULT_SLOTS;
+      const players = view?.players || [];
+      const slots = tpls.map((tpl, i) => ({
+        ...tpl,
+        player: players[i] ? { ...players[i], position: tpl.code, code: tpl.code, slot: tpl.slot } : null,
+      }));
+      commitState({ ...state, formation: nextFm, slots });
+    },
+  };
+}

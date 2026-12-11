@@ -20,6 +20,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+import httpx
 from selectolax.parser import HTMLParser
 
 from ..market.roles import POSITION_GROUPS
@@ -29,6 +30,7 @@ from .teamcolors import WG_TEAM_COLOR
 log = logging.getLogger(__name__)
 
 DEFAULT_PATH = Path(__file__).resolve().parents[2] / "data" / "teamcolor_info.json"
+LEVELS_PATH = DEFAULT_PATH.with_name("teamcolor_levels.json")  # 클럽·국가 팀컬러 단계별 효과
 TYPES = {"relation": "관계", "special": "스페셜"}
 PLAYER_CAP = 100  # 적용 선수 응답 한 번의 최대 카드 수
 _ID_RE = re.compile(r"GetTeamColorDetail\((\d+)\)")
@@ -113,6 +115,28 @@ def collect(client: DatacenterClient, path: Path | None = None) -> list[dict[str
             if n % 50 == 0:
                 log.info("%s: %d/%d", kind, n, len(items))
     return out
+
+
+def collect_levels(client: DatacenterClient, catalog: list[dict[str, Any]], path: Path = LEVELS_PATH) -> dict[str, dict]:
+    """Club·nationality team colors → {"club": {name: levels}, "nationality": {...}}; saves as it goes, resumes."""
+    out: dict[str, dict] = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    todo = [e for e in catalog if e["category"] in ("club", "nationality") and e["name"] not in out.get(e["category"], {})]
+    for n, e in enumerate(todo, 1):
+        try:
+            html = client.get("/datacenter/TeamColorDetail", {"teamcolorid": str(e["id"])}, referer="/datacenter/teamcolor")
+            levels = parse_detail(html)["levels"]
+        except httpx.HTTPStatusError:  # 없어진 팀컬러는 에러 페이지로 넘어간다 → 빈 단계로 두고 넘어감
+            levels = []
+        out.setdefault(e["category"], {})[e["name"]] = levels
+        path.write_text(json.dumps(out, ensure_ascii=False) + "\n", encoding="utf-8")
+        if n % 50 == 0:
+            log.info("levels: %d/%d", n, len(todo))
+    return out
+
+
+def load_levels(path: Path = LEVELS_PATH) -> dict[str, dict]:
+    """{} before the first collection."""
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
 def save(entries: list[dict[str, Any]], path: Path = DEFAULT_PATH) -> None:

@@ -162,9 +162,24 @@ def attached_view(team: Team) -> dict[str, Any] | None:
                          price=team.totals.get("price") if team.totals.get("unpriced") == 0 else None)
 
 
-def squad_link(placed: list[dict[str, Any]], formation: str, title: str) -> str:
+def squad_link(
+    placed: list[dict[str, Any]],
+    formation: str,
+    title: str,
+    *,
+    adap: int | None = None,
+    subs: list[dict[str, Any]] | None = None,
+    team_st: dict[str, Any] | None = None,
+) -> str:
     """The squad maker URL whose #fclm= part the bookmarklet reads: {t: title, f: formation, p: [[position, x, y, spid,
-    grade] × 11]} (NEXON works out salary, value and OVR when it is saved)."""
+    grade] × 11]} (optional a=adap, s=[[spid, grade]...], ts=teamSt; NEXON works out salary, value and OVR when saved)."""
     players = [[p["position"], p["x"], p["y"], p["sp_id"], p["grade"]] for p in placed]
-    data = json.dumps({"t": title, "f": formation, "p": players}, ensure_ascii=False, separators=(",", ":"))
+    payload: dict[str, Any] = {"t": title, "f": formation, "p": players}
+    if adap is not None and adap != 5:
+        payload["a"] = int(adap)
+    if subs:
+        payload["s"] = [[s["sp_id"], s["grade"]] for s in subs if s.get("sp_id")]
+    if team_st:
+        payload["ts"] = team_st
+    data = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     return f"{MAKER_URL}#fclm={quote(data, safe='')}"

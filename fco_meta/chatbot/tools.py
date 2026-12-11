@@ -1197,7 +1197,7 @@ TOOLS: list[dict[str, Any]] = [
                 },
                 "nav": {
                     "type": "string",
-                    "enum": ["home", "record", "tools", "efficiency"],
+                    "enum": ["home", "record", "tools", "efficiency", "squad-maker"],
                     "description": "open_nav용 사이드바 탭",
                 },
                 "sub_tab": {
@@ -1267,6 +1267,70 @@ TOOLS: list[dict[str, Any]] = [
                 "formation": {"type": "string", "description": "이 포메이션의 상대 포메이션별 전적 (예: 4-1-2-3)"},
                 "team_color": {"type": "string", "description": "이 팀컬러의 상대 팀컬러별 전적 (클럽·국가)"},
                 "days": {"type": "integer", "description": "며칠 전과 비교할지 (기본 7, 없으면 가장 오래된 날)"},
+            },
+            [],
+        ),
+    },
+    {
+        "name": "edit_squad_maker",
+        "description": (
+            "스쿼드메이커의 11명 스쿼드를 직접 수정한다(포메이션 변경, 특정 자리에 선수 배치/교체, 선수 비우기, 자리 서로 바꾸기, 강화 변경, 일괄 수정, 초기화). "
+            "스쿼드메이커 모드에서 수정 요청을 받으면 즉시 호출해 캔버스에 반영한다."
+        ),
+        "input_schema": _schema(
+            {
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "set_formation", "set_player", "remove_player", "swap_slots", "set_grade", "batch", "clear",
+                        "set_adap", "set_tactics", "set_sub", "remove_sub", "swap_sub",
+                    ],
+                    "description": "수행할 작업",
+                },
+                "formation": {"type": "string", "description": "set_formation 또는 batch용 포메이션 (예: '4-2-3-1', '4222')"},
+                "slot": {"type": "string", "description": "대상 자리 이름 또는 인덱스 (예: 'ST', 'RCB', 'LDM', 'GK', '10', 또는 set_grade 시 'all')"},
+                "slot_a": {"type": "string", "description": "swap_slots 첫 번째 자리"},
+                "slot_b": {"type": "string", "description": "swap_slots 두 번째 자리"},
+                "sub_index": {"type": "integer", "description": "후보 슬롯 인덱스 0~6 (후보1=0 .. 후보7=6)"},
+                "adap": {"type": "integer", "description": "팀 적응도 1~5 (기본 5 = +4)"},
+                "team_tactics": {"type": "object", "description": "set_tactics용 팀 전술 설정(defensivestyle, defwidth, defdepth, teammentality 등)"},
+                "sp_id": {"type": "integer", "description": "카드 고유 sp_id (정확히 알 때)"},
+                "player_name": {"type": "string", "description": "선수 이름 (예: '호나우두', '손흥민')"},
+                "season": {"type": "string", "description": "카드 시즌 코드 (예: 'ICONTM', '25UCL', 'CU', 'DC')"},
+                "grade": {"type": "integer", "description": "강화 단계 1~13"},
+                "changes": {
+                    "type": "array",
+                    "description": "batch용 변경 목록",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "slot": {"type": "string"},
+                            "sp_id": {"type": "integer"},
+                            "player_name": {"type": "string"},
+                            "season": {"type": "string"},
+                            "grade": {"type": "integer"},
+                            "remove": {"type": "boolean"},
+                        },
+                    },
+                },
+            },
+            ["action"],
+        ),
+    },
+    {
+        "name": "get_previous_squad_context",
+        "description": (
+            "이전 스쿼드메이커 대화 턴의 답변 요약과 직전·그 이전 recommend_squad/check_squad 호출 조건"
+            "(팀컬러·포메이션·예산·급여·include/exclude·신규특성 등) 및 라인업을 조회합니다. "
+            "사용자가 '아까 조건에서', '방금 짠 거에서', '이전 스쿼드로 돌려놔'처럼 앞 턴의 조건이나 답변을 "
+            "이어서 말할 때만 호출하세요(평소엔 호출하지 않습니다)."
+        ),
+        "input_schema": _schema(
+            {
+                "turns": {
+                    "type": "integer",
+                    "description": "조회할 최근 대화 턴 수 (기본 3, 최대 5)",
+                },
             },
             [],
         ),
@@ -1361,6 +1425,7 @@ _CTX_LINE_PREFIXES = (
     "[열 수 있는 스쿼드]",
     "[직전 답의 스쿼드:",
     "[되돌릴 스쿼드:",
+    "[현재 스쿼드메이커 상태:",
 )
 
 
@@ -1377,11 +1442,38 @@ def question_mode(question: str) -> str | None:
 
 JUDGE_TOOLS = ("squad_candidates", "check_squad")  # 큰 모델: 도구의 초안을 사용자 요청에 맞게 고친다
 WEB_ONLY_TOOLS = ("show_squad", "compare_players", "get_current_view", "control_panel")
+SQUAD_MAKER_ONLY_TOOLS = frozenset({"edit_squad_maker", "get_previous_squad_context"})
+SQUAD_MAKER_TOOLS = frozenset({
+    "edit_squad_maker",
+    "get_previous_squad_context",
+    "recommend_squad",
+    "check_squad",
+    "squad_candidates",
+    "recommend_players",
+    "diagnose_team",
+    "get_card_reviews",
+    "query_squads",
+    "get_formation_overview",
+    "get_team_color_overview",
+    "get_player_detail",
+    "search_players",
+    "get_team_color_info",
+    "get_ranker_squad",
+    "resolve_terms",
+})
 
 
-def tools_for(judge: bool, *, squad_panel: bool = False) -> list[dict[str, Any]]:
+def tools_for(judge: bool, *, squad_panel: bool = False, squad_maker: bool = False) -> list[dict[str, Any]]:
     """Tools a model gets: judging models also get the tools to change the recommend_squad draft and check it."""
-    return [t for t in TOOLS if (judge or t["name"] not in JUDGE_TOOLS) and (squad_panel or t["name"] not in WEB_ONLY_TOOLS)]
+    if squad_maker:
+        return [t for t in TOOLS if t["name"] in SQUAD_MAKER_TOOLS]
+    return [
+        t
+        for t in TOOLS
+        if t["name"] not in SQUAD_MAKER_ONLY_TOOLS
+        and (judge or t["name"] not in JUDGE_TOOLS)
+        and (squad_panel or t["name"] not in WEB_ONLY_TOOLS)
+    ]
 
 
 class ToolError(Exception):

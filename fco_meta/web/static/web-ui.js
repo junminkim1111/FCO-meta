@@ -14,6 +14,7 @@ import { mountSidebar } from "/static/sidebar.js";
 import { mountRecordView } from "/static/record-view.js";
 import { mountToolsView } from "/static/tools-view.js";
 import { mountEfficiencyView } from "/static/efficiency-view.js";
+import { mountSquadMakerView } from "/static/squad-maker-view.js";
 // 답 끝의 "다음 질문: …" 줄은 답에서 빼고 입력창에 흐리게 채운다 (Tab으로 그대로 보낸다) → [본문, 다음 질문 또는 null]
 const NEXT_Q = /(?:\n|[ \t])[ \t>*_#-]*다음 질문\s*[:：][ \t*_]*([^\n]*?)[ \t*_]*$/;
 const CHOICES = /(?:^|\n)[ \t>*_#-]*선택지\s*[:：][ \t*_]*([^\n]*?)[ \t*_]*(?=\n|$)/;
@@ -226,7 +227,7 @@ function buildViewContext(focus = null) {
       || document.querySelector(`#view-${activeNav} [role="radiogroup"] [aria-checked="true"]`);
     const subLabel = activeTabBtn?.textContent?.trim();
     const subTab = subLabel ? NAV_SUB_TABS[subLabel] : undefined;
-    const baseLabel = activeNav === "tools" ? "편의 기능" : activeNav === "efficiency" ? "효율 분석" : activeNav;
+    const baseLabel = activeNav === "tools" ? "편의 기능" : activeNav === "efficiency" ? "효율 분석" : activeNav === "squad-maker" ? "스쿼드메이커" : activeNav;
     const summary = subLabel || baseLabel;
     vc = {
       nav: activeNav,
@@ -2353,10 +2354,67 @@ Object.assign(navViews, {
   }),
   tools: mountToolsView($("view-tools"), sharedDeps),
   efficiency: mountEfficiencyView($("view-efficiency"), sharedDeps),
+  "squad-maker": mountSquadMakerView($("view-squad-maker"), {
+    ...sharedDeps,
+    eyeTracker,
+    rubberSegment,
+    roll,
+    POS,
+    POS_NAME,
+    POS_LINE,
+    playerTip,
+    hover,
+    toMan,
+    TRAIT_IMG,
+    TRAIT_ICON,
+    betaHeaders: () => (betaKey ? { "X-Beta-Key": betaKey } : {}),
+    sendToMainChat: (sqView) => {
+      setNavView("home");
+      openSquad(sqView);
+      $("msg")?.focus();
+    },
+  }),
 });
 let sidebar = null;
+let smExpandRaf = 0;
+function animateSquadMakerExpand(fromW, onDone) { // 끝나면 onDone (애니메이션이 없으면 바로)
+  cancelAnimationFrame(smExpandRaf);
+  const view = $("view-squad-maker");
+  if (!view || !fromW || NARROW.matches || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (view) view.style.maxWidth = "";
+    return onDone();
+  }
+  const toW = view.getBoundingClientRect().width;
+  if (!(toW > fromW + 12)) return onDone();
+  const s = { x: fromW, v: 0, t: toW, k: 260, c: 24 };
+  let last = 0;
+  view.style.maxWidth = `${fromW}px`;
+  const tick = (now) => {
+    if (!last) last = now;
+    const dt = Math.min((now - last) / 1000, 1 / 30);
+    last = now;
+    for (let k = 0; k < 4; k++) {
+      const a = -s.k * (s.x - s.t) - s.c * s.v;
+      s.v += a * dt / 4;
+      s.x += s.v * (dt / 4);
+    }
+    view.style.maxWidth = `${Math.max(fromW, s.x).toFixed(1)}px`;
+    if (Math.abs(s.x - s.t) < 0.8 && Math.abs(s.v) < 3) {
+      view.style.maxWidth = "";
+      smExpandRaf = 0;
+      onDone();
+      return;
+    }
+    smExpandRaf = requestAnimationFrame(tick);
+  };
+  smExpandRaf = requestAnimationFrame(tick);
+}
 function setNavView(next, { skipOnShow = false } = {}) {
-  if (!["home", "record", "tools", "efficiency"].includes(next)) return;
+  if (!["home", "record", "tools", "efficiency", "squad-maker"].includes(next)) return;
+  const prevNav = activeNav;
+  const prevColW = prevNav !== "squad-maker" && next === "squad-maker" && !NARROW.matches
+    ? document.querySelector("main .col")?.getBoundingClientRect().width || 0
+    : 0;
   activeNav = next;
   document.body.dataset.nav = next;
   sidebar?.setActive(next, { silent: true });
@@ -2372,9 +2430,9 @@ function setNavView(next, { skipOnShow = false } = {}) {
   for (const node of document.querySelectorAll(".nav-view")) {
     node.hidden = node.dataset.view !== next;
   }
-  if (next !== "home" && !skipOnShow) {
-    navViews[next]?.onShow?.();
-  }
+  const show = () => { if (next !== "home" && !skipOnShow && activeNav === next) navViews[next]?.onShow?.(); };
+  // 폭이 늘어나는 동안엔 검색·렌더를 미뤄 프레임을 비운다 (끝난 뒤 실행)
+  if (next === "squad-maker" && prevColW > 0) animateSquadMakerExpand(prevColW, show); else show();
 }
 function applyUiAction(act, { fromClick = false, keepOverlay = false } = {}) {
   if (!act || !act.action) return;

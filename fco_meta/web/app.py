@@ -52,16 +52,34 @@ from ..beta_keys import key_hash
 from ..chatbot.llm import LUNA_MODEL, RESET, Cancelled, Recheck, ResearchStep, Thought, ToolCall, ToolResult, describe_error
 from ..chatbot.router import REFUSAL, Route, classify, jev_ready
 from ..chatbot.rules import RuleBot
-from ..chatbot.tools import MODES, ToolError, Toolbox, _parse_squad_value_range, normalize_formation
+from ..chatbot.tools import MODE_TOOLS, MODES, ToolError, Toolbox, _parse_squad_value_range, normalize_formation
 from ..market.money import format_bp
 from ..pipeline.formation import DEFAULT_TABLE_PATH
 from ..pipeline.ranker_stats import ensure_ranker_stats_schema
 from ..storage import Storage
 from ..tiers import division_name, resolve_tier_icon, tier_icon_url
+from .card_cache import LiveCardCache
 from .chatlog import ChatLog
 from .playercompare import compare_players
-from .squadfeed import FeedError, attached_view, panel_snapshot, recorded_view, squad_link, squad_view
-from .team import MANAGER_MATCH_TYPE, SUB, Team, TeamNotFound, fetch_feed, fetch_team
+from .squadfeed import FeedError, SLOTS, attached_view, panel_snapshot, recorded_view, squad_link, squad_view
+from .squad_maker import (
+    apply_partial_lineup,
+    apply_squad_edit,
+    enrich_cards as enrich_squad_cards,
+    ensure_edit_cards_cached,
+    format_attached_for_squad_maker,
+    format_squad_state_for_model,
+    formation_slots,
+    hydrate_card_details,
+    materialize_card,
+    normalize_squad_state,
+    search_datacenter_live,
+    search_squad_maker_cards,
+    squad_maker_card_detail,
+    squad_maker_meta,
+    squad_state_from_view,
+)
+from .team import MANAGER_MATCH_TYPE, POSITION_CODE, SUB, Team, TeamNotFound, fetch_feed, fetch_team
 from ..cloud import push_shop_files
 from ..config import KST
 from ..crawler.shop import (
@@ -324,6 +342,7 @@ class _Session:
         self.before: dict[str, Any] | None = None  # 그 앞에 짠 스쿼드의 인자 ("다시 돌려놔")
         self.lineup: list[dict[str, Any]] | None = None  # 마지막으로 답한 스쿼드의 선발 (다시 짜면 바뀐 자리를 도구 결과에 붙인다)
         self.turn_lineup: list[dict[str, Any]] | None = None  # 이번 질문에서 짠 선발 (답을 마치면 lineup이 된다)
+        self.sm_turns: list[dict[str, Any]] = []  # 스쿼드메이커 대화 턴 요약 (get_previous_squad_context로 온디맨드 조회)
 
     def take(
         self,
@@ -470,12 +489,21 @@ async def _close_on_disconnect(gen: Any, cancel: threading.Event):
             await anyio.to_thread.run_sync(close)
 
 
-def _relay(stream: Any, trace: bool, keep: _TraceLog | None = None, session: _Session | None = None, **extra: Any):
+def _relay(
+    stream: Any,
+    trace: bool,
+    keep: _TraceLog | None = None,
+    session: _Session | None = None,
+    *,
+    squad_maker_tools: _SquadMakerTools | None = None,
+    **extra: Any,
+):
     """ask_stream events → NDJSON lines (trace adds the model's thoughts and one line per tool call and result, names
     only; `keep` records everything — args, results, thoughts, hand-offs — for the admin page either way); returns the turn."""
     keep = keep or _TraceLog()
     recommendation = None
     started = False
+    thinking_sent = False
     while True:
         try:
             piece = next(stream)
@@ -486,8 +514,10 @@ def _relay(stream: Any, trace: bool, keep: _TraceLog | None = None, session: _Se
         line: dict[str, Any] | None = None  # trace 한 줄
         if piece is RESET:
             keep.sent = ""
+            thinking_sent = False
             yield _event(type="reset", **extra)
         elif isinstance(piece, ToolCall):
+            thinking_sent = False
             keep.add("tool", name=piece.name, args=piece.args)
             yield _event(type="tool", name=piece.name, args=piece.args, **extra)
             if trace:
@@ -502,7 +532,11 @@ def _relay(stream: Any, trace: bool, keep: _TraceLog | None = None, session: _Se
                 yield _event(type="trace", kind="research_step", step=piece.step, **extra)
         elif isinstance(piece, Thought):
             line = {"kind": "thought", "text": piece.text}
+            if squad_maker_tools is not None and not thinking_sent:
+                thinking_sent = True
+                yield _event(type="status", text="고민 중", **extra)
         elif isinstance(piece, ToolResult):
+            thinking_sent = False
             line = {"kind": "result", "name": piece.name, "ok": piece.ok and (piece.result or {}).get("ok", True), "text": piece.preview}
             if piece.name == "get_card_reviews":
                 source = (piece.result or {}).get("source")
@@ -553,6 +587,10 @@ def _relay(stream: Any, trace: bool, keep: _TraceLog | None = None, session: _Se
                         keep.ui_actions.append(act)
                     yield _event(type="ui_action", **act, **extra)
                 session.turn_ui_actions.clear()
+            if squad_maker_tools is not None and squad_maker_tools.turn_updates:
+                for upd in squad_maker_tools.turn_updates:
+                    yield _event(type="squad_update", squad=upd["squad"], summary=upd["summary"], **extra)
+                squad_maker_tools.turn_updates.clear()
         else:
             if not started:
                 started = True
@@ -675,6 +713,32 @@ class TeamRequest(BaseModel):
     nickname: str = Field(min_length=1, max_length=30)
     session_id: str | None = Field(default=None, max_length=64)
     mode: RankingMode = "official"
+    surface: Literal["chat", "squad_maker"] = "chat"
+
+
+class SquadMakerExportSlot(BaseModel):
+    position: str = Field(default="st", min_length=1, max_length=12)
+    sp_id: int
+    grade: int = Field(default=8, ge=1, le=13)
+    x: float | None = Field(default=None, ge=0, le=100)
+    y: float | None = Field(default=None, ge=-20, le=100)
+
+
+class SquadMakerExportRequest(BaseModel):
+    title: str = Field(default="FCLM 스쿼드", min_length=1, max_length=80)
+    formation: str = Field(min_length=1, max_length=20)
+    adap: int = Field(default=5, ge=1, le=5)
+    players: list[SquadMakerExportSlot] = Field(min_length=11, max_length=11)
+    subs: list[SquadMakerExportSlot] = Field(default_factory=list, max_length=7)
+    team_tactics: dict[str, Any] | None = None
+
+
+class SquadMakerChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=500)
+    session_id: str | None = Field(default=None, max_length=64)
+    mode: RankingMode = "official"
+    squad: dict[str, Any] = Field(default_factory=dict)
+    selected_players: list[dict[str, Any]] = Field(default_factory=list, max_length=4)
 
 
 class BetaCheck(BaseModel):
@@ -705,6 +769,10 @@ SITE_FEATURES: dict[str, dict[str, Any]] = {
         "label": "효율 분석",
         "summary": "강화 단계별 회수율/기대 손익 시뮬레이터와 넥슨 공식 확률표 기반 웹상점 패키지 효율(기댓값·중간값·상/하위 10%) 순위를 봅니다.",
         "sub_tabs": {"upgrade": "강화 효율", "shop": "상점 효율"},
+    },
+    "squad-maker": {
+        "label": "스쿼드메이커",
+        "summary": "11명 선발 스쿼드를 직접 구성하고, 선수 검색·강화/급여 계산·스쿼드 AI 편집·넥슨 스쿼드메이커 내보내기를 지원합니다.",
     },
 }
 
@@ -1023,6 +1091,7 @@ def create_app(
     admin_key: str | None = None,
     shop_catalog_path: Path | None = None,
     shop_prob_path: Path | None = None,
+    card_cache_path: Path | str | None = None,
 ) -> FastAPI:
     """`admin_key` (기본: 환경 변수 ADMIN_KEY) 가 있으면 /admin 에서 답변 기록을 볼 수 있다.
     환경 변수 BETA_KEY_HASHES (쉼표로 구분한 키 SHA-256, 없으면 베타 꺼짐)·BETA_PER_DAY (키당 하루 질문, 30)·BETA_CLOSED (1이면 질문 거절)로
@@ -1041,6 +1110,12 @@ def create_app(
     admin = AdminGuard(admin_key)
     if not db_path.exists():
         raise FileNotFoundError(db_path)
+    cache_file = (
+        Path(card_cache_path)
+        if card_cache_path is not None
+        else db_path.with_name(f"{db_path.stem}.card_cache.sqlite")
+    )
+    live_cache = LiveCardCache(cache_file)
     conn = _open_readonly(db_path)
     lock = threading.Lock()  # sqlite 연결 하나를 스레드풀 요청이 나눠 쓴다
     toolbox = Toolbox(conn)
@@ -1051,6 +1126,9 @@ def create_app(
     pages = AnswerCache(db_path, size=300)
     pages.files.append(DEFAULT_TABLE_PATH)  # 포메이션 판정표가 갱신되면 상세 페이지도 다시 계산한다
     sessions: OrderedDict[str, _Session] = OrderedDict()
+    sm_sessions: OrderedDict[str, _Session] = OrderedDict()
+    custom_exports: OrderedDict[str, dict[str, Any]] = OrderedDict()
+    live_search_limit = HourlyLimit(120)
     team_limit = HourlyLimit(TEAM_PER_HOUR)
     # ponytail: /labs 사용 횟수는 메모리에만 — 재시작하면 그날 횟수가 비워진다. 공개 범위가 넓어지면 chat_log에서 다시 세기
     labs_lock, labs_used, labs_day = threading.Lock(), {}, [None]
@@ -1097,11 +1175,13 @@ def create_app(
         # 서버가 꺼질 때(배포·Render가 잠재울 때) 남은 기록을 올린다. uvicorn.run이 끝난 뒤에 하면 uvicorn이 SIGTERM을
         # 다시 일으켜 프로세스가 먼저 끝나 버린다 (2026-11-15 배포 사이에 한 대화의 기록이 사라짐)
         await anyio.to_thread.run_sync(cost_workers.shutdown)
+        live_cache.close()
         chat_log.flush()
 
     app = FastAPI(title="FCO 랭커 메타", docs_url="/api/docs", redoc_url=None, lifespan=lifespan)
     app.state.conn = conn
     app.state.chat_log = chat_log
+    app.state.live_cache = live_cache
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
     @app.exception_handler(StarletteHTTPException)
@@ -1245,6 +1325,13 @@ def create_app(
         """포메이션 하나의 종합 정보 (사용률·승률·팀컬러·순위 구간·최상위 랭커 스쿼드·베스트 11·상대 전적)."""
         return tool("get_formation_overview", {"formation": name, **_panel_args(mode, squad_value, sv_min, sv_max)})
 
+    def team_color_icons() -> dict[str, str]:
+        if (icons := pages.get("team_color_icons")) is None:
+            with lock:
+                icons = json.dumps(toolbox.team_color_icons(), ensure_ascii=False)
+            pages.put("team_color_icons", icons)
+        return json.loads(icons)
+
     @app.get("/api/teamcolors")
     def teamcolors(
         mode: RankingMode = Query(default="official"),
@@ -1255,11 +1342,7 @@ def create_app(
         """팀컬러 분포 (랭킹 상위 10,000명, 랭커 많은 순 30개; groups = 전체 팀컬러 수).
         icon = 랭킹 화면의 엠블럼·국기·특수 아이콘 (넥슨 CDN externalAssets/common 아래 경로, 모르면 없음)."""
         out = tool("query_rankers", {"group_by": "team_color", "limit": 30, **_panel_args(mode, squad_value, sv_min, sv_max)})
-        if (icons := pages.get("team_color_icons")) is None:
-            with lock:
-                icons = json.dumps(toolbox.team_color_icons(), ensure_ascii=False)
-            pages.put("team_color_icons", icons)
-        icon_of = json.loads(icons)
+        icon_of = team_color_icons()
         for r in out["rows"]:
             r["icon"] = icon_of.get(r["team_color"])
         return out
@@ -1843,13 +1926,14 @@ def create_app(
             ),
         )
 
-    def session_for(session_id: str) -> _Session:
+    def session_for(session_id: str, pool: OrderedDict[str, _Session] | None = None) -> _Session:
+        target = pool if pool is not None else sessions
         with lock:
-            session = sessions.get(session_id)
+            session = target.get(session_id)
             if session is None:
-                if len(sessions) >= MAX_SESSIONS:
-                    sessions.popitem(last=False)
-                session = sessions[session_id] = _Session()
+                if len(target) >= MAX_SESSIONS:
+                    target.popitem(last=False)
+                session = target[session_id] = _Session()
             return session
 
     def make_bot(key: str, session: _Session | None = None, *, visitor: str | None = None) -> Callable[[], Any]:
@@ -2154,23 +2238,424 @@ def create_app(
                 log.warning("team lookup failed: %s", exc)
                 raise HTTPException(status_code=503, detail="넥슨 서버에서 팀을 가져오지 못했어요. 잠시 후 다시 해 주세요.") from None
             teams[cache_key] = (time.time(), team)
+        if req.surface == "squad_maker":
+            session_id = req.session_id or uuid.uuid4().hex
+            session = session_for(session_id, sm_sessions)
+            session.team = session.attached = team
+            view = attached_view(team)
+            sm_state = None
+            if view:
+                with lock:
+                    sm_state = squad_state_from_view(conn, view, mode=req.mode, live_cache=live_cache)
+            return {"session_id": session_id, **team.to_json(), "view": view, **({"squad_state": sm_state} if sm_state else {})}
         session_id = req.session_id or uuid.uuid4().hex
         session = session_for(session_id)
         session.team = session.attached = team
         return {"session_id": session_id, **team.to_json(), "view": attached_view(team)}
 
     @app.delete("/api/team")
-    def detach_team(request: Request, session_id: str = Query(max_length=64)) -> dict[str, bool]:
+    def detach_team(
+        request: Request,
+        session_id: str = Query(max_length=64),
+        surface: Literal["chat", "squad_maker"] = Query(default="chat"),
+    ) -> dict[str, bool]:
         if not trial_id(request):
             beta_id(request)
-        session = session_for(session_id)
+        pool = sm_sessions if surface == "squad_maker" else sessions
+        session = session_for(session_id, pool)
         session.team = session.attached = None
         return {"ok": True}
+
+    @app.get("/api/squad-maker/meta")
+    def api_squad_maker_meta() -> dict[str, Any]:
+        """스쿼드메이커 포메이션 슬롯·시즌 목록·급여 상한 메타 + 팀컬러 이름 → 엠블럼·국기 경로 (국가는 "이름(국가)")."""
+        return {**cached_query("api_squad_maker_meta", {}, lambda: squad_maker_meta(conn)), "team_color_icons": team_color_icons()}
+
+    @app.get("/api/squad-maker/cards")
+    def api_squad_maker_cards(
+        q: str = Query(default="", max_length=40),
+        position: str = Query(default="", max_length=12),
+        season: str = Query(default="", max_length=24),
+        team_color: str = Query(default="", max_length=40),
+        min_salary: int | None = Query(default=None, ge=1, le=99),
+        max_salary: int | None = Query(default=None, ge=1, le=99),
+        min_ovr: int | None = Query(default=None, ge=1, le=200),
+        max_ovr: int | None = Query(default=None, ge=1, le=200),
+        weak_foot: int | None = Query(default=None, ge=1, le=5),
+        skill_moves: int | None = Query(default=None, ge=1, le=5),
+        body_type: str = Query(default="", max_length=20),
+        min_height: int | None = Query(default=None, ge=100, le=230),
+        max_height: int | None = Query(default=None, ge=100, le=230),
+        trait: str = Query(default="", max_length=30),
+        sort: Literal["ovr", "popular", "salary_asc", "price_desc", "price_asc"] = Query(default="ovr"),
+        grade: int = Query(default=8, ge=1, le=13),
+        limit: int = Query(default=30, ge=1, le=60),
+        include_cache: bool = Query(default=True),
+    ) -> dict[str, Any]:
+        """스쿼드메이커용 FCLM 카드 검색 (이름·포지션·시즌·팀컬러·급여·OVR·약발·개인기·체형·특성)."""
+        cache_arg = live_cache if include_cache else None
+        return cached_query(
+            "api_squad_maker_cards",
+            {
+                "q": q.strip().lower(),
+                "position": position.strip().upper(),
+                "season": season.strip().lower(),
+                "team_color": team_color.strip().lower(),
+                "min_salary": min_salary,
+                "max_salary": max_salary,
+                "min_ovr": min_ovr,
+                "max_ovr": max_ovr,
+                "weak_foot": weak_foot,
+                "skill_moves": skill_moves,
+                "body_type": body_type.strip(),
+                "min_height": min_height,
+                "max_height": max_height,
+                "trait": trait.strip(),
+                "sort": sort,
+                "grade": grade,
+                "limit": limit,
+                "include_cache": include_cache,
+                "cv": live_cache.version if include_cache else 0,
+            },
+            lambda: {
+                "cards": search_squad_maker_cards(
+                    conn,
+                    q=q,
+                    position=position,
+                    season=season,
+                    team_color=team_color,
+                    min_salary=min_salary,
+                    max_salary=max_salary,
+                    min_ovr=min_ovr,
+                    max_ovr=max_ovr,
+                    weak_foot=weak_foot,
+                    skill_moves=skill_moves,
+                    body_type=body_type,
+                    min_height=min_height,
+                    max_height=max_height,
+                    trait=trait,
+                    sort=sort,
+                    grade=grade,
+                    limit=limit,
+                    live_cache=cache_arg,
+                )
+            },
+        )
+
+    @app.get("/api/squad-maker/card/{spid}")
+    def api_squad_maker_card_detail(spid: int) -> dict[str, Any]:
+        """스쿼드메이커 선수 상세(6개 요약·34개 세부 스탯·1~13강 시세·다른 시즌 목록)."""
+        hydrate_card_details(conn, [spid], live_cache=live_cache, db_lock=lock, max_fetch=1, fill_missing_card=True)
+        out = cached_query(
+            "api_squad_maker_card_detail",
+            {"spid": spid, "cv": live_cache.version},
+            lambda: squad_maker_card_detail(conn, spid, live_cache=live_cache),
+        )
+        if out is None:
+            raise HTTPException(status_code=404, detail="선수 카드 정보를 찾지 못했어요.")
+        return out
+
+    @app.post("/api/squad-maker/evaluate")
+    def api_squad_maker_evaluate(body: dict[str, Any]) -> dict[str, Any]:
+        """선발·후보·적응도·팀컬러 보너스를 반영한 전체 스쿼드 상태를 계산."""
+        spids: list[int] = []
+        for group in (body.get("slots") or (), body.get("subs") or ()):
+            if isinstance(group, list):
+                for s in group:
+                    if isinstance(s, dict) and isinstance(s.get("player"), dict) and s["player"].get("sp_id") is not None:
+                        try:
+                            spids.append(int(s["player"]["sp_id"]))
+                        except (TypeError, ValueError):
+                            pass
+        hydrate_card_details(conn, spids, live_cache=live_cache, db_lock=lock, max_fetch=4, fill_missing_card=True)
+        with lock:
+            return normalize_squad_state(conn, body, live_cache=live_cache)
+
+    @app.get("/api/squad-maker/cards/live")
+    def api_squad_maker_cards_live(
+        request: Request,
+        q: str = Query(default="", max_length=40),
+        position: str = Query(default="", max_length=12),
+        season: str = Query(default="", max_length=24),
+        team_color: str = Query(default="", max_length=40),
+        min_salary: int | None = Query(default=None, ge=1, le=99),
+        max_salary: int | None = Query(default=None, ge=1, le=99),
+        min_ovr: int | None = Query(default=None, ge=1, le=200),
+        max_ovr: int | None = Query(default=None, ge=1, le=200),
+        weak_foot: int | None = Query(default=None, ge=1, le=5),
+        skill_moves: int | None = Query(default=None, ge=1, le=5),
+        body_type: str = Query(default="", max_length=20),
+        min_height: int | None = Query(default=None, ge=100, le=230),
+        max_height: int | None = Query(default=None, ge=100, le=230),
+        trait: str = Query(default="", max_length=30),
+        sort: Literal["ovr", "popular", "salary_asc", "price_desc", "price_asc"] = Query(default="ovr"),
+        grade: int = Query(default=8, ge=1, le=13),
+        limit: int = Query(default=30, ge=1, le=50),
+        force_refresh: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        """로컬 DB에 없는 카드까지 넥슨 데이터센터에서 실시간 검색 + 사이드카 캐시 저장."""
+        if not trial_id(request):
+            beta_id(request)
+        pos_up = position.strip().upper()
+        has_filter = any((
+            q.strip(),
+            season.strip(),
+            team_color.strip(),
+            pos_up not in ("", "ALL"),
+            min_salary is not None,
+            max_salary is not None,
+            min_ovr is not None,
+            max_ovr is not None,
+            weak_foot is not None,
+            skill_moves is not None,
+            body_type.strip(),
+            min_height is not None,
+            max_height is not None,
+            trait.strip(),
+        ))
+        if not has_filter:
+            raise HTTPException(status_code=400, detail="검색어 또는 필터를 하나 이상 입력해 주세요.")
+
+        def _check_live_quota() -> None:
+            if not live_search_limit.check(_visitor(request)):
+                raise HTTPException(status_code=429, detail="실시간 선수 검색 요청이 많아요. 잠시 후 다시 해 주세요.")
+
+        meta_out: dict[str, Any] = {}
+        try:
+            cards = search_datacenter_live(
+                conn,
+                q=q,
+                season=season,
+                position=position,
+                team_color=team_color,
+                min_salary=min_salary,
+                max_salary=max_salary,
+                min_ovr=min_ovr,
+                max_ovr=max_ovr,
+                weak_foot=weak_foot,
+                skill_moves=skill_moves,
+                body_type=body_type,
+                min_height=min_height,
+                max_height=max_height,
+                trait=trait,
+                sort=sort,
+                grade=grade,
+                limit=limit,
+                db_lock=lock,
+                live_cache=live_cache,
+                force_refresh=force_refresh,
+                before_network=_check_live_quota,
+                meta_out=meta_out,
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            log.warning("live datacenter search failed: %s", exc)
+            raise HTTPException(status_code=503, detail="넥슨 데이터센터에서 선수 검색을 가져오지 못했어요.") from None
+        return {"cards": cards, "source": "cache" if meta_out.get("cache_hit") else "datacenter"}
+
+    @app.post("/api/squad-maker/export")
+    def api_squad_maker_export(req: SquadMakerExportRequest, request: Request) -> dict[str, Any]:
+        """스쿼드메이커에서 직접 짠 11명 스쿼드를 /send?id=... 내보내기 링크로 저장."""
+        if not trial_id(request):
+            beta_id(request)
+        try:
+            fm, templates = formation_slots(req.formation, strict=True)
+        except ValueError:
+            fm_clean = req.formation.strip()
+            custom_ok = (
+                bool(re.fullmatch(r"\d+(?:-\d+)+", fm_clean))
+                and len(req.players) == 11
+                and all(
+                    p.position.strip().lower() in POSITION_CODE and p.x is not None and p.y is not None
+                    for p in req.players
+                )
+            )
+            if not custom_ok:
+                raise HTTPException(status_code=400, detail=f"{req.formation} 포메이션을 내보낼 수 없어요.") from None
+            fm = fm_clean
+            templates = [
+                {
+                    "index": idx,
+                    "slot": p.position.strip().upper(),
+                    "code": POSITION_CODE[p.position.strip().lower()],
+                    "x": round(float(p.x), 2),
+                    "y": round(float(p.y), 2),
+                }
+                for idx, p in enumerate(req.players)
+            ]
+        if len(req.players) != len(templates):
+            raise HTTPException(status_code=400, detail="선발 11명 구성이 올바르지 않아요.")
+        all_spids = [p.sp_id for p in req.players] + [s.sp_id for s in req.subs]
+        with lock:
+            enriched = enrich_squad_cards(conn, all_spids, live_cache=live_cache)
+        placed: list[dict[str, Any]] = []
+        total_sal = 0
+        has_all_sal = True
+        total_bp = 0
+        for tpl, item in zip(templates, req.players):
+            pos_lower = item.position.strip().lower()
+            if pos_lower in POSITION_CODE and item.x is not None and item.y is not None:
+                slot_upper = pos_lower.upper()
+                slot_code = POSITION_CODE[pos_lower]
+                slot_x = round(float(item.x), 2)
+                slot_y = round(float(item.y), 2)
+            else:
+                slot_upper = tpl["slot"]
+                slot_code = tpl["code"]
+                slot_x = tpl["x"]
+                slot_y = tpl["y"]
+            sp_i = int(item.sp_id)
+            info = enriched.get(sp_i)
+            mat = (
+                materialize_card(info, grade=item.grade, slot_pos=slot_upper, code=slot_code)
+                if info
+                else {"name": f"spid:{sp_i}", "season": "", "salary": None, "price_bp": None}
+            )
+            if mat.get("salary") is None:
+                has_all_sal = False
+            else:
+                total_sal += int(mat["salary"])
+            if mat.get("price_bp") is not None:
+                total_bp += int(mat["price_bp"])
+            placed.append({
+                "position": slot_upper.lower(),
+                "x": slot_x,
+                "y": slot_y,
+                "sp_id": sp_i,
+                "grade": int(item.grade),
+                "player": mat["name"],
+                "season": mat.get("season") or "",
+            })
+        sub_placed = [{"sp_id": int(s.sp_id), "grade": int(s.grade)} for s in req.subs]
+        url = squad_link(placed, fm, req.title, adap=req.adap, subs=sub_placed or None, team_st=req.team_tactics)
+        payload = {
+            "url": url,
+            "title": req.title,
+            "formation": fm,
+            "salary": total_sal if has_all_sal else None,
+            "price": format_bp(total_bp) if total_bp else None,
+            "players": placed,
+        }
+        export_id = uuid.uuid4().hex[:12]
+        with lock:
+            custom_exports[export_id] = payload
+            while len(custom_exports) > MAX_SESSIONS:
+                custom_exports.popitem(last=False)
+        return {"id": export_id, "send_url": f"/send?id={export_id}", "url": url}
+
+    @app.post("/api/squad-maker/chat")
+    def api_squad_maker_chat(req: SquadMakerChatRequest, request: Request) -> StreamingResponse:
+        """스쿼드메이커 전용 AI 채팅 (짧은 답변 + 캔버스 즉시 반영)."""
+        who = _visitor(request)
+        kid = trial_id(request) or beta_id(request)
+        if beta.enabled and beta.closed and kid != "admin":
+            raise HTTPException(status_code=403, detail="베타가 종료됐어요")
+        who_key = {"key": kid} if kid else {}
+        if kid:
+            restore_counts()
+        trial = bool(kid) and kid.startswith("trial-")
+        if refused := limit.check(who, kid, TRIAL_PER_VISITOR if trial else sys.maxsize if kid == "admin" else beta.per_day, beta.trial_per_day):
+            chat_log.record(q=req.message, outcome="limited", error=refused, **who_key)
+            if refused == TRIAL_USED:
+                raise HTTPException(status_code=401, detail=refused)
+            raise HTTPException(status_code=429, detail=refused)
+
+        session_id = req.session_id or uuid.uuid4().hex
+        session = session_for(session_id, sm_sessions)
+        cancel = threading.Event()
+
+        def sm_events():
+            started = time.monotonic()
+            entry: dict[str, Any] = {"id": uuid.uuid4().hex[:12], "q": req.message, "session": "sm:" + session_id[:8], "outcome": "cancelled", **who_key}
+            keep = _TraceLog()
+            try:
+                yield _event(type="start", session_id=session_id)
+                with _held(session.lock, SESSION_WAIT):
+                    team, session.team = session.team, None
+                    session.turn_squad = None
+                    session.turn_lineup = None
+                    if team:
+                        entry["team"] = team.mark + team.nickname
+                    with lock:
+                        initial_state = normalize_squad_state(conn, {**req.squad, "mode": req.mode}, live_cache=live_cache)
+                    state_block = format_squad_state_for_model(initial_state, req.mode)
+                    attached_block = format_attached_for_squad_maker(req.selected_players)
+                    ask = "\n\n".join(b for b in (team.for_model() if team else "", state_block, attached_block, req.message) if b)
+                    if backend != "llm":
+                        with lock:
+                            answer = rules.ask(req.message)
+                        keep.answer = answer.text
+                        entry.update(outcome="ok", model="rules", chars=len(answer.text))
+                        yield _event(type="delta", text=answer.text)
+                        yield _event(type="done", tool_calls=[answer.tool] if answer.tool else [], id=entry["id"])
+                        return
+                    deep = _deepseek_ready()
+                    if not (deep or _luna_ready()):
+                        entry.update(outcome="error", error="OPENGATEWAY_API_KEY·OPENROUTER_API_KEY 없음")
+                        yield _event(type="delta", text="지금은 AI 편집을 사용할 수 없어요. 잠시 후 다시 해 주세요.")
+                        yield _event(type="done", tool_calls=[], error="unavailable")
+                        return
+                    sm_tools = _SquadMakerTools(locked_tools, initial_state, session=session, live_cache=live_cache)
+                    bot = session.bot(
+                        "sm",
+                        lambda: (_deepseek_chat(sm_tools, reasoning=True) if deep else _luna_chat(sm_tools, reasoning=True)),
+                    )
+                    bot.toolbox = sm_tools
+                    stream = bot.ask_stream(ask, deadline=LONG_DEADLINE, wrap_after=WRAP_UP_AFTER, cancel=cancel)
+                    try:
+                        turn = yield from _relay(stream, False, keep, session, squad_maker_tools=sm_tools)
+                    except Cancelled:
+                        return
+                    except Exception as exc:
+                        log.exception("squad maker chat failed: %s", describe_error(exc))
+                        entry.update(outcome="busy", error=describe_error(exc), model=getattr(bot, "last_model", None))
+                        keep.answer = BUSY_MESSAGE
+                        yield _event(type="reset")
+                        yield _event(type="delta", text=BUSY_MESSAGE)
+                        yield _event(type="done", tool_calls=[], error="unavailable")
+                        return
+                    finally:
+                        stream.close()
+                    session.answered("sm", ask, turn.text, req.message, turn.tool_calls)
+                    session.sm_turns.append({
+                        "user": req.message,
+                        "assistant": turn.text,
+                        "tools": [n for n, _ in turn.tool_calls],
+                        "recommend_args": session.squad,
+                    })
+                    if len(session.sm_turns) > 10:
+                        session.sm_turns = session.sm_turns[-10:]
+                    entry.update(
+                        outcome="ok",
+                        model=bot.last_model,
+                        provider=getattr(bot, "last_provider", None),
+                        tools=[n for n, _ in turn.tool_calls],
+                        finish=turn.finish_reason,
+                        chars=len(turn.text),
+                    )
+                    keep.answer = turn.text
+                    yield _event(type="done", tool_calls=[n for n, _ in turn.tool_calls], model=bot.last_model, id=entry["id"])
+            except _SessionBusy:
+                entry.update(outcome="busy", error="스쿼드 AI가 앞 요청을 처리 중")
+                yield _event(type="delta", text=SESSION_BUSY)
+                yield _event(type="done", tool_calls=[], error="session_busy")
+            finally:
+                if entry["outcome"] == "cancelled":
+                    entry["sent_chars"] = len(keep.sent)
+                    keep.answer = keep.answer or (keep.sent + " …(여기서 끊김)" if keep.sent else None)
+                chat_log.record(**entry, ms=round((time.monotonic() - started) * 1000), detail=keep.detail())
+
+        return StreamingResponse(_close_on_disconnect(sm_events(), cancel), media_type="application/x-ndjson")
 
     @app.post("/api/squad-link")
     def squad_maker_link(req: FeedRequest, request: Request) -> dict[str, Any]:
         """스쿼드메이커로 내보내기 (/send 페이지): the answer's squad as a squad maker link for the FCLM bookmarklet,
         with the players on their slots for the preview."""
+        if req.id in custom_exports:
+            if not trial_id(request):
+                beta_id(request)
+            return custom_exports[req.id]
         beta_id(request)
         with lock:
             found = squads.get(req.id)
@@ -2793,6 +3278,152 @@ class _SessionTools(_LockedTools):
         while len(_PLAYSTYLE) > MAX_SESSIONS:
             _PLAYSTYLE.pop(next(iter(_PLAYSTYLE)))
         return content, False
+
+
+class _SquadMakerTools(_LockedTools):
+    """Toolbox view scoped to the interactive Squad Maker canvas + AI edits."""
+
+    squad_maker = True
+    squad_panel = False
+
+    def __init__(
+        self,
+        inner: _LockedTools,
+        initial_state: dict[str, Any],
+        *,
+        session: _Session | None = None,
+        live_cache: LiveCardCache | None = None,
+    ):
+        super().__init__(inner.toolbox, inner.lock)
+        self.state = initial_state
+        self.session = session
+        self.live_cache = live_cache
+        self.turn_updates: list[dict[str, Any]] = []
+        self.last_db_wait_ms: float | None = None
+
+    @contextmanager
+    def _db_lock(self):
+        started = time.perf_counter()
+        with self.lock:
+            self.last_db_wait_ms = round((time.perf_counter() - started) * 1000, 2)
+            yield
+
+    def run(self, name: str, tool_input: dict[str, Any]) -> tuple[str, bool]:
+        self.last_db_wait_ms = None
+        if name == "get_previous_squad_context":
+            turns = max(1, min(5, int(tool_input.get("turns") or 3)))
+            sess = self.session
+            if sess is None or not (sess.squad or sess.before or sess.lineup or sess.sm_turns):
+                return json.dumps({
+                    "note": "아직 이전 스쿼드메이커 대화나 초안 조건 기록이 없어요.",
+                    "recent_turns": [],
+                }, ensure_ascii=False), False
+            return json.dumps({
+                "last_recommend_args": sess.squad,
+                "before_recommend_args": sess.before,
+                "last_lineup": sess.lineup,
+                "before_lineup": sess.before_lineup,
+                "recent_turns": sess.sm_turns[-turns:],
+            }, ensure_ascii=False), False
+
+        if name == "edit_squad_maker":
+            ensure_edit_cards_cached(
+                self.toolbox.conn,
+                tool_input,
+                live_cache=self.live_cache,
+                db_lock=self.lock,
+            )
+            with self._db_lock():
+                new_state, chips, err = apply_squad_edit(
+                    self.toolbox.conn,
+                    self.state,
+                    tool_input,
+                    live_cache=self.live_cache,
+                )
+            if err:
+                return json.dumps({"error": err}, ensure_ascii=False), True
+            self.state = new_state
+            self.turn_updates.append({"squad": self.state, "summary": chips})
+            return json.dumps({
+                "ok": True,
+                "changes": chips,
+                "formation": self.state["formation"],
+                "totals": self.state["totals"],
+            }, ensure_ascii=False), False
+
+        if self.state.get("mode") == "manager" and name in MODE_TOOLS and "mode" not in tool_input:
+            tool_input = {**tool_input, "mode": "manager"}
+        content, is_error = super().run(name, tool_input)
+        if is_error:
+            return content, is_error
+
+        if name in ("recommend_squad", "check_squad"):
+            result = json.loads(content)
+            lineup = result.get("lineup")
+            if result.get("ok") is not False and lineup:
+                if self.session is not None:
+                    compact_lineup = [
+                        {
+                            "role": p.get("role"),
+                            "player": p.get("player"),
+                            "season": p.get("season"),
+                            "grade": ((p.get("card") or {}).get("price_at_most_used_grade") or {}).get("grade")
+                            or (p.get("card") or {}).get("most_used_grade"),
+                            "salary": (p.get("card") or {}).get("salary"),
+                        }
+                        for p in lineup
+                        if p.get("player")
+                    ]
+                    if compact_lineup:
+                        self.session.turn_lineup = compact_lineup
+                    if name == "recommend_squad":
+                        saved_args = dict(tool_input)
+                        if "team_color" not in saved_args and not saved_args.get("slots") and result.get("team_color"):
+                            saved_args["team_color"] = result["team_color"]
+                        if "formation" not in saved_args and not saved_args.get("slots") and result.get("formation"):
+                            saved_args["formation"] = result["formation"]
+                        self.session.turn_squad = saved_args
+
+                if len(lineup) == 11 and not any(p.get("player") is None for p in lineup):
+                    try:
+                        view = squad_view(result)
+                    except FeedError:
+                        view = None
+                    if view:
+                        with self._db_lock():
+                            self.state = squad_state_from_view(
+                                self.toolbox.conn,
+                                view,
+                                mode=self.state.get("mode"),
+                                preserve_from=self.state,
+                                live_cache=self.live_cache,
+                            )
+                        label = f"{view.get('team_color') or ''} {self.state['formation']} 스쿼드 적용".strip()
+                        self.turn_updates.append({"squad": self.state, "summary": [label]})
+                elif 1 <= len(lineup) < 11 and any(p.get("player") is not None for p in lineup):
+                    with self._db_lock():
+                        new_state, chips = apply_partial_lineup(
+                            self.toolbox.conn,
+                            self.state,
+                            lineup,
+                            live_cache=self.live_cache,
+                        )
+                    if chips:
+                        self.state = new_state
+                        self.turn_updates.append({"squad": self.state, "summary": chips})
+        elif name == "get_ranker_squad":
+            result = json.loads(content)
+            if result.get("lineup"):
+                with self._db_lock():
+                    self.state = squad_state_from_view(
+                        self.toolbox.conn,
+                        {"formation": result.get("played_formation") or result.get("formation"), "players": result["lineup"]},
+                        mode=self.state.get("mode"),
+                        preserve_from=self.state,
+                        live_cache=self.live_cache,
+                    )
+                self.turn_updates.append({"squad": self.state, "summary": [f"{result.get('rank')}위 랭커 스쿼드 적용"]})
+        return content, is_error
 
 
 def _lineup_changes(before: list[dict[str, Any]] | None, after: list[dict[str, Any]]) -> list[dict[str, str]]:

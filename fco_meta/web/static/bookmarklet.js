@@ -46,11 +46,19 @@
     const empty = { role: "", position: "", position2: "", position3: "", state: 0, x: 0, y: 0, buildUp: 0, strategy: [],
                     participation: [], traits: none, player_traits: [], trait: "", trainer: none };
     const players = d.p.map(([role, x, y, spid, buildUp]) => ({ ...empty, role, state: 1, x, y, buildUp, thumb_custom: "", pid: spid % 1000000, spid }));
+    if (Array.isArray(d.s)) {
+      for (const item of d.s) {
+        if (players.length >= 18) break;
+        const [spid, buildUp] = Array.isArray(item) ? item : [item.sp_id, item.grade || 1];
+        if (spid) players.push({ ...empty, state: 2, buildUp: buildUp || 1, thumb_custom: "", pid: spid % 1000000, spid });
+      }
+    }
     while (players.length < 18) players.push({ ...empty });
-    const squad = { squadName: d.t, contents: "스쿼드메이커 소개 입니다.", mode: "1", formation: d.f, coach: 0, adap: 5, preset: 0,
+    const defaultSt = { defensivestyle: 1, defwidth: 6, defdepth: 6, offensive_style_buildup: 1,
+                        offensive_style_chancecreation: 1, offwidth: 6, offplayerinbox: 6, offcornerkick: 3, offfreekick: 3, teammentality: 3 };
+    const squad = { squadName: d.t, contents: "스쿼드메이커 소개 입니다.", mode: "1", formation: d.f, coach: 0, adap: d.a || 5, preset: 0,
                     backcolor: null, ovr: { fw: 0, mf: 0, df: 0, total: 0 }, players, coachinfo: null, totalPay: "0", totalPrice: "0",
-                    totalTeamColor: null, teamSt: { defensivestyle: 1, defwidth: 6, defdepth: 6, offensive_style_buildup: 1,
-                    offensive_style_chancecreation: 1, offwidth: 6, offplayerinbox: 6, offcornerkick: 3, offfreekick: 3, teammentality: 3 } };
+                    totalTeamColor: null, teamSt: d.ts ? { ...defaultSt, ...d.ts } : defaultSt };
     const res = await fetch("/squadmakerapi/SquadMakerProc", {
       method: "POST",
       headers: { "X-Requested-With": "XMLHttpRequest", "Content-Type": "application/x-www-form-urlencoded" },
