@@ -11,7 +11,7 @@ import { glideSelect } from "/static/glide-select.js";
 import { chipShow } from "/static/tag-chip.js"; // 메인 챗봇과 같은 칩 움직임
 import { mountGooMenu } from "/static/goo-menu.js"; // 메인 챗봇의 + 메뉴 (@ 구단주 · # 피드)
 import { electricBorder } from "/static/electric-border.js"; // 스쿼드봇 원 테두리
-import { cardFlip } from "/static/card-flip.js"; // AI가 바꾼 자리 카드 뒤집기
+import { pixelSwap } from "/static/pixel-swap.js"; // AI가 바꾼 자리 픽셀 교체
 
 const STORAGE_KEY = "fclm-squad-maker-v1";
 const VAULT_KEY = "fclm-squad-maker-vault-v1";
@@ -570,14 +570,14 @@ export function mountSquadMakerView(container, deps) {
       }, 1500);
     }
     renderSquadSide();
-    if (highlightChanged) playCardFlips(prevPlayers);
-    // 서버 평가가 돌아오면 경기장을 다시 그리므로, 카드 뒤집기가 끝난 뒤로 미룬다
+    if (highlightChanged) playPixelSwaps(prevPlayers);
+    // 서버 평가가 돌아오면 경기장을 다시 그리므로, 픽셀 교체가 끝난 뒤로 미룬다
     if (!nextState.team_colors_detail) scheduleServerEval(highlightChanged ? 1300 : 10);
   }
 
-  // AI가 바꾼 자리마다: 사진 원이 뒤집히며 이전 얼굴 → 새 얼굴, 새 선수 강화 색으로 번쩍 (0.09초 간격으로 차례로)
-  const GRADE_GLOW = (g) => (g >= 11 ? "#dfe3f5" : g >= 8 ? "#f9dd62" : g >= 5 ? "#d8d9dc" : g >= 2 ? "#de946b" : "#ffffff");
-  function playCardFlips(prevPlayers) {
+  // AI가 바꾼 자리마다: 이전 얼굴을 새 선수 강화 색 픽셀로 덮었다가 걷으면 새 얼굴 (0.09초 간격으로 차례로)
+  const GRADE_COLOR = (g) => (g >= 11 ? "#dfe3f5" : g >= 8 ? "#f9dd62" : g >= 5 ? "#d8d9dc" : g >= 2 ? "#de946b" : "#ffffff");
+  function playPixelSwaps(prevPlayers) {
     const nodes = pitchBox.querySelectorAll(".sm-slot");
     let n = 0;
     state.slots.forEach((slot, i) => {
@@ -591,7 +591,7 @@ export function mountSquadMakerView(container, deps) {
         cover = el("img", { alt: "", src: srcs.shift() });
         cover.onerror = () => { const s = srcs.shift(); if (s) cover.src = s; else cover.remove(); };
       }
-      cardFlip(host, { cover, color: GRADE_GLOW((now || before)?.grade || 1), delay: n++ * 90 });
+      pixelSwap(host, { cover, pixelColor: GRADE_COLOR((now || before)?.grade || 1), gridSize: 8, animationStepDuration: 0.35, delay: n++ * 90 });
     });
   }
 

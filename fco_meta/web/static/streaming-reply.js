@@ -17,6 +17,7 @@ const settled = (s) => Math.abs(s.x - s.t) < 0.04 && Math.abs(s.v) < 0.12;
 export function mountStreamingChat(logEl, { onScroll } = {}) {
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const activeComps = new Set();
+  const squadCards = new Set(); // 새 변경 카드가 뜨면 이전 카드들을 접기 위해
   let raf = 0;
   let last = 0;
 
@@ -70,6 +71,7 @@ export function mountStreamingChat(logEl, { onScroll } = {}) {
     }
     if (chips.length || changes.length) {
       const card = buildSquadCardNode(chips, snapshot, onUndo, changes, { kick });
+      squadCards.add(card);
       logEl.append(card);
       card.renderNow(); // 지난 대화는 접힌 채로
     }
@@ -335,7 +337,7 @@ export function mountStreamingChat(logEl, { onScroll } = {}) {
         textEl.replaceChildren();
         chipsHost?.remove();
         chipsHost = null;
-        artifactCard?.remove();
+        if (artifactCard) { squadCards.delete(artifactCard); artifactCard.remove(); }
         artifactCard = null;
         hasWords = false;
         settledLayout = false;
@@ -360,14 +362,21 @@ export function mountStreamingChat(logEl, { onScroll } = {}) {
       },
       addSquadCard(summaryList, snapshot = null, onUndo = null, changes = [], fullTitle = "") {
         if (!summaryList?.length && !changes.length) return;
-        artifactCard?.remove();
-        const card = buildSquadCardNode(summaryList || [], snapshot, onUndo, changes, { kick }, fullTitle);
+        if (artifactCard) { squadCards.delete(artifactCard); artifactCard.remove(); }
+        // 펼쳐지는 동안(과 이전 카드가 접히는 동안) 매 프레임 채팅을 맨 아래로 따라 내린다
+        let follow = true;
+        const card = buildSquadCardNode(summaryList || [], snapshot, onUndo, changes, { kick, onFrame: () => follow && onScroll?.({ force: true }) }, fullTitle);
         artifactCard = card;
+        for (const old of squadCards) old.setOpen(false);
+        squadCards.add(card);
         logEl.append(card);
         card.renderNow();
+        onScroll?.({ force: true });
         // 접힌 줄로 나타났다가 곧 카드로 펼쳐진다
-        setTimeout(() => { card.setOpen(true); onScroll?.({ force: false }); }, 280);
-        onScroll?.({ force: false });
+        setTimeout(() => {
+          card.setOpen(true);
+          setTimeout(() => { follow = false; }, 1000);
+        }, 280);
       },
       finish() {
         clearTimeout(flushTimer);
@@ -554,6 +563,7 @@ function buildSquadCardNode(summaryList, snapshot, onUndo, changes = [], motion 
     more.style.opacity = av.toFixed(3);
     more.style.transform = `translateY(${(VIS_E + 76 + (1 - a.x) * 10).toFixed(2)}px)`;
     more.style.pointerEvents = a.t > .5 ? "auto" : "none";
+    motion?.onFrame?.(); // 펼쳐지는 동안 채팅을 맨 아래로 따라 내리기 등
   };
   const comp = {
     frame: (dt) => { step(p, dt); step(a, dt); },

@@ -1654,6 +1654,10 @@
   /* AI가 바꾼 자리: 뒤집히는 동안 이전 얼굴을 덮어 두는 층 (card-flip.js) */
   .card-flip__cover { position: absolute; inset: 0; z-index: 1; border-radius: inherit; overflow: hidden; background: var(--ph-bg); }
   .card-flip__cover img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
+  /* B안: 이전 얼굴을 픽셀로 덮었다가 걷으면 새 얼굴 (pixel-swap.js) */
+  .pixel-swap__cover { position: absolute; inset: 0; z-index: 1; border-radius: inherit; overflow: hidden; background: var(--ph-bg); }
+  .pixel-swap__cover img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
+  .pixel-swap__pixels { position: absolute; inset: 0; z-index: 2; display: block; width: 100%; height: 100%; pointer-events: none; }
   @keyframes sm-slot-pulse {
     0% { box-shadow: 0 0 0 0 rgba(74, 222, 128, .75); }
     60% { box-shadow: 0 0 0 12px rgba(74, 222, 128, 0); }
