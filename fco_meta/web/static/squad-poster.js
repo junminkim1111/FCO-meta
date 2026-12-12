@@ -1,0 +1,605 @@
+import { dynamicMenu } from "/static/dynamic-menu.js";
+
+// 스쿼드 이미지 저장: 시안 고르기 → 꾸미기. 미리보기와 저장 PNG는 같은 1080×1350 캔버스.
+const PAPER = "#f5eddc";
+const INK = "#261f1c";
+const asset = (kind, key) => "/api/squad-maker/poster-image/" + kind + "/" + encodeURIComponent(key);
+const normal = '900 150px PosterBlock, "Arial Black", sans-serif';
+const italic = 'italic 500 150px PosterSerif, Georgia, serif';
+
+function luminance(hex) {
+  const [r,g,b] = hex.slice(1).match(/../g).map(h => parseInt(h,16) / 255)
+    .map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4);
+  return .2126*r + .7152*g + .0722*b;
+}
+
+// Follow the opaque silhouette and leave slightly uneven scissor margins.
+function cutout(img) {
+  const cv = document.createElement("canvas");
+  cv.width = cv.height = 150;
+  const ctx = cv.getContext("2d");
+  ctx.drawImage(img,8,8,134,134);
+  const data = ctx.getImageData(0,0,150,150).data;
+  const opaque = (x,y) => data[(150*y+x)*4+3] > 80;
+  ctx.clearRect(0,0,150,150);
+  ctx.fillStyle = "#f8efdd";
+  ctx.beginPath();
+  for (let y=7; y<144; y+=2) for (let x=7; x<144; x+=2) {
+    if (!opaque(x,y) || [opaque(x-2,y),opaque(x+2,y),opaque(x,y-2),opaque(x,y+2)].every(Boolean)) continue;
+    const r = 4.5 + 1.6*Math.sin(x*.32+y*.21) + .9*Math.cos(y*.63);
+    ctx.moveTo(x+r,y); ctx.arc(x,y,r,0,Math.PI*2);
+  }
+  ctx.fill(); ctx.drawImage(img,8,8,134,134);
+  return cv;
+}
+
+// Subdivide each rip at uneven intervals so the long tear and the fine fibres
+// follow the same contour. A fixed seed keeps the printed scraps still on edit.
+function tornPaper(g, x, y, w, h, seed, stock) {
+  let state = seed + 187;
+  const random = () => ((state = (Math.imul(1664525, state) + 1013904223) >>> 0) / 4294967296);
+  const path = new Path2D();
+  function rip(ax, ay, bx, by, depth) {
+    const dx = bx - ax, dy = by - ay, length = Math.hypot(dx,dy);
+    if (length < 2.6) { path.lineTo(bx,by); return; }
+    const t = .35 + random() * .3;
+    const offset = (random() - .5) * Math.min(depth, length * .48);
+    const mx = ax + dx*t - offset*dy/length, my = ay + dy*t + offset*dx/length;
+    rip(ax,ay,mx,my,depth*.67); rip(mx,my,bx,by,depth*.67);
+  }
+  const points = [[x+3,y+2],[x+w*.76,y],[x+w-2,y+h*.04],[x+w,y+h*.68],
+    [x+w-Math.min(12,h*.17),y+h],[x+w*.31,y+h-1],[x,y+h-Math.min(8,h*.06)],[x+2,y+h*.44]];
+  path.moveTo(...points[0]);
+  points.forEach((point,i) => rip(...point,...points[(i+1)%points.length],Math.min(20,h*.25,w*.085)));
+  path.closePath();
+  g.save();
+  g.shadowColor="#20190f77"; g.shadowOffsetY=2;
+  g.fillStyle=stock; g.fill(path); g.shadowColor="transparent";
+  g.clip(path); g.strokeStyle="#fff8e9"; g.lineWidth=2.8; g.stroke(path);
+  g.restore();
+  return path;
+}
+
+function drawMagazine(canvas, squad, images, {run1, run2, pitch: accent, paper}) {
+  const title = [run1.trim(), run2.trim()];
+  const g = canvas.getContext("2d");
+  const text = (s, x, y, font, color, align = "left", width) => {
+    g.fillStyle = color; g.font = font; g.textAlign = align;
+    g.fillText(String(s), x, y, width);
+  };
+  const fill = (color, x, y, w, h) => { g.fillStyle = color; g.fillRect(x, y, w, h); };
+  const pageInk = luminance(paper) > .28 ? INK : PAPER;
+  fill(paper, 0, 0, 1080, 1350);
+  fill(pageInk, 45, 45, 990, 4);
+  // The two independently editable title runs retain the original print hierarchy.
+  const pitchLuma = luminance(accent), paperLuma = luminance(paper);
+  const fieldInk = pitchLuma > .28 ? INK : PAPER;
+  const contrast = (Math.max(pitchLuma,paperLuma)+.05)/(Math.min(pitchLuma,paperLuma)+.05);
+  const runs = [[title[0], normal, pageInk], [title[1], italic, contrast >= 3 ? accent : pageInk]].filter(([s]) => s);
+  const widths = runs.map(([s, font]) => { g.font = font; return g.measureText(s).width; });
+  const natural = widths.reduce((a, b) => a + b, 0);
+  const scale = Math.min(1.8, (976 - 20 * (runs.length - 1)) / (natural || 1));
+  let tx = 47;
+  runs.forEach(([s, font, color], i) => {
+    g.save(); g.translate(tx, 209); g.scale(scale, 1); text(s, 0, 0, font, color); g.restore();
+    tx += widths[i] * scale + 20;
+  });
+  tornPaper(g,21,251,1036,987,14,"#362f2b");
+  const field = tornPaper(g,24,247,1032,985,82,accent);
+  g.save(); g.clip(field);
+  g.drawImage(images.pitch,23,248,1034,993);
+  g.restore();
+
+  const players = squad.slots.filter(s => s.player).map(slot => ({
+    slot, x: 132 + Math.max(0, Math.min(100, slot.x)) * 8.16,
+    y: slot.code === 0 ? 1096 : 952 - Math.max(0, Math.min(100, slot.y)) * 5.84,
+  }));
+  // Spread nearby stickers without changing their football positions or the editable squad.
+  for (let pass = 0; pass < 40; pass++) {
+    for (let i = 0; i < players.length; i++) for (const b of players.slice(i + 1)) {
+      const a = players[i], dx = b.x - a.x, dy = b.y - a.y;
+      const ox = 162 - Math.abs(dx), oy = 165 - Math.abs(dy);
+      if (ox <= 0 || oy <= 0) continue;
+      if (ox < oy) {
+        const move = (Math.sign(dx) || 1) * ox / 2;
+        a.x = Math.max(116, Math.min(964, a.x - move)); b.x = Math.max(116, Math.min(964, b.x + move));
+      } else {
+        const move = (Math.sign(dy) || 1) * oy / 2;
+        a.y = Math.max(362, Math.min(1100, a.y - move)); b.y = Math.max(362, Math.min(1100, b.y + move));
+      }
+    }
+  }
+  for (const {slot, x, y} of players) {
+    const p = slot.player, photo = images.players.get(slot.index);
+    g.save(); g.translate(x, y); g.rotate(((slot.index % 3) - 1) * .026);
+    if (photo.face) g.drawImage(photo.face,-75,-96);
+    tornPaper(g,-87,36,171,41,slot.index*17,"#eee4cf");
+    let left=-76;
+    if (photo.season) {
+      const w=Math.min(39,21*photo.season.width/photo.season.height);
+      g.drawImage(photo.season,left,46,w,21); left+=w+6;
+    }
+    const right=p.grade ? 44 : 79;
+    text(p.name,(left+right)/2,66,'650 28px Hahmlet, serif',INK,"center",right-left);
+    if (p.grade) {
+      g.save(); g.translate(72,65); g.rotate(.055);
+      tornPaper(g,-25,-16,51,35,slot.index+24,"#dcd2ba");
+      g.drawImage(images.grades,0,(p.grade-1)*48,72,48,-21,-14,42,28);
+      g.restore();
+    }
+    photo.traits.forEach((img,i) => {
+      const size=Math.min(49,106/photo.traits.length);
+      g.save(); g.translate(43+i%2*5,44-size/2-i*size); g.rotate(i%2 ? .09 : -.11);
+      tornPaper(g,-size*.52,-size*.49,size*1.06,size,slot.index*13+i+64,"#e3d7ba");
+      g.drawImage(img,-size/2,-size/2,size,size); g.restore();
+    });
+    g.restore();
+  }
+  const totals = squad.totals;
+  // 왼쪽: 팀컬러 / 가치, 오른쪽: 포메이션 / 라인별 능력치.
+  // Anton에는 한글이 없어서 글자별로 나눠 숫자·영문은 Anton, 한글만 Hahmlet로 찍는다 (넘치면 가로로 줄인다)
+  const mixed = (str, x, y, max) => {
+    const runs = String(str).match(/[\uac00-\ud7a3\u3131-\u318e]+|[^\uac00-\ud7a3\u3131-\u318e]+/g) || [];
+    const fontOf = (r) => /[\uac00-\ud7a3\u3131-\u318e]/.test(r) ? "650 44px Hahmlet, sans-serif" : "46px PosterBlock, sans-serif";
+    const widths = runs.map((r) => { g.font = fontOf(r); return g.measureText(r).width; });
+    const k = Math.min(1, max / (widths.reduce((a, b) => a + b, 0) || 1));
+    g.save(); g.translate(x, y); g.scale(k, 1);
+    let cx = 0;
+    runs.forEach((r, i) => { text(r, cx, 0, fontOf(r), fieldInk); cx += widths[i]; });
+    g.restore();
+  };
+  const tcName = squad.team_colors_detail?.affiliation?.current?.name || "–";
+  const value = totals.filled || totals.subs_filled ? totals.total_price || "–" : "–";
+  for (const [label,v,baseline] of [["TEAM COLOR",tcName,1106],["VALUE",value,1197]]) {
+    text(label,66,baseline-48,"bold 18px sans-serif",fieldInk);
+    mixed(v,63,baseline,330);
+  }
+  text("FORMATION",998,1058,"bold 18px sans-serif",fieldInk,"right");
+  text(squad.formation,998,1106,"46px PosterBlock, sans-serif",fieldInk,"right");
+  ["FW","MF","DF"].forEach((line,i) => {
+    const x=816+i*91;
+    text(line,x,1149,"bold 18px sans-serif",fieldInk,"right");
+    text(totals.line_ovr?.[line] ?? "–",x,1197,"46px PosterBlock, sans-serif",fieldInk,"right");
+  });
+  fill(pageInk,45,1261,990,2);
+  g.save(); g.translate(46,1290); g.rotate(-.025);
+  g.drawImage(pageInk === INK ? images.inkLogo : images.logo,0,0,145,31); g.restore();
+  text("fclm.kr",1034,1314,"bold 32px Georgia, serif",pageInk,"right");
+  // Keep the heavier paper grain outside the flat printed field.
+  const margin = new Path2D(field);
+  margin.rect(0,0,canvas.width,canvas.height);
+  g.save(); g.clip(margin,"evenodd");
+  g.fillStyle = g.createPattern(images.grain,"repeat");
+  g.fillRect(0,0,canvas.width,canvas.height); g.restore();
+}
+
+// 기본 시안: 스쿼드메이커 경기장을 그대로 옮긴 그림 (좌표 변환은 squad-maker-view.js의 nexonXToPx·nexonYToPy와 같다)
+const SANS = '"Pretendard Variable", Pretendard, system-ui, sans-serif';
+const LINE_COLOR = { fw: "#f87171", mf: "#4ade80", df: "#60a5fa", gk: "#facc15" };
+const pct = (v) => Math.max(0, Math.min(100, Number(v ?? 50)));
+
+function drawBasic(canvas, squad, images, {title, lineOf}) {
+  const g = canvas.getContext("2d");
+  g.textBaseline = "alphabetic";
+  g.fillStyle = "#101116"; g.fillRect(0, 0, 1080, 1350);
+  g.textAlign = "left";
+  g.fillStyle = "#ededef"; g.font = `700 52px ${SANS}`;
+  g.fillText(title.trim() || "내 스쿼드", 56, 104, 968);
+  const t = squad.totals || {};
+  g.fillStyle = "#8e8e98"; g.font = `500 26px ${SANS}`;
+  g.fillText(`${squad.formation} · OVR ${t.avg_ovr != null ? Math.round(t.avg_ovr) : "–"} · 급여 ${t.total_salary ?? 0}/${t.salary_cap ?? "–"}`, 56, 150);
+
+  const X = 48, Y = 184, W = 984, H = 1100;
+  g.save(); g.beginPath(); g.roundRect(X, Y, W, H, 24); g.clip();
+  for (let i = 0; i < 9; i++) { g.fillStyle = i % 2 ? "#1a5530" : "#1f5f36"; g.fillRect(X, Y + H * i / 9, W, H / 9 + 1); }
+  g.strokeStyle = "rgba(255,255,255,.32)"; g.lineWidth = 2;
+  g.strokeRect(X + W * .04, Y + H * .04, W * .92, H * .92);
+  g.beginPath(); g.moveTo(X + W * .04, Y + H / 2); g.lineTo(X + W * .96, Y + H / 2); g.stroke();
+  g.beginPath(); g.arc(X + W / 2, Y + H / 2, W * .11, 0, Math.PI * 2); g.stroke();
+  g.strokeRect(X + W * .26, Y + H * .04, W * .48, H * .14);
+  g.strokeRect(X + W * .26, Y + H * .82, W * .48, H * .14);
+  g.restore();
+
+  for (const slot of squad.slots) {
+    const p = slot.player;
+    if (!p) continue;
+    const cx = X + W * (6 + pct(slot.x) * .88) / 100;
+    const cy = Y + H * (slot.code === 0 ? 90 : 76 - pct(slot.y) * .67) / 100;
+    const photo = images.players.get(slot.index) || {};
+    const fy = cy - 30;
+    g.save(); g.beginPath(); g.arc(cx, fy, 50, 0, Math.PI * 2); g.fillStyle = "#24262d"; g.fill(); g.clip();
+    if (photo.portrait) { const img = photo.portrait; g.drawImage(img, cx - 50, fy - 50, 100, 100 * img.height / img.width); }
+    g.restore();
+    if (p.grade) g.drawImage(images.grades, 0, (p.grade - 1) * 48, 72, 48, cx + 14, fy + 26, 42, 28);
+    // 이름 줄: 시즌 아이콘 + 이름 (가운데 정렬)
+    g.font = `600 26px ${SANS}`;
+    const icon = photo.season, iw = icon ? 26 * icon.width / icon.height : 0;
+    const name = p.name || "", nw = Math.min(g.measureText(name).width, 180);
+    let x = cx - (iw + (icon ? 6 : 0) + nw) / 2;
+    if (icon) { g.drawImage(icon, x, cy + 30, iw, 26); x += iw + 6; }
+    g.fillStyle = "#f5f7f2"; g.textAlign = "left"; g.fillText(name, x, cy + 52, 180);
+    // 포지션 · OVR 알약
+    const pos = slot.slot || "", ovr = String(p.final_ovr ?? p.ovr ?? "");
+    g.font = `700 19px ${SANS}`;
+    const pw = g.measureText(pos).width, ow = g.measureText(ovr).width, bw = pw + ow + 30;
+    g.beginPath(); g.roundRect(cx - bw / 2, cy + 64, bw, 30, 15);
+    g.fillStyle = "rgba(16,17,22,.84)"; g.fill();
+    g.strokeStyle = "rgba(255,255,255,.14)"; g.lineWidth = 1.5; g.stroke();
+    g.fillStyle = LINE_COLOR[lineOf(pos)] || "#4ade80"; g.fillText(pos, cx - bw / 2 + 11, cy + 86);
+    g.fillStyle = "#f1f5f9"; g.fillText(ovr, cx - bw / 2 + 19 + pw, cy + 86);
+  }
+  g.drawImage(images.logo, 48, 1301, 122, 26);
+  g.fillStyle = "#5f5f69"; g.font = `500 22px ${SANS}`; g.textAlign = "right";
+  g.fillText("fclm.kr", 1032, 1322);
+}
+
+// 사진에만 푸른 암부와 분홍빛 하이라이트, 망점을 입힌다.
+function y2kPortrait(img) {
+  const cv = document.createElement("canvas");
+  cv.width = cv.height = 256;
+  const g = cv.getContext("2d");
+  g.drawImage(img,0,0,256,256);
+  const pixels = g.getImageData(0,0,256,256), data = pixels.data;
+  for (let i=0; i<data.length; i+=4) {
+    if (!data[i+3]) continue;
+    const r = data[i], green = data[i+1], b = data[i+2];
+    data[i] = 9 + 1.09*r - .09*green;
+    data[i+1] = 10 + 1.09*green - .09*r;
+    data[i+2] = 48 + .91*b + .045*r - .165*green;
+  }
+  g.putImageData(pixels,0,0);
+  g.globalCompositeOperation = "source-atop";
+  g.fillStyle = "#09013e24";
+  for (let y=0; y<256; y+=3) for (let x=y%2*3; x<256; x+=6) g.fillRect(x,y,1.6,1.6);
+  return cv;
+}
+
+// 원본 특성의 어두운 그림만 분리해 크롬 육각형 위에 찍는다.
+function y2kTrait(img) {
+  const cv = document.createElement("canvas");
+  cv.width = cv.height = 112;
+  const g = cv.getContext("2d");
+  g.drawImage(img,11,11,90,90);
+  const pixels = g.getImageData(0,0,112,112), data = pixels.data;
+  for (let i=0; i<data.length; i+=4) {
+    data[i+3] *= (185-data[i+1])/125;
+    data[i] = 9; data[i+1] = 12; data[i+2] = 73;
+  }
+  g.putImageData(pixels,0,0);
+  const hex = new Path2D("M56 5L100 30V82L56 107L12 82V30Z");
+  const chrome = g.createLinearGradient(40,9,70,103);
+  ["#719aff","#fff","#b6eaff","#899bfd","#fafaff","#ffcbfa","#6b89f8","#fff"].forEach((color,i) => chrome.addColorStop(i/7,color));
+  g.globalCompositeOperation = "destination-over";
+  g.fillStyle = chrome; g.fill(hex);
+  g.globalCompositeOperation = "source-over";
+  for (const [width,color] of [[8,"#070c46"],[5,"#fff"],[3,chrome]]) {
+    g.lineWidth = width; g.strokeStyle = color; g.stroke(hex);
+  }
+  g.fillStyle = "#fff";
+  g.fill(new Path2D("M90 2Q91 23 110 24Q91 25 90 46Q89 25 70 24Q89 23 90 2"));
+  return cv;
+}
+
+// 배경의 3·4·4칸을 공격 쪽부터 채운 뒤, 각 줄을 왼쪽부터 정렬한다.
+function drawY2K(canvas, squad, images, {caption}) {
+  const g = canvas.getContext("2d");
+  const lime = "#d2ff29", black = "#050619", white = "#f6fbff";
+  const mono = 'bold 22px "Courier New", monospace';
+  const text = (s, x, y, font, color, width) => {
+    g.font = font; g.fillStyle = color; g.fillText(s, x, y, width);
+  };
+  g.save();
+  g.textAlign = "left"; g.textBaseline = "alphabetic";
+  if (images.y2k) g.drawImage(images.y2k, 0, 0);
+  else {
+    g.fillStyle = "#1125bd"; g.fillRect(0,0,1080,1350);
+    text("STARTING XI", 24,218,"156px PosterBlock, sans-serif",white);
+  }
+  g.drawImage(images.logo, 26, 21, 142, 30);
+  const players = squad.slots.filter(s => s.player).sort((a,b) => b.y - a.y || a.x - b.x);
+  const {total_price, total_salary, salary_cap} = squad.totals;
+  g.textAlign = "right";
+  text(`VALUE [${total_price || "–"}]`, 812, 249, mono, white, 366);
+  text(`SALARY [${total_salary ?? 0}/${salary_cap ?? "–"}]`, 1056, 249, mono, white);
+  g.textAlign = "left";
+  const rows = [[274,354,[305,412,305]], [633,274,[254,254,254,255]], [912,274,[254,254,254,255]]];
+  for (const [y,h,widths] of rows) {
+    const row = players.splice(0,widths.length).sort((a,b) => (a.code === 0) - (b.code === 0) || a.x - b.x);
+    let x = 24;
+    for (const [i,s] of row.entries()) {
+      const w = widths[i], p = s.player, photo = images.players.get(s.index);
+      g.save(); g.translate(x,y);
+      g.beginPath(); g.rect(0,0,w,h); g.clip();
+      const size = Math.round(h * .86), top = h-size+18;
+      if (photo.portrait) {
+        photo.y2k ??= y2kPortrait(photo.portrait);
+        g.save();
+        g.shadowColor = "#ff2ab7cc"; g.shadowOffsetX = -4;
+        g.drawImage(photo.y2k,(w-size)/2,h-size,size,size);
+        g.shadowColor = "#33faffcc"; g.shadowOffsetX = 4;
+        g.drawImage(photo.y2k,(w-size)/2,h-size,size,size);
+        g.restore();
+      }
+      const side = Math.round(h * .46), left = Math.round((w-side)/2);
+      g.lineWidth = 5; g.strokeStyle = "#02032966";
+      g.strokeRect(left,top,side,side);
+      g.lineWidth = 3; g.strokeStyle = lime;
+      g.strokeRect(left,top,side,side);
+      g.fillStyle = lime;
+      for (const dx of [0,side]) for (const dy of [0,side]) g.fillRect(left+dx-4,top+dy-4,8,8);
+      const font = `800 ${y === 274 ? 32 : 27}px ${SANS}`;
+      g.font = font;
+      const icon = photo.season, iw = icon ? Math.min(44, 24*icon.width/icon.height) : 0;
+      const pad = icon ? iw+6 : 0;
+      const label = Math.min(w-16, Math.ceil(g.measureText(p.name).width)+18+pad);
+      const lx = Math.min(left-2,w-8-label);
+      g.fillRect(lx,top-37,label,38);
+      if (icon) g.drawImage(icon,lx+8,top-30,iw,24);
+      text(p.name,lx+9+pad,top-7,font,black,label-18-pad);
+      const bx = Math.max(left,left+side-144), by = top+side+2;
+      g.fillStyle = black; g.fillRect(bx,by,146,33);
+      text(s.slot,bx+7,by+24,mono,white);
+      text(p.final_ovr ?? p.ovr ?? "–",bx+57,by+24,mono,lime);
+      if (p.grade) {
+        let color = p.grade >= 8 ? "#ffcf42" : p.grade >= 5 ? "#c8d2e5" : white;
+        if (p.grade >= 11) {
+          color = g.createLinearGradient(bx+110,by+21,bx+135,by+10);
+          color.addColorStop(0,"#58faff");
+          color.addColorStop(.5,"#f8edff");
+          color.addColorStop(1,"#ff83ec");
+        }
+        text("+"+p.grade,bx+(p.grade >= 10 ? 102 : 108),by+24,mono,color);
+      }
+      if (photo.traits.length) {
+        photo.y2kTraits ??= photo.traits.map(y2kTrait);
+        const badge = Math.min(70,(h-16)/photo.traits.length);
+        g.save(); g.shadowColor = black; g.shadowOffsetY = 2; g.shadowBlur = 3;
+        photo.y2kTraits.forEach((img,j) => g.drawImage(img,4,h-(j+1)*badge-6,badge,badge));
+        g.restore();
+      }
+      if (y === 274 && i === 1) {
+        // Pixel pointer at the selected frame.
+        g.translate(left+side+24,top+side-14); g.scale(4,4);
+        const arrow = new Path2D("M0 0V16H1V15H2V14H3V13H5V15H6V17H7V19H10V17H9V15H8V13H7V11H12V10H11V9H10V8H9V7H8V6H7V5H6V4H5V3H4V2H3V1H2V0Z");
+        g.strokeStyle = black; g.lineWidth = 2; g.stroke(arrow);
+        g.fillStyle = white; g.fill(arrow);
+      }
+      g.restore(); x += w+5;
+    }
+  }
+  const name = caption.trim() || squad.team_colors_detail?.affiliation?.current?.name || "내 스쿼드";
+  text("SQUAD",34,1238,mono,lime);
+  text(name,32,1307,`900 56px ${SANS}`,white,370);
+  text("FORMATION",434,1238,mono,lime);
+  text(squad.formation,433,1308,"60px PosterBlock, sans-serif",white,178);
+  text("OVR",644,1238,mono,lime);
+  const avg = squad.totals.avg_ovr;
+  text(avg == null ? "–" : Math.round(avg),643,1308,"60px PosterBlock, sans-serif",white);
+  text("fclm.kr",967,1324,mono,white);
+  g.globalAlpha = .64;
+  g.fillStyle = g.createPattern(images.grain,"repeat");
+  g.fillRect(0,0,1080,1350);
+  g.globalAlpha = 1;
+  g.fillStyle = "#04073718";
+  for (let y=0;y<1350;y+=3) g.fillRect(0,y,1080,1);
+  g.restore();
+}
+
+const TEMPLATES = [
+  { id: "basic", name: "기본", draw: drawBasic },
+  { id: "magazine", name: "매거진", draw: drawMagazine },
+  { id: "y2k", name: "Y2K 페이스 체크", draw: drawY2K },
+];
+const PITCH_SWATCHES = ["#80232b", "#1f5f36", "#1d3461", "#26221f"];
+const PAPER_SWATCHES = [PAPER, "#ffffff", "#d9d4c7", "#1c1a18"];
+const ICON = {
+  back: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>',
+  close: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>',
+  plus: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+};
+
+export function openSquadPoster({snapshot, el, traitIcons, lineOf, evaluate, seasons}) {
+  const title = snapshot.title || "";
+  const opts = { title, caption: title === "스쿼드메이커" ? "" : title,
+    run1: "Starting", run2: "XI", pitch: PITCH_SWATCHES[0], paper: PAPER, lineOf };
+  let tpl = null, squad, images, renderId = 0, dialog;
+  const ready = () => images?.players.size && dialog?.open;
+  function redraw() { if (ready() && tpl) tpl.draw(canvas, squad, images, opts); }
+  function drawThumbs() { if (ready()) for (const [t, cv] of thumbs) t.draw(cv, squad, images, opts); }
+  const iconBtn = (svg, label) => { const b = el("button", {type: "button", class: "sp-icon", ariaLabel: label}); b.innerHTML = svg; return b; };
+
+  // 위: 제목 줄 (꾸미기 화면에서는 ← 시안 목록)
+  const back = iconBtn(ICON.back, "시안 목록으로"), close = iconBtn(ICON.close, "닫기");
+  const heading = el("h2", {text: "스쿼드 이미지"});
+  // 시안 목록
+  const thumbs = new Map();
+  const pick = el("div", {class: "sp-pick"}, ...TEMPLATES.map((t) => {
+    const cv = el("canvas", {width: 1080, height: 1350, ariaHidden: "true"});
+    thumbs.set(t, cv);
+    const b = el("button", {type: "button", class: "sp-tpl"}, cv, el("b", {text: t.name}));
+    b.onclick = () => edit(t);
+    return b;
+  }));
+  // 꾸미기
+  const canvas = el("canvas", {width: 1080, height: 1350, ariaLabel: "스쿼드 이미지 미리보기"});
+  const input = (key, label) => {
+    const i = el("input", {value: opts[key], maxLength: 32, ariaLabel: label, placeholder: label});
+    i.oninput = () => { opts[key] = i.value; redraw(); };
+    return i;
+  };
+  function swatches(key, values, label) {
+    const row = el("div", {class: "sp-swatches", role: "radiogroup", ariaLabel: label});
+    const custom = el("input", {type: "color", value: opts[key], ariaLabel: `${label} 직접 고르기`});
+    const customWrap = el("label", {class: "sp-sw sp-sw-custom"}, custom);
+    customWrap.insertAdjacentHTML("beforeend", ICON.plus);
+    const set = (v) => {
+      opts[key] = v;
+      for (const b of row.querySelectorAll("button")) b.setAttribute("aria-checked", String(b.dataset.v === v));
+      const own = !values.includes(v);
+      customWrap.classList.toggle("is-on", own);
+      customWrap.style.background = own ? v : "";
+      redraw();
+    };
+    for (const v of values) {
+      const b = el("button", {type: "button", class: "sp-sw", role: "radio", ariaLabel: v});
+      b.dataset.v = v; b.style.background = v; b.onclick = () => set(v);
+      row.append(b);
+    }
+    custom.oninput = () => set(custom.value);
+    row.append(customWrap);
+    set(opts[key]);
+    return row;
+  }
+  const sec = (title, ...kids) => el("section", {class: "sp-sec"}, el("h3", {text: title}), ...kids);
+  const sub = (label, control) => el("label", {class: "sp-sub"}, el("span", {text: label}), control);
+  // 미니페이스온: 선수는 포메이션과 같은 dynamicMenu, 시즌은 사진 목록 창에서 고른다
+  const starters = snapshot.slots.filter(s => s.player);
+  let current = starters[0];
+  const menuLabel = (s) => s ? `${s.slot} · ${s.player.name}` : "";
+  const player = dynamicMenu({
+    label: menuLabel(current), value: current?.index, columns: 1, width: 264, headH: 36, ariaLabel: "선수",
+    options: starters.map((s) => ({value: s.index, label: s.player.name, hint: s.slot})),
+    onChange: (i) => { current = starters.find((s) => s.index === Number(i)); player.setLabel(menuLabel(current)); player.setValue(current.index); showFace(); },
+  });
+  player.classList.add("sp-player");
+  const faceImg = el("img", {alt: ""}), faceName = el("b"), faceHint = el("small", {text: "시즌 선택"});
+  const faceBtn = el("button", {type: "button", class: "sp-face"}, el("span", {class: "sp-face-ph"}, faceImg), el("span", {}, faceHint, faceName));
+  faceBtn.insertAdjacentHTML("beforeend", ICON.back.replace("m15 18-6-6 6-6", "m9 18 6-6-6-6"));
+  faceBtn.onclick = () => openGallery();
+  const status = el("p", {class: "sp-status", role: "status"});
+  const save = el("button", {type: "button", class: "sp-save", text: "PNG 저장", disabled: true});
+  const sections = {
+    basic: [sec("제목", input("title", "내 스쿼드"))],
+    y2k: [sec("스쿼드명", input("caption", "팀컬러 이름"))],
+    magazine: [
+      sec("제목", el("div", {class: "sp-pair"}, sub("굵게", input("run1", "Starting")), sub("기울임", input("run2", "XI")))),
+      sec("색", sub("피치", swatches("pitch", PITCH_SWATCHES, "피치 색")), sub("종이", swatches("paper", PAPER_SWATCHES, "종이 색"))),
+    ],
+  };
+  const fields = el("div", {class: "sp-fields"});
+  const photoSec = sec("미니페이스온 변경", player, faceBtn, status);
+  const editView = el("div", {class: "sp-edit", hidden: true},
+    el("div", {class: "sp-stage"}, canvas),
+    el("aside", {class: "sp-panel"}, fields, el("footer", {class: "sp-foot"}, save)));
+
+  dialog = el("dialog", {class: "sm-poster", ariaLabel: "스쿼드 이미지 저장"},
+    el("header", {class: "sp-top"}, back, heading, close), pick, editView);
+  document.body.append(dialog); dialog.showModal();
+  close.onclick = () => dialog.close();
+  dialog.onclose = () => dialog.remove();
+  back.onclick = () => { tpl = null; editView.hidden = true; pick.hidden = false; back.hidden = true; heading.textContent = "스쿼드 이미지"; drawThumbs(); };
+  back.hidden = true;
+  function edit(t) {
+    tpl = t; pick.hidden = true; editView.hidden = false; back.hidden = false;
+    heading.textContent = t.name;
+    fields.replaceChildren(...sections[t.id], photoSec);
+    redraw();
+  }
+
+  const cutouts = new WeakMap();
+  const cache = new Map(), picks = new Map(), seasonLists = new Map();
+  function load(url) {
+    if (!cache.has(url)) cache.set(url, new Promise(resolve => {
+      const img = new Image(); img.onload = () => resolve(img); img.onerror = () => resolve(null); img.src = url;
+    }));
+    return cache.get(url);
+  }
+  async function refreshPhotos() {
+    if (!squad) return;
+    const seq = ++renderId;
+    save.disabled = true; status.textContent = "선수 사진 불러오는 중";
+    const missing = [];
+    const rows = await Promise.all(squad.slots.filter(s => s.player).map(async s => {
+      const p = s.player, id = s.index;
+      const basic = asset("players", p.pid || p.sp_id % 1000000);
+      const preferred = picks.get(id) || asset("playersAction", p.sp_id);
+      let portrait = await load(preferred);
+      if (!portrait) {
+        portrait = await load(basic) || await load(asset("playersAction", p.sp_id));
+        missing.push(p.name + (portrait ? " 대체 사진" : " 사진 없음"));
+      }
+      const sKey = seasonKey(p.season_img);
+      const icons = await Promise.all([
+        sKey ? load(asset("season", sKey)) : null,
+        ...(p.new_traits || []).filter(t => traitIcons[t]).map(t => load(asset("traits", traitIcons[t]))),
+      ]);
+      if ((sKey && !icons[0]) || icons.slice(1).some(i => !i)) missing.push(p.name + " 아이콘 누락");
+      if (portrait && !cutouts.has(portrait)) cutouts.set(portrait, cutout(portrait));
+      return [id, {portrait, face: cutouts.get(portrait), season: icons[0], traits: icons.slice(1).filter(Boolean)}];
+    }));
+    if (seq !== renderId || !dialog.open) return;
+    images.players = new Map(rows); save.disabled = false;
+    status.textContent = missing.join(", ");
+    tpl ? redraw() : drawThumbs();
+  }
+  const defaultFace = (p) => asset("playersAction", p.sp_id);
+  const seasonKey = (img) => img?.match(/\/([\w-]+)\.png(?:\?.*)?$/i)?.[1];
+  const listOf = (p) => {
+    if (!seasonLists.has(p.sp_id)) seasonLists.set(p.sp_id, seasons(p.sp_id).catch(() => []));
+    return seasonLists.get(p.sp_id);
+  };
+  // 시즌 선택 버튼: 지금 고른 사진과 그 시즌 이름
+  async function showFace() {
+    if (!current) return;
+    const p = current.player, url = picks.get(current.index) || defaultFace(p);
+    faceImg.src = url;
+    const list = await listOf(p);
+    if (current.player !== p) return;
+    const hit = list.find((sc) => defaultFace(sc) === url);
+    faceName.textContent = url.includes("/players/") ? "기본 얼굴" : (hit?.season_full || hit?.season || p.season || "현재 시즌");
+  }
+  // 사진 목록 창 (넥슨 "선수 사진 변경"처럼 기본 제공 1장 + 전체 사진 격자)
+  async function openGallery() {
+    const p = current.player, idx = current.index, chosen = picks.get(idx) || defaultFace(p);
+    const tile = (url, label, badge) => {
+      const b = el("button", {type: "button", class: "sp-tile", title: label, ariaLabel: label},
+        el("img", {src: url, alt: "", loading: "lazy", onerror() { b.remove(); }}),
+        badge ? el("img", {class: "sp-tile-badge", src: asset("season", badge), alt: "", onerror() { this.remove(); }}) : null,
+        el("span", {class: "sp-tile-tip", text: label}));
+      b.ariaPressed = String(url === chosen);
+      b.onclick = () => { picks.set(idx, url); gallery.close(); showFace(); refreshPhotos(); };
+      return b;
+    };
+    const close = iconBtn(ICON.close, "닫기");
+    const all = el("div", {class: "sp-grid"}), count = el("span");
+    const gallery = el("dialog", {class: "sp-gallery", ariaLabel: "미니페이스온 변경"},
+      el("header", {class: "sp-top"}, el("h2", {text: `미니페이스온 변경 · ${p.name}`}), close),
+      el("div", {class: "sp-gallery-body"},
+        el("h3", {text: "기본 제공 사진"}),
+        el("div", {class: "sp-grid"}, tile(defaultFace(p), `${p.season || ""} ${p.name}`.trim(), seasonKey(p.season_img))),
+        el("h3", {}, "전체 사진 ", count), all));
+    close.onclick = () => gallery.close();
+    gallery.onclose = () => gallery.remove();
+    gallery.onclick = (ev) => { if (ev.target === gallery) gallery.close(); };
+    dialog.append(gallery); gallery.showModal();
+    const list = await listOf(p);
+    if (!gallery.open) return;
+    const tiles = list.map((sc) => tile(defaultFace(sc), `${sc.season_full || sc.season || ""} ${p.name}`.trim(), seasonKey(sc.season_img)));
+    tiles.push(tile(asset("players", p.pid || p.sp_id % 1000000), `기본 얼굴 ${p.name}`));
+    all.append(...tiles);
+    count.textContent = `${tiles.length}장`;
+  }
+  save.onclick = () => canvas.toBlob(blob => {
+    if (!blob) { status.textContent = "PNG 저장에 실패했어요"; return; }
+    const names = { basic: opts.title, magazine: `${opts.run1} ${opts.run2}`, y2k: "Starting XI Y2K" };
+    const name = names[tpl.id].trim() || "스쿼드";
+    const a = el("a", {href: URL.createObjectURL(blob), download: name.replace(/[\\/:*?"<>|]/g, "_") + ".png"});
+    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }, "image/png");
+  if (!starters.length) { pick.replaceChildren(el("p", {class: "sp-empty", text: "선발 선수를 먼저 배치해 주세요"})); return; }
+  showFace();
+  Promise.all([evaluate(), load("/static/poster/ink-field.png"), load("/static/fclm-logo.png"), load("/static/poster/grades.png"),
+    load("/static/poster/print-grain.png"), load("/static/poster/starting-xi.webp"),
+    document.fonts.load("650 28px Hahmlet", "선수"), document.fonts.load("150px PosterBlock"), document.fonts.load("italic 500 150px PosterSerif")])
+    .then(([result, pitch, logo, grades, grain, y2k]) => {
+      if (!dialog.open) return;
+      if (!result?.totals || !pitch || !logo || !grades || !grain) throw new Error();
+      const inkLogo = document.createElement("canvas");
+      inkLogo.width = logo.width; inkLogo.height = logo.height;
+      const stamp = inkLogo.getContext("2d");
+      stamp.drawImage(logo, 0, 0); stamp.globalCompositeOperation = "source-in";
+      stamp.fillStyle = INK; stamp.fillRect(0, 0, logo.width, logo.height);
+      squad = result; images = {pitch, logo, inkLogo, grain, grades, y2k, players: new Map()};
+      return refreshPhotos();
+    }).catch(() => { status.textContent = "이미지를 불러오지 못했어요. 창을 닫고 다시 열어 주세요"; pick.append(status); });
+}

@@ -2266,6 +2266,25 @@ def create_app(
         session.team = session.attached = None
         return {"ok": True}
 
+    @app.get("/api/squad-maker/poster-image/{kind}/{key}")
+    def squad_poster_image(kind: str, key: str) -> Response:
+        # Fixed CDN paths keep the exported canvas same-origin.
+        common = "https://fco.dn.nexoncdn.co.kr/live/externalAssets/common"
+        if kind == "season" and re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", key):
+            url = f"https://ssl.nexon.com/s2/game/fc/online/obt/externalAssets/new/season/{key}.png"
+        elif kind in ("playersAction", "players", "traits") and re.fullmatch(r"[0-9]{1,10}", key):
+            prefix = "trait_icon_" if kind == "traits" else "p"
+            url = f"{common}/{kind}/{prefix}{key}.png"
+        else:
+            raise HTTPException(404)
+        try:
+            img = httpx.get(url, timeout=8)
+        except httpx.HTTPError:
+            raise HTTPException(502, "이미지를 불러올 수 없어요.") from None
+        if img.status_code != 200 or not img.content.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise HTTPException(404)
+        return Response(img.content, media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
+
     @app.get("/api/squad-maker/meta")
     def api_squad_maker_meta() -> dict[str, Any]:
         """스쿼드메이커 포메이션 슬롯·시즌 목록·급여 상한 메타 + 팀컬러 이름 → 엠블럼·국기 경로 (국가는 "이름(국가)")."""

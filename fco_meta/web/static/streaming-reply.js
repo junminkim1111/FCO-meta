@@ -442,7 +442,7 @@ function buildChipsNode(summaryList, onUndo) {
 // 얼굴 띠가 커지며 제목이 그 아래로, 체크 목록과 되돌리기가 흐려졌다 나타난다. 다시 누르면 접힌다.
 // 스프링: 진행 p = 240/21, 내용 a = 260/28 (원본 expand.js와 같은 값), 내용은 0.16초 늦게.
 // changes: [{ slot, from: {name, season, grade, imgs}, to: {...} }] (없으면 summaryList 글만)
-const ROW = 64, VIS_C = 40, VIS_E = 104, FACE = 52, FACE_C = 30;
+const ROW = 56, VIS_C = 34, VIS_E = 88, FACE = 44, FACE_C = 26, LAP = 15;
 // fullTitle: 스쿼드를 통째로 짠 경우 ("밀라노 FC 스쿼드 구성") — 제목만 두고 체크 목록은 뺀다
 function buildSquadCardNode(summaryList, snapshot, onUndo, changes = [], motion = null, fullTitle = "") {
   const mk = (tag, cls, text) => {
@@ -473,15 +473,15 @@ function buildSquadCardNode(summaryList, snapshot, onUndo, changes = [], motion 
   let facesW = FACE;
   if (changes.length === 1) {
     const arrow = mk("span", "sm-xc-arrow");
-    arrow.innerHTML = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>';
+    arrow.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>';
     faces.append(face(changes[0].from), arrow, face(changes[0].to));
-    facesW = FACE * 2 + 40;
+    facesW = FACE * 2 + 34;
   } else if (changes.length > 1) {
     const shown = changes.slice(0, 5);
     shown.forEach((c, i) => { const f = face(c.to || c.from); f.style.zIndex = String(shown.length - i); faces.append(f); });
     if (changes.length > 5) faces.append(mk("span", "sm-xc-face sm-xc-more-n", `+${changes.length - 5}`));
     const n = faces.childElementCount;
-    facesW = FACE + (n - 1) * (FACE - 18);
+    facesW = FACE + (n - 1) * (FACE - LAP);
   } else {
     const ok = mk("span", "sm-xc-face sm-xc-ok");
     ok.innerHTML = '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
@@ -545,23 +545,23 @@ function buildSquadCardNode(summaryList, snapshot, onUndo, changes = [], motion 
     const x = p.x, q = clamp(x, 0, 1);
     const sC = FACE_C / FACE;
     const fScale = sC + q * (1 - sC);
-    const visW = facesW * sC + q * (W - 24 - facesW * sC);
+    const visW = facesW * sC + q * (W - 22 - facesW * sC);
     const visH = VIS_C + x * (VIS_E - VIS_C);
     vis.style.width = `${Math.max(VIS_C, visW).toFixed(2)}px`;
     vis.style.height = `${Math.max(VIS_C, visH).toFixed(2)}px`;
-    vis.style.borderRadius = `${(12 + q * 4).toFixed(2)}px`;
-    const fx = q * ((W - 24 - facesW) / 2);
+    vis.style.borderRadius = `${(10 + q * 4).toFixed(2)}px`;
+    const fx = q * ((W - 22 - facesW) / 2);
     faces.style.transform = `translate(${fx.toFixed(2)}px, -50%) scale(${fScale.toFixed(4)})`;
-    const headX = 12 + Math.max(VIS_C, facesW * sC) + 12;
-    const hx = headX + (16 - headX) * q;
-    head.style.transform = `translate(${hx.toFixed(2)}px, ${(10 + (VIS_E + 8) * x).toFixed(2)}px)`;
-    head.style.width = `${Math.max(0, W - hx - 44).toFixed(2)}px`;
+    const headX = 11 + Math.max(VIS_C, facesW * sC) + 11;
+    const hx = headX + (14 - headX) * q;
+    head.style.transform = `translate(${hx.toFixed(2)}px, ${(8 + (VIS_E + 6) * x).toFixed(2)}px)`;
+    head.style.width = `${Math.max(0, W - hx - 38).toFixed(2)}px`;
     chev.style.transform = `rotate(${(180 * q).toFixed(1)}deg)`;
-    const full = VIS_E + 76 + more.offsetHeight;
+    const full = VIS_E + 64 + more.offsetHeight;
     card.style.height = `${(ROW + x * (full - ROW)).toFixed(2)}px`;
     const av = clamp(a.x, 0, 1);
     more.style.opacity = av.toFixed(3);
-    more.style.transform = `translateY(${(VIS_E + 76 + (1 - a.x) * 10).toFixed(2)}px)`;
+    more.style.transform = `translateY(${(VIS_E + 64 + (1 - a.x) * 10).toFixed(2)}px)`;
     more.style.pointerEvents = a.t > .5 ? "auto" : "none";
     motion?.onFrame?.(); // 펼쳐지는 동안 채팅을 맨 아래로 따라 내리기 등
   };
