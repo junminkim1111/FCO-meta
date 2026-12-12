@@ -2527,3 +2527,15 @@
   .sp-stage { padding: 16px; } .sp-panel { max-height: 46dvh; border-left: 0; border-top: 1px solid var(--line); }
   .sp-fields { padding: 16px; gap: 20px; }
 }
+
+/* 스쿼드 이미지 2단계: 내 스쿼드를 포메이션대로 보여 주고 미니페이스온을 고른다 */
+.sp-faces { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; gap: 12px; padding-top: 16px; }
+.sp-faces[hidden] { display: none; }
+.sp-faces-hint { margin: 0; font-size: 14px; color: var(--muted); }
+.sp-faces-pitch { position: relative; flex: 1; min-height: 0; aspect-ratio: 68 / 76; max-width: min(100%, 600px); background: repeating-linear-gradient(#2b7a3d 0 12.5%, #26703a 12.5% 25%); border: 2px solid rgba(255, 255, 255, .35); border-radius: 12px; overflow: hidden; }
+.sp-fc { position: absolute; translate: -50% -50%; opacity: 1; display: grid; justify-items: center; gap: 2px; width: 22%; padding: 0; border: 0; background: none; color: #fff; font: inherit; cursor: pointer; text-shadow: 0 1px 3px rgba(0, 0, 0, .8); }
+.sp-fc-ph { width: 56%; aspect-ratio: 1; border-radius: 50%; overflow: hidden; background: #1b1c21; outline: 2px solid transparent; transition: outline-color .15s, transform .15s; }
+.sp-fc-ph img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.sp-fc:hover .sp-fc-ph, .sp-fc:focus-visible .sp-fc-ph { outline-color: var(--accent); transform: scale(1.06); }
+.sp-fc b { font-size: 12px; font-weight: 650; white-space: nowrap; } .sp-fc small { font-size: 11px; opacity: .85; }
+.sp-faces .sp-foot { width: 100%; box-sizing: border-box; margin-top: auto; border-top: 1px solid var(--line); }
