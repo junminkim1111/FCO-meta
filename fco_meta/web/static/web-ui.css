@@ -2445,6 +2445,7 @@
   }
 
 @font-face { font-family: Hahmlet; src: url("/static/poster/hahmlet-650.woff2") format("woff2"); font-weight: 650; }
+@font-face { font-family: Galmuri11; src: url("/static/poster/Galmuri11-Bold.woff2") format("woff2"); font-weight: 700; }
 @font-face { font-family: PosterBlock; src: url("/static/poster/anton.ttf"); font-weight: 100 900; }
 @font-face { font-family: PosterSerif; src: url("/static/poster/bodoni.ttf"); font-style: italic; font-weight: 500; }
 /* 스쿼드 이미지 저장: 시안 목록 → 꾸미기. 크롬은 앱 회색, 색은 미리보기 포스터만 갖는다 */
@@ -2458,7 +2459,7 @@
 .sp-top h2 { flex: 1; margin: 0; font-size: 15px; font-weight: 600; }
 .sp-icon { width: 32px; height: 32px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--muted); cursor: pointer; transition: background-color .15s, color .15s; }
 .sp-icon:hover { background: var(--panel-strong); color: var(--text); }
-.sp-pick { flex: 1; min-height: 0; overflow: auto; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); justify-content: center; align-content: center; gap: 40px; padding: 32px 40px; }
+.sp-pick { flex: 1; min-height: 0; overflow: auto; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); justify-content: center; align-content: safe center; gap: 24px; padding: 32px 40px; }
 .sp-tpl { display: grid; gap: 4px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .sp-tpl img { display: block; width: 100%; height: auto; aspect-ratio: 4 / 5; margin-bottom: 12px; border-radius: 12px; background: var(--panel); outline: 1px solid var(--line); outline-offset: 0; transition: outline-color .15s, transform .2s cubic-bezier(.2, .8, .2, 1); }
 .sp-tpl:hover img { outline-color: rgba(255, 255, 255, .32); transform: translateY(-2px); }
