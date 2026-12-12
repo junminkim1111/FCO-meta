@@ -1290,6 +1290,14 @@
   .eff-rank-row .ph { border-radius: 0; border: 0; background: none; align-items: flex-end; }
   .eff-rank-row .ph img { object-fit: contain; object-position: bottom; }
   .eff-rank-row .gr { right: 0; bottom: 0; font-size: 11.5px; line-height: 16px; }
+  @media (max-width: 520px) {
+    .eff-rank-row { grid-template-columns: 18px 44px minmax(0, 1fr) auto; gap: 10px; padding: 12px 4px; }
+    .eff-rank-row .pw, .eff-rank-row .ph { width: 44px; height: 44px; }
+    .eff-rank-row .eff-r-name { font-size: 14px; flex-wrap: wrap; row-gap: 2px; white-space: normal; } .eff-rank-row .eff-r-sub { font-size: 12px; white-space: normal; }
+    .eff-r-metrics { min-width: 0; }
+    .shop-row summary { grid-template-columns: 18px minmax(0, 1fr) auto; gap: 10px; padding: 14px 4px; }
+    .shop-row .shop-thumb { width: 44px; height: 44px; }
+  }
   .eff-r-info { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
   .eff-r-name { display: flex; align-items: center; gap: 6px; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .eff-r-sub { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1612,7 +1620,6 @@
   .is-tc .sm-tc-ic > .gr { border-radius: 8px; font-size: 17px; }
   .is-tc .sm-tc-ic > .sm-tc-initial { font-size: 16px; }
   .is-tc .sm-tc-ic small { font-size: 13px; }
-  @media (max-width: 640px) { .sm-sum-cell.is-tc .sm-sum-tcs { gap: 16px; } .is-tc .sm-tc-ic > :is(svg, img, .gr, .sm-tc-initial) { width: 30px; height: 30px; } }
   @media (hover: hover) { .sm-tc-ic:hover { opacity: 1; transform: translateY(-1px); } }
 
   /* 카드: 올리면 오른쪽 위 ✕, 강화 배지·시즌 아이콘은 눌러서 바꾼다 */
@@ -2151,8 +2158,6 @@
     .sm-tool-pair { grid-template-columns: repeat(2, 44px); }
     .sm-tool-pair .sm-act-danger { display: none; }
     .sm-sum-cell { padding: 7px 6px; }
-    .sm-sum-cell.is-tc { column-gap: 6px; }
-    .sm-sum-cell.is-tc .sm-sum-tcs { gap: 8px; }
     .sm-modal-foot { gap: 8px; }
     .sm-modal-foot > * { min-height: 44px; flex: 1; }
     .sm-pitch { min-height: 360px; }
@@ -2163,9 +2168,6 @@
     .sm-pitch .sm-slot.is-empty { width: auto; min-width: 40px; }
     .sm-slot.is-selected :is(.ph, .sm-empty-circle) { outline-color: #fff; background-color: #ffffff35; }
     .sm-head { row-gap: 6px; }
-    .sm-sum-cell.is-tc { display: flex; align-items: start; }
-    .sm-sum-cell.is-tc .sm-tc-ic { flex-direction: row; }
-    .sm-sum-cell.is-tc .sm-tc-ic > :is(svg, img, .gr, .sm-tc-initial) { width: 18px; height: 18px; font-size: 11px; }
     .sm-pitch .sm-slot.is-filled { --sm-inset: 40px; }
     .sm-pitch .sm-slot .tr, .sm-pitch .sm-slot .sal { display: none; }
     .sm-pitch .sm-slot .gr { font-size: 11px; line-height: 15px; padding: 0 3px; }
@@ -2174,6 +2176,11 @@
     .sm-sum-cell:last-child .v { font-size: clamp(14px, 4.7vw, 20px); }
   }
   @media (max-width: 640px) {
+    /* 폰: 요약 칸이 좁아서 팀컬러 마크는 한 줄로 작게 (태블릿 이상은 크게) */
+    .sm-sum-cell.is-tc { display: flex; align-items: start; column-gap: 6px; }
+    .sm-sum-cell.is-tc .sm-sum-tcs { gap: 8px; }
+    .sm-sum-cell.is-tc .sm-tc-ic { flex-direction: row; }
+    .sm-sum-cell.is-tc .sm-tc-ic > :is(svg, img, .gr, .sm-tc-initial) { width: 18px; height: 18px; font-size: 11px; }
     .sm-head .sm-title-in { min-width: 75%; }
     .sm-squad-view { gap: 10px; }
   }
