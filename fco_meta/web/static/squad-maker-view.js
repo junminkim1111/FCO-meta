@@ -2272,7 +2272,7 @@ export function mountSquadMakerView(container, deps) {
       }
 
       if (p) markPlacement(node, "starter", i);
-      wireStarterPointerDrag(node, i, px, py, badge);
+      if (p) wireStarterPointerDrag(node, i, px, py, badge); // 빈 자리는 옮기지 않는다
 
       node.addEventListener("click", () => {
         if (performance.now() < suppressClickUntil) return;

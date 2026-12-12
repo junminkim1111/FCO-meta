@@ -2217,7 +2217,9 @@ def create_app(
         "#피드ID" instead: the starting XI of that squad maker feed. Visitors on a trial (no key) may attach a team too."""
         if not trial_id(request):  # 체험 방문자도 @·# 팀을 붙일 수 있다 (넥슨 API는 TEAM_PER_HOUR로 따로 제한)
             beta_id(request)
-        nickname = req.nickname.strip()
+        nickname = req.nickname.strip().removeprefix("@").strip()  # 스쿼드메이커는 "@닉네임"으로 보낸다
+        if not nickname:
+            raise HTTPException(status_code=400, detail="구단주명을 입력해 주세요.")
         feed = nickname.startswith("#")
         if not feed and not os.environ.get("NEXON_API_KEY"):
             raise HTTPException(status_code=503, detail="지금은 팀을 불러올 수 없어요. 잠시 후 다시 해 주세요.")

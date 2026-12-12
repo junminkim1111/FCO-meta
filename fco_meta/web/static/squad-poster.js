@@ -5,6 +5,10 @@ import { mountOrb } from "/static/orb.js";
 const PAPER = "#f5eddc";
 const INK = "#261f1c";
 const asset = (kind, key) => "/api/squad-maker/poster-image/" + kind + "/" + encodeURIComponent(key);
+// 화면에만 보이는 사진(갤러리·시즌 버튼)은 넥슨 CDN에서 바로 받는다. 캔버스에 그릴 때만 위 프록시를 거친다
+const NEXON = "https://fco.dn.nexoncdn.co.kr/live/externalAssets/common/";
+const direct = (url) => url.replace(/^\/api\/squad-maker\/poster-image\/(\w+)\/([\w-]+)$/, (_, kind, key) =>
+  kind === "season" ? `https://ssl.nexon.com/s2/game/fc/online/obt/externalAssets/new/season/${key}.png` : `${NEXON}${kind}/p${key}.png`);
 const normal = '900 150px PosterBlock, "Arial Black", sans-serif';
 const italic = 'italic 500 150px PosterSerif, Georgia, serif';
 
@@ -562,7 +566,7 @@ export function openSquadPoster({snapshot, el, traitIcons, lineOf, evaluate, sea
   async function showFace() {
     if (!current) return;
     const p = current.player, url = picks.get(current.index) || defaultFace(p);
-    faceImg.src = url;
+    faceImg.src = direct(url);
     const list = await listOf(p);
     if (current.player !== p) return;
     const hit = list.find((sc) => defaultFace(sc) === url);
@@ -573,8 +577,8 @@ export function openSquadPoster({snapshot, el, traitIcons, lineOf, evaluate, sea
     const p = current.player, idx = current.index, chosen = picks.get(idx) || defaultFace(p);
     const tile = (url, label, badge) => {
       const b = el("button", {type: "button", class: "sp-tile", title: label, ariaLabel: label},
-        el("img", {src: url, alt: "", loading: "lazy", onerror() { b.remove(); }}),
-        badge ? el("img", {class: "sp-tile-badge", src: asset("season", badge), alt: "", onerror() { this.remove(); }}) : null,
+        el("img", {src: direct(url), alt: "", loading: "lazy", onerror() { b.remove(); }}),
+        badge ? el("img", {class: "sp-tile-badge", src: direct(asset("season", badge)), alt: "", onerror() { this.remove(); }}) : null,
         el("span", {class: "sp-tile-tip", text: label}));
       b.ariaPressed = String(url === chosen);
       b.onclick = () => { picks.set(idx, url); gallery.close(); showFace(); refreshPhotos(); };
