@@ -1279,16 +1279,22 @@
   .eff-steps button.on { background: var(--panel-strong); color: var(--text); border-color: var(--accent); }
   .eff-filter-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
   .eff-selects { display: flex; gap: 6px; flex-wrap: wrap; }
-  .eff-list-box { display: flex; flex-direction: column; gap: 6px; }
-  .eff-rank-row { display: grid; grid-template-columns: 28px 42px minmax(0, 1fr) auto; gap: 10px; align-items: center;
-                  width: 100%; padding: 9px 10px; text-align: left; border-radius: 11px; background: var(--field);
-                  color: var(--text); border: 1px solid var(--line); font-variant-numeric: tabular-nums; }
-  @media (hover: hover) { .eff-rank-row:hover { opacity: 1; background: rgba(255, 255, 255, .05); border-color: var(--line-strong); } }
-  .eff-r-info { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-  .eff-r-name { display: flex; align-items: center; gap: 5px; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .eff-r-sub { font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* 선수·상품 줄: 스쿼드메이커 검색 목록처럼 상자 없이 얇은 선으로 나누고, 올리면 옅은 바탕 */
+  .eff-list-box { display: flex; flex-direction: column; }
+  .eff-rank-row { display: grid; grid-template-columns: 24px 60px minmax(0, 1fr) auto; gap: 14px; align-items: center;
+                  width: 100%; padding: 12px 8px; text-align: left; border-radius: 8px; background: none;
+                  color: var(--text); border: 0; font-variant-numeric: tabular-nums; transition: background-color .15s; }
+  .eff-rank-row + .eff-rank-row { box-shadow: inset 0 1px 0 var(--line); }
+  @media (hover: hover) { .eff-rank-row:hover { opacity: 1; background: var(--field); } }
+  .eff-rank-row .pw, .eff-rank-row .ph { width: 60px; height: 60px; }
+  .eff-rank-row .ph { border-radius: 0; border: 0; background: none; align-items: flex-end; }
+  .eff-rank-row .ph img { object-fit: contain; object-position: bottom; }
+  .eff-rank-row .gr { right: 0; bottom: 0; font-size: 11.5px; line-height: 16px; }
+  .eff-r-info { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+  .eff-r-name { display: flex; align-items: center; gap: 6px; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .eff-r-sub { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .eff-r-metrics { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; min-width: 96px; }
-  .eff-ev { font-size: 13px; font-weight: 700; }
+  .eff-ev { font-size: 14px; font-weight: 700; }
   .eff-meter-wrap { display: flex; align-items: center; gap: 6px; }
   .eff-meter { position: relative; width: 54px; height: 6px; border-radius: 3px; background: var(--track); overflow: visible; }
   .eff-meter-fill { display: block; height: 100%; border-radius: 3px; background: var(--bar); }
@@ -1324,17 +1330,20 @@
   .shop-empty strong { font-size: 15px; }
   .shop-empty p { margin: 0; max-width: 440px; }
   .shop-empty-chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 4px; }
-  .shop-list { display: flex; flex-direction: column; gap: 6px; }
+  .shop-list { display: flex; flex-direction: column; }
   .shop-meta-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;
                    padding: 2px 2px 4px; font-size: 12px; }
   .shop-meta-link, .shop-links a { font-size: 12px; font-weight: 600; color: var(--accent); text-decoration: none; }
   .shop-meta-link:hover, .shop-links a:hover { text-decoration: underline; }
   .shop-link-chip { text-decoration: none; color: var(--accent); border-color: rgba(45, 212, 191, .35); }
-  .shop-row { border-radius: 11px; background: var(--field); border: 1px solid var(--line); }
-  .shop-row summary { list-style: none; display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: 8px 12px; align-items: center;
-                      padding: 10px 12px; cursor: pointer; font-variant-numeric: tabular-nums; }
+  .shop-row { border-radius: 8px; background: none; border: 0; }
+  .shop-row + .shop-row { box-shadow: inset 0 1px 0 var(--line); }
+  .shop-row[open] { background: var(--field); }
+  .shop-row summary { list-style: none; display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 10px 14px; align-items: center;
+                      padding: 14px 8px; border-radius: 8px; cursor: pointer; font-variant-numeric: tabular-nums; transition: background-color .15s; }
+  @media (hover: hover) { .shop-row summary:hover { background: var(--field); } }
   .shop-row summary::-webkit-details-marker { display: none; }
-  .shop-lead { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .shop-lead { display: flex; align-items: center; gap: 14px; min-width: 0; }
   .shop-thumb { width: 34px; height: 34px; border-radius: 8px; object-fit: cover; flex-shrink: 0;
                 background: var(--panel); border: 1px solid var(--line); }
   .shop-name-wrap, .shop-val-col { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
@@ -1345,9 +1354,9 @@
   .shop-badge.pending { color: #fca5a5; border-color: rgba(248, 113, 113, .3); background: rgba(248, 113, 113, .08); }
   .shop-badge.non-bp { color: var(--muted); }
   .shop-val-col { align-items: flex-end; text-align: right; }
-  .shop-main-val { color: var(--accent); font-size: 14px; }
+  .shop-main-val { color: var(--accent); font-size: 15px; }
   .shop-main-val.muted { color: var(--muted); font-size: 13px; }
-  .shop-row .shop-thumb { width: 44px; height: 44px; }
+  .shop-row .shop-thumb { width: 56px; height: 56px; border-radius: 10px; border: 0; background: none; object-fit: contain; }
   /* 분포 막대: 0 ~ 평균×2, 평균은 가운데 선. 채운 구간 = 하위10%~상위10%, 흰 눈금 = 중간값 */
   .shop-dist { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
   .shop-risk { align-self: flex-start; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; border: 1px solid currentColor; }
@@ -1366,7 +1375,7 @@
   .shop-row summary > .shop-dist, .shop-row summary > .stat { grid-column: 2 / -1; grid-row: 2; }
   .shop-dist { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 4px 10px; }
   .shop-dist .shop-dist-nums { grid-column: 2; }
-  .shop-comp-list { padding: 8px 12px 12px 50px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
+  .shop-comp-list { padding: 8px 12px 14px 46px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
   .shop-comp-block { display: flex; flex-direction: column; gap: 3px; }
   .shop-comp-row { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; }
   .shop-comp-warn { font-size: 11.5px; color: var(--muted); font-weight: 600; }
