@@ -1,4 +1,5 @@
 import { dynamicMenu } from "/static/dynamic-menu.js";
+import { mountOrb } from "/static/orb.js";
 
 // 스쿼드 이미지 저장: 시안 고르기 → 꾸미기. 미리보기와 저장 PNG는 같은 1080×1350 캔버스.
 const PAPER = "#f5eddc";
@@ -386,9 +387,9 @@ function drawY2K(canvas, squad, images, {caption}) {
 }
 
 const TEMPLATES = [
-  { id: "basic", name: "기본", draw: drawBasic },
-  { id: "magazine", name: "매거진", draw: drawMagazine },
-  { id: "y2k", name: "Y2K 페이스 체크", draw: drawY2K },
+  { id: "basic", name: "기본", sample: "/static/poster/sample-basic.webp", draw: drawBasic },
+  { id: "magazine", name: "매거진", sample: "/static/poster/sample-magazine.webp", draw: drawMagazine },
+  { id: "y2k", name: "Y2K 페이스 체크", sample: "/static/poster/sample-y2k.webp", draw: drawY2K },
 ];
 const PITCH_SWATCHES = ["#80232b", "#1f5f36", "#1d3461", "#26221f"];
 const PAPER_SWATCHES = [PAPER, "#ffffff", "#d9d4c7", "#1c1a18"];
@@ -404,19 +405,36 @@ export function openSquadPoster({snapshot, el, traitIcons, lineOf, evaluate, sea
     run1: "Starting", run2: "XI", pitch: PITCH_SWATCHES[0], paper: PAPER, lineOf };
   let tpl = null, squad, images, renderId = 0, dialog;
   const ready = () => images?.players.size && dialog?.open;
-  function redraw() { if (ready() && tpl) tpl.draw(canvas, squad, images, opts); }
-  function drawThumbs() { if (ready()) for (const [t, cv] of thumbs) t.draw(cv, squad, images, opts); }
+  function redraw() { if (ready() && tpl && !makingTimer) tpl.draw(canvas, squad, images, opts); }
+  // 시안을 고르면 오브 + "스쿼드 포스터를 생성하고 있어요…"를 띄우고, 그림이 준비되면(최소 0.9초) 걷는다
+  let makingTimer = 0, stopOrb = null;
+  function startMaking() {
+    stopMaking(false);
+    stage.classList.add("is-making"); save.disabled = true;
+    makingTimer = setTimeout(() => { makingTimer = -1; finishMaking(); }, 900);
+    const orb = el("canvas", {ariaHidden: "true"});
+    making.replaceChildren(orb, el("span", {class: "shimmer sp-making-text", text: "스쿼드 포스터를 생성하고 있어요…"}));
+    stopOrb = mountOrb(orb, "connecting", 64);
+  }
+  function finishMaking() {
+    if (makingTimer !== -1 || !ready() || !tpl) return;
+    makingTimer = 0; redraw(); stopMaking(true);
+  }
+  function stopMaking(done) {
+    clearTimeout(makingTimer > 0 ? makingTimer : 0); makingTimer = 0;
+    stopOrb?.(); stopOrb = null;
+    stage.classList.remove("is-making"); making.replaceChildren();
+    save.disabled = !(done && ready());
+  }
   const iconBtn = (svg, label) => { const b = el("button", {type: "button", class: "sp-icon", ariaLabel: label}); b.innerHTML = svg; return b; };
 
   // 위: 제목 줄 (꾸미기 화면에서는 ← 시안 목록)
   const back = iconBtn(ICON.back, "시안 목록으로"), close = iconBtn(ICON.close, "닫기");
   const heading = el("h2", {text: "스쿼드 이미지"});
   // 시안 목록
-  const thumbs = new Map();
+  // 시안 목록: 미리 만들어 둔 예시 그림 (내 스쿼드로는 시안을 고른 뒤에 그린다)
   const pick = el("div", {class: "sp-pick"}, ...TEMPLATES.map((t) => {
-    const cv = el("canvas", {width: 1080, height: 1350, ariaHidden: "true"});
-    thumbs.set(t, cv);
-    const b = el("button", {type: "button", class: "sp-tpl"}, cv, el("b", {text: t.name}));
+    const b = el("button", {type: "button", class: "sp-tpl"}, el("img", {src: t.sample, alt: "", width: 1080, height: 1350}), el("b", {text: t.name}));
     b.onclick = () => edit(t);
     return b;
   }));
@@ -477,23 +495,25 @@ export function openSquadPoster({snapshot, el, traitIcons, lineOf, evaluate, sea
     ],
   };
   const fields = el("div", {class: "sp-fields"});
+  const making = el("div", {class: "sp-making", role: "status"});
+  const stage = el("div", {class: "sp-stage"}, canvas, making);
   const photoSec = sec("미니페이스온 변경", player, faceBtn, status);
   const editView = el("div", {class: "sp-edit", hidden: true},
-    el("div", {class: "sp-stage"}, canvas),
+    stage,
     el("aside", {class: "sp-panel"}, fields, el("footer", {class: "sp-foot"}, save)));
 
   dialog = el("dialog", {class: "sm-poster", ariaLabel: "스쿼드 이미지 저장"},
     el("header", {class: "sp-top"}, back, heading, close), pick, editView);
   document.body.append(dialog); dialog.showModal();
   close.onclick = () => dialog.close();
-  dialog.onclose = () => dialog.remove();
-  back.onclick = () => { tpl = null; editView.hidden = true; pick.hidden = false; back.hidden = true; heading.textContent = "스쿼드 이미지"; drawThumbs(); };
+  dialog.onclose = () => { stopMaking(false); dialog.remove(); };
+  back.onclick = () => { tpl = null; editView.hidden = true; pick.hidden = false; back.hidden = true; heading.textContent = "스쿼드 이미지"; stopMaking(false); };
   back.hidden = true;
   function edit(t) {
     tpl = t; pick.hidden = true; editView.hidden = false; back.hidden = false;
     heading.textContent = t.name;
     fields.replaceChildren(...sections[t.id], photoSec);
-    redraw();
+    startMaking();
   }
 
   const cutouts = new WeakMap();
@@ -528,9 +548,9 @@ export function openSquadPoster({snapshot, el, traitIcons, lineOf, evaluate, sea
       return [id, {portrait, face: cutouts.get(portrait), season: icons[0], traits: icons.slice(1).filter(Boolean)}];
     }));
     if (seq !== renderId || !dialog.open) return;
-    images.players = new Map(rows); save.disabled = false;
+    images.players = new Map(rows);
     status.textContent = missing.join(", ");
-    tpl ? redraw() : drawThumbs();
+    if (makingTimer) finishMaking(); else { redraw(); save.disabled = !tpl; }
   }
   const defaultFace = (p) => asset("playersAction", p.sp_id);
   const seasonKey = (img) => img?.match(/\/([\w-]+)\.png(?:\?.*)?$/i)?.[1];
@@ -601,5 +621,5 @@ export function openSquadPoster({snapshot, el, traitIcons, lineOf, evaluate, sea
       stamp.fillStyle = INK; stamp.fillRect(0, 0, logo.width, logo.height);
       squad = result; images = {pitch, logo, inkLogo, grain, grades, y2k, players: new Map()};
       return refreshPhotos();
-    }).catch(() => { status.textContent = "이미지를 불러오지 못했어요. 창을 닫고 다시 열어 주세요"; pick.append(status); });
+    }).catch(() => { stopMaking(false); status.textContent = "이미지를 불러오지 못했어요. 창을 닫고 다시 열어 주세요"; if (!tpl) pick.append(status); });
 }
