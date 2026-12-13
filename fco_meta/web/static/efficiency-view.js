@@ -1,3 +1,4 @@
+import { recordFeature } from "/static/feature-usage.js";
 // Efficiency view (효율: 강화 효율 TOP + 시뮬레이터 / 상점 효율).
 import { rubberSegment } from "/static/rubber-segment.js";
 import { glideSelect } from "/static/glide-select.js";
@@ -130,6 +131,7 @@ export function mountEfficiencyView(container, deps) {
   }
 
   function setUpgSub(next) {
+    if (next !== state.upgSub) recordFeature(next === "sim" ? "simulator" : "upgrade");
     state.upgSub = next;
     renderUpgSubBar();
     upgTopWrap.hidden = next !== "top";
@@ -413,11 +415,14 @@ export function mountEfficiencyView(container, deps) {
   const shopList = el("div", { class: "shop-list" });
   shopPane.replaceChildren(shopControls, shopList);
 
+  function trackShop() {
+    recordFeature(state.shopCategory + "_open");
+  }
   const catSeg = rubberSegment({
     ariaLabel: "상점 분류",
     value: state.shopCategory,
     items: [{ value: "fc", label: "FC 아이템" }, { value: "mileage", label: "마일리지" }, { value: "special", label: "스페셜 상점" }],
-    onChange: (v) => { state.shopCategory = v; loadShop(); },
+    onChange: (v) => { if (v !== state.shopCategory) { state.shopCategory = v; trackShop(); loadShop(); } },
   });
 
   function renderShopControls() {
@@ -429,7 +434,7 @@ export function mountEfficiencyView(container, deps) {
     let st = 0;
     qIn.addEventListener("input", () => {
       clearTimeout(st);
-      st = setTimeout(() => { state.shopQuery = qIn.value.trim(); loadShop(); }, 250);
+      st = setTimeout(() => { state.shopQuery = qIn.value.trim(); if (state.shopQuery) recordFeature("shop_search"); loadShop(); }, 250);
     });
 
     shopControls.replaceChildren(
@@ -529,13 +534,13 @@ export function mountEfficiencyView(container, deps) {
 
         const links = (p.url || d.prob_url)
           ? el("div", { class: "shop-links" },
-              p.url ? el("a", { href: p.url, target: "_blank", rel: "noopener noreferrer", text: "웹상점 보기 ↗" }) : null,
+              p.url ? el("a", { href: p.url, onclick: () => recordFeature("shop_external"), target: "_blank", rel: "noopener noreferrer", text: "웹상점 보기 ↗" }) : null,
               d.prob_url && cov !== "exact" && cov !== "non_bp"
                 ? el("a", { href: d.prob_url, target: "_blank", rel: "noopener noreferrer", text: "공식 확률 확인 ↗" })
                 : null)
           : null;
 
-        return el("details", { class: `shop-row cov-${cov}` },
+        return el("details", { class: `shop-row cov-${cov}`, ontoggle(e) { if (e.currentTarget.open) recordFeature("shop_product"); } },
           el("summary", {},
             el("span", { class: "rk-num", text: String(idx + 1) }),
             el("div", { class: "shop-lead" },
@@ -557,6 +562,9 @@ export function mountEfficiencyView(container, deps) {
   }
 
   function setTab(next) {
+    if (state.tab !== next) {
+      if (next === "shop") trackShop(); else recordFeature(state.upgSub === "sim" ? "simulator" : "upgrade");
+    }
     state.tab = next;
     tabSeg.set(state.tab);
     upgPane.hidden = state.tab !== "upgrade";
@@ -579,6 +587,7 @@ export function mountEfficiencyView(container, deps) {
         initialized = true;
         setTab(state.tab);
       }
+      if (state.tab === "shop") trackShop(); else recordFeature(state.upgSub === "sim" ? "simulator" : "upgrade");
     },
     setTab,
   };

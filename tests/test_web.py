@@ -3173,3 +3173,59 @@ def test_selected_players_with_context_team_passed_to_model(db, tmp_path, monkey
 
 
 
+
+
+def test_admin_distinguishes_chat_surfaces_and_feature_actions(client):
+    answer, main = ask(client, "아스날 볼란치 1명 추천", "abcdefgh")
+    response = client.post("/api/squad-maker/chat", json={"message": "아스날 볼란치 1명 추천", "session_id": "abcdefgh"})
+    assert response.status_code == 200
+    squad = json.loads(response.text.splitlines()[-1])
+    assert client.post("/api/feature-usage", json={"event": "fc_open"}).status_code == 204
+    assert client.post("/api/feature-usage", json={"event": "invalid"}).status_code == 422
+    log = client.app.state.chat_log
+    summary = log.summary()
+    assert summary["total"] == 2 and summary["features"] == {"fc_open": 1}
+    assert {r["id"]: r["source"] for r in summary["recent"]} == {main["id"]: "main", squad["id"]: "squad"}
+    assert log.detail(main["id"])["answer"] == answer and log.detail(squad["id"])["answer"]
+
+
+def test_journey_orders_actions_deduplicates_retries_and_expires_after_idle():
+    from fco_meta.web.chatlog import ChatLog
+
+    now = [1_800_000_000]
+    log = ChatLog(now=lambda: now[0])
+    for step, event in [(1, "main_chat"), (3, "fc_open"), (2, "main_chat"), (3, "fc_open")]:
+        log.record_feature(event, "a" * 32, step)
+    now[0] += 1799
+    log.record_feature("home", "b" * 32, 1)
+    data = log.summary()
+    assert all(not j["ended"] for j in data["journeys"])
+    now[0] += 1
+    first, second = log.summary()["journeys"]
+    assert first["ended"] and not second["ended"]
+    assert [a for a, _ in first["events"]] == ["main_chat", "main_chat", "fc_open"]
+    assert data["features"] == {"home": 1, "main_chat": 2, "fc_open": 1}
+    assert data["total"] == 0
+
+
+def test_stored_journeys_merge_with_new_steps_after_restart():
+    from fco_meta.web.chatlog import ChatLog
+
+    class FeatureStore:
+        def __init__(self):
+            self.rows = []
+        def write(self, rows, day, folder):
+            assert folder == "features"
+            self.rows.extend(rows)
+        def read_features(self, since):
+            return self.rows[0]["day"], list(self.rows)
+
+    store = FeatureStore()
+    first = ChatLog(store, now=lambda: 1_800_000_000)
+    first.record_feature("main_chat", "a" * 32, 1)
+    first._flush_features()
+    second = ChatLog(store, now=lambda: 1_800_000_010)
+    second.record_feature("fc_open", "a" * 32, 2)
+    _, counts, journeys = second._features("2020-01-01")
+    assert counts == {"main_chat": 1, "fc_open": 1}
+    assert journeys == [{"events": [["main_chat", 1_800_000_000], ["fc_open", 1_800_000_010]], "ended": False}]

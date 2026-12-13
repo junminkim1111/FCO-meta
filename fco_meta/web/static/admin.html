@@ -173,6 +173,13 @@
   #top-loader { width: 56px; }
   .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 8px 14px;
            border-radius: 6px; font-size: 13px; z-index: 10; }
+  .exit-volume { position: relative; isolation: isolate; min-width: 3rem; padding: 2px 6px; }
+  .exit-bar { position: absolute; z-index: -1; right: 0; inset-block: 0; background: rgba(251, 146, 60, .16); border-radius: 3px; }
+  .journey-line { padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+  .journey-line summary { cursor: pointer; overflow-wrap: anywhere; }
+  .journey-line ol { color: var(--muted); line-height: 1.8; }
+  #common-paths td:first-child { white-space: normal; }
+  #next-action { max-width: 55%; }
 </style>
 </head>
 <body>
@@ -195,6 +202,9 @@
     <a class="nav" href="#feedback">피드백<span class="count" data-count="feedback"></span></a>
     <a class="nav" href="#saved">저장됨<span class="count" data-count="saved"></span></a>
     <a class="nav" href="#visits">방문</a>
+    <a class="nav" href="#journeys">이용 흐름</a>
+    <a class="nav" href="#features">기능 사용</a>
+    <a class="nav" href="#shop">상점 운영</a>
     <a class="nav" href="#models">모델 API</a>
     <a class="nav" href="#errors">오류<span class="count" data-count="errors"></span></a>
     <div class="foot" id="foot"></div>
@@ -209,6 +219,8 @@
 
     <section class="view" data-view="overview">
       <div class="kpis" id="kpis"></div>
+      <div class="card"><header><h2>이탈이 많은 행동</h2><a class="btn" href="#journeys">이용 흐름 보기</a></header><div id="exit-overview" class="scroll"></div></div>
+      <div class="toolbar"><a class="btn" id="ov-shop" href="#shop">상점 확률 누락</a><a class="btn" id="ov-squad" href="#traces?source=squad&amp;issue=1"></a></div>
       <div class="card"><header><h2>날짜별 질문</h2><div class="legend" id="legend"></div></header><div class="body"><svg class="chart" id="chart" role="img" aria-label="날짜별 질문 수"></svg></div></div>
       <div class="grid2">
         <div class="card"><header><h2>모델별 호출</h2><a class="btn" href="#models">자세히</a></header><div id="ov-models" class="scroll"></div></div>
@@ -217,7 +229,7 @@
     </section>
 
     <section class="view" data-view="traces" hidden>
-      <div class="toolbar"><input id="search" class="input" type="search" placeholder="질문 검색" aria-label="질문 검색"><div class="seg" id="filters"></div></div>
+      <div class="toolbar"><select class="btn" id="source" aria-label="챗봇 출처"><option value="">모든 챗봇</option><option value="main">메인 챗봇</option><option value="squad">스쿼드 메이커 챗봇</option><option value="unknown">출처 미상</option></select><input id="search" class="input" type="search" placeholder="질문 검색" aria-label="질문 검색"><div class="seg" id="filters"></div></div>
       <div id="key-filter" class="sub" hidden></div>
       <div class="card scroll" id="traces"></div>
       <p class="note">trace와 답변은 7일 동안만 보관됩니다. 오래 둘 기록은 열어서 저장하세요. 표는 최근 300건까지 보여 줍니다.</p>
@@ -241,6 +253,26 @@
         <div class="card"><header><h2>페이지별</h2></header><div class="scroll" id="visit-paths"></div></div>
       </div>
       <p class="note">방문자(uv)는 그날의 익명 id 수라 날짜마다 따로 세며, 기간의 uv는 날짜별 합입니다. 같은 방문자·페이지는 30분에 한 번만 셉니다. IP·User-Agent는 저장하지 않습니다.</p>
+    </section>
+
+    <section class="view" data-view="journeys" hidden>
+      <div class="kpis" id="journey-kpis"></div>
+      <p class="note">탭 하나를 한 방문으로 보고, 마지막 기록 후 30분이 지나면 종료로 집계합니다. 선택 기간 안의 행동만 표시합니다. 종료율은 해당 행동에 도달한 종료 방문 중 그 행동이 마지막이었던 비율입니다.</p>
+      <div class="card"><header><h2>어디에서 이탈했나</h2><select class="btn" id="exit-sort" aria-label="이탈 순위 정렬"><option value="count">종료 수 순</option><option value="rate">종료율 순</option></select></header><div class="scroll" id="exit-list"></div></div>
+      <div class="grid2">
+        <div class="card"><header><h2>다음 행동</h2><select class="btn" id="next-action" aria-label="다음 행동의 기준"></select></header><div class="scroll" id="next-list"></div></div>
+        <div class="card"><header><h2>단계별 전환</h2></header><div class="body"><div class="toolbar" id="funnel-steps"></div><p class="note">첫 단계는 전체 종료 방문 대비, 이후 단계는 직전 단계 대비 비율입니다. 중간에 다른 행동이 있어도 순서대로 도달하면 포함합니다.</p></div><div class="scroll" id="funnel-list"></div></div>
+      </div>
+      <div class="card"><header><h2>자주 나온 종료 경로</h2></header><div class="scroll" id="common-paths"></div></div>
+      <div class="card"><header><h2>방문별 행동 기록</h2></header><div class="body" id="visit-timelines"></div></div>
+    </section>
+    <section class="view" data-view="features" hidden>
+      <a href="#journeys">방문별 이용 흐름 보기 →</a>
+      <p class="note" id="feature-since"></p><div class="card scroll" id="features"></div>
+    </section>
+    <section class="view" data-view="shop" hidden>
+      <p class="note" id="shop-dates"></p><div class="card scroll" id="coverage"></div>
+      <div class="card"><header><h2>확률 누락 항목</h2></header><div class="body" id="missing"></div></div>
     </section>
 
     <section class="view" data-view="models" hidden>
@@ -267,13 +299,15 @@
   <div class="dr-body" id="dr-body"></div>
 </div></dialog>
 
+<script src="/static/admin-journeys.js"></script>
 <script>
 const LABEL = { ok: "정상", cached: "캐시", busy: "혼잡 안내", limited: "질문 수 제한", cancelled: "정지·끊김", compare: "비교", blocked: "차단" };
 const MODE = { deep: "model: DeepSeek V4.1 Flash Eco", deep_r: "model: DeepSeek V4.1 Flash Eco (think)", luna: "model: GPT-6 Luna", luna_r: "model: GPT-6 Luna (think)",
                flash: "/model flash", lite: "/model lite" }; // flash·lite는 예전 기록 (예전 gemini 기록은 mode 이름 그대로 보인다)
 const TRACE_LABEL = { route: "모델 선택", thought: "생각", tool: "도구 호출", result: "도구 결과", escalate: "모델 전환", fallback: "모델 대체", recheck: "수치 검사",
                       first: "첫 글자", done: "완료", error: "오류" };
-const VIEWS = { overview: "개요", traces: "Traces", feedback: "피드백", saved: "저장됨", visits: "방문", models: "모델 API", errors: "오류" };
+const SOURCE = { main: "메인 챗봇", squad: "스쿼드 메이커 챗봇", unknown: "출처 미상" };
+const VIEWS = { journeys: "이용 흐름", shop: "상점 운영", features: "기능 사용", overview: "개요", traces: "Traces", feedback: "피드백", saved: "저장됨", visits: "방문", models: "모델 API", errors: "오류" };
 const VOTE = { up: "👍", down: "👎" };
 const md = import("/static/md.js");
 const $ = (id) => document.getElementById(id);
@@ -328,6 +362,7 @@ async function fetchLogs() {
   }
   if (!res.ok) return showLogin(`불러오지 못했습니다 (${res.status})`);
   data = await res.json();
+  shopRequest = null;
   $("login").hidden = true; $("app").hidden = false;
   render();
 }
@@ -348,12 +383,51 @@ function render() {
                    errors: data.errors.length };
   document.querySelectorAll("[data-count]").forEach((n) => (n.textContent = counts[n.dataset.count] || ""));
   $("foot").textContent = `${data.since}부터` + (data.pending ? ` · 저장 전 ${data.pending}건` : "");
-  ({ overview: renderOverview, traces: renderTraces, feedback: renderFeedback, saved: renderSaved, visits: renderVisits, models: renderModels, errors: renderErrors })[view]();
+  ({ journeys: renderJourneys, shop: renderShop, features: renderFeatures, overview: renderOverview, traces: renderTraces, feedback: renderFeedback, saved: renderSaved, visits: renderVisits, models: renderModels, errors: renderErrors })[view]();
 }
 
 const kpi = (k, v, s, title) => el("div", { class: "kpi", ...(title && { title }) }, el("div", { class: "k", text: k }), el("div", { class: "v", text: v }), s ? el("div", { class: "s", text: s }) : null);
 
+let shopRequest = null;
+async function renderShop() {
+  if (!shopRequest) shopRequest = api("/api/admin/shop/status").then(r => r.ok ? r.json() : null).catch(() => null);
+  const request = shopRequest;
+  const status = await request;
+  if (request !== shopRequest) return;
+  const complete = status?.catalog_exists && status.prob_exists;
+  const count = complete ? num(status.missing_targets.length) + "건" : status ? "파일 없음" : "조회 실패";
+  $("ov-shop").textContent = "상점 확률 누락 · " + count;
+  const updated = (exists, date) => exists ? date || "갱신 시각 미상" : "파일 없음";
+  $("shop-dates").textContent = status
+    ? "카탈로그 " + updated(status.catalog_exists, status.catalog_updated_at) + " · 확률표 " + updated(status.prob_exists, status.prob_updated_at)
+    : "상점 상태를 불러오지 못했습니다. 새로고침으로 다시 시도하세요.";
+  $("coverage").replaceChildren();
+  if (status?.catalog_exists) {
+    const rows = [["FC", status.fc], ["마일리지", status.mileage]].map(([label, c]) =>
+      el("tr", {}, el("td", {text: label}), ...["total", "exact", "partial", "pending", "non_bp"].map(k => el("td", {class: "n", text: num(c[k])}))));
+    $("coverage").append(table(["분류", "상품", "계산 가능", "부분 계산", "확률 대기", "비BP"], rows, [1, 2, 3, 4, 5]));
+  }
+  $("missing").replaceChildren(status?.missing_targets.length
+    ? el("ul", {}, ...status.missing_targets.map(text => el("li", {text})))
+    : empty(complete ? "누락된 항목이 없습니다." : "누락 여부를 확인할 수 없습니다."));
+}
+
+function renderFeatures() {
+  const groups = [
+    ["스쿼드 보내기", [["보내기", "squad_send"], ["불러오기 성공", "squad_loaded"], ["불러오기 실패", "squad_failed"]]],
+    ["스쿼드 포스터", [["생성 시작", "poster_start"], ["렌더링 성공", "poster_ready"], ["렌더링 실패", "poster_failed"], ["다운로드", "poster_download"]]],
+    ["분석 화면", [["감독모드 랭커 분포", "manager_open"], ["FC 상점", "fc_open"], ["마일리지 상점", "mileage_open"]]],
+  ];
+  $("feature-since").textContent = data.feature_since ? "수집 시작 " + data.feature_since + " · 선택 기간의 사용 횟수" : "첫 사용 기록을 기다리고 있습니다.";
+  const rows = groups.flatMap(([group, events]) => events.map(([action, key], i) =>
+    el("tr", {}, el("td", {text: i ? "" : group}), el("td", {text: action}), el("td", {class: "n", text: data.feature_since ? num(data.features[key]) : "–"}))));
+  $("features").replaceChildren(table(["기능", "동작", "횟수"], rows, [2]));
+}
+
 function renderOverview() {
+  renderExitOverview();
+  renderShop();
+  $("ov-squad").textContent = "스쿼드 메이커 챗봇 오류 · " + num(data.squad_error_count) + "건";
   const total = data.total || 0, o = data.by_outcome, up = data.votes?.up || 0, down = data.votes?.down || 0;
   const lat = data.recent.filter((r) => r.outcome === "ok" && r.ms != null).map((r) => r.ms).sort((a, b) => a - b);
   $("kpis").replaceChildren(
@@ -413,7 +487,7 @@ function traceTable(records, compact = false) {
   const head = compact ? ["시각", "질문", "모델"] : ["시각", "상태", "질문", "모델", "키", "시간", "토큰", "비용", ""];
   const saved = savedIds();
   return table(head, records.map((r) => {
-    const q = el("td", { class: "q" }, el("div", { class: "text", text: r.q || "" }),
+    const q = el("td", { class: "q" }, el("div", {class: "sub", text: SOURCE[r.source] || SOURCE.unknown}), el("div", { class: "text", text: r.q || "" }),
       r.turns ? el("div", { class: "more", text: `+ 질문 ${r.turns.length - 1}개 더` }) : null,
       r.error ? el("div", { class: "sub", text: r.error }) : null,
       r.unverified ? el("div", { class: "sub", text: "확인 안 된 수치: " + r.unverified.join(", ") }) : null);
@@ -434,13 +508,17 @@ function traceTable(records, compact = false) {
 }
 
 function renderTraces() {
-  const kf = keyFilter(), recent = kf ? data.recent.filter((r) => r.key === kf) : data.recent;
-  $("key-filter").hidden = !kf;
-  if (kf) $("key-filter").replaceChildren(document.createTextNode(`키 ${kf}의 질문만 · `), el("a", { href: "#traces", text: "전체 보기" }));
-  const keys = ["all", ...Object.keys(LABEL), "unverified"];
+  const params = new URLSearchParams(location.hash.split("?")[1]);
+  const source = params.get("source") || "", issue = params.has("issue");
+  $("source").value = source;
+  const kf = keyFilter(), recent = (issue ? data.squad_errors : data.recent)
+    .filter(r => (!kf || r.key === kf) && (!source || r.source === source));
+  $("key-filter").hidden = !kf && !issue;
+  if (kf || issue) $("key-filter").replaceChildren(document.createTextNode(issue ? "스쿼드 메이커 응답 오류·혼잡 · " : `키 ${kf}의 질문만 · `), el("a", { href: "#traces", text: "전체 보기" }));
+  const keys = ["all", ...Object.keys(LABEL), "error", "unverified"];
   const count = (k) => (k === "all" ? recent.length : k === "unverified" ? recent.filter((r) => r.unverified).length : recent.filter((r) => r.outcome === k).length);
   $("filters").replaceChildren(...keys.filter((k) => k === "all" || count(k)).map((k) => {
-    const b = el("button", { type: "button", class: k === filter ? "on" : "" }, document.createTextNode(k === "all" ? "전체" : k === "unverified" ? "수치 미확인" : LABEL[k]), el("span", { class: "c", text: count(k) }));
+    const b = el("button", { type: "button", class: k === filter ? "on" : "" }, document.createTextNode(k === "all" ? "전체" : k === "unverified" ? "수치 미확인" : LABEL[k] || "오류"), el("span", { class: "c", text: count(k) }));
     b.addEventListener("click", () => { filter = k; renderTraces(); });
     return b;
   }));
@@ -454,7 +532,7 @@ function renderTraces() {
 function conversations(records) {
   const groups = new Map();
   for (const r of records.toReversed()) { // 오래된 것부터 → 대화 안 질문 순서
-    const key = r.session || r.id || r.t;
+    const key = r.session ? r.source + "/" + r.session : r;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(r);
   }
@@ -534,7 +612,7 @@ const traceText = (t) => (t.kind === "tool" ? `${t.name} ${JSON.stringify(t.args
 
 // AI 에이전트에 붙여 넣을 글: 질문 / 답변(trace 포함). 대화면 질문마다 이어 붙인다
 function copyText(r, d) {
-  const meta = [r.t, LABEL[r.outcome] || r.outcome, r.model, MODE[r.mode] || r.mode, r.route, sec(r.ms), r.tools?.length ? "도구 " + r.tools.join(", ") : null,
+  const meta = [SOURCE[r.source] || SOURCE.unknown, r.t, LABEL[r.outcome] || r.outcome, r.model, MODE[r.mode] || r.mode, r.route, sec(r.ms), r.tools?.length ? "도구 " + r.tools.join(", ") : null,
                 r.vote ? "피드백 " + VOTE[r.vote] : null, r.error ? "오류 " + r.error : null].filter(Boolean).join(" · ");
   if (d?.compare) {
     const c = d.compare;
@@ -591,7 +669,7 @@ function turnBlock(r, d, n, mdBox, buttons) {
   const parts = [
     n ? el("div", { class: "turn-head" }, el("h3", { class: "turn-no", text: `${n}번째 질문 · ${when(r.t)}` }), ...buttons) : null,
     el("p", { class: "dr-q", text: r.q }),
-    el("div", { class: "chips" }, chip("상태", LABEL[r.outcome] || r.outcome, r.outcome), chip("모델", modelOf(r)), chip("모드", MODE[r.mode] || r.mode), chip("경로", r.route),
+    el("div", { class: "chips" }, chip("챗봇", SOURCE[r.source] || SOURCE.unknown), chip("상태", LABEL[r.outcome] || r.outcome, r.outcome), chip("모델", modelOf(r)), chip("모드", MODE[r.mode] || r.mode), chip("경로", r.route),
       chip("시간", sec(r.ms)), chip("토큰", r.tokens && num(r.tokens)), chip("비용", costLabel(r)), chip("도구", r.tools?.join(", ")),
       chip("피드백", r.vote && VOTE[r.vote]), chip("팀", r.team), chip("세션", !n && r.session)),
     r.error ? el("p", { class: "note warn", text: "오류: " + r.error }) : null,
@@ -707,7 +785,16 @@ $("login").querySelector("form").addEventListener("submit", (ev) => {
 $("search").addEventListener("input", (e) => { query = e.target.value; renderTraces(); });
 $("reload").addEventListener("click", load);
 $("days").addEventListener("change", load);
-addEventListener("hashchange", () => data && render());
+$("source").addEventListener("change", () => {
+  const params = new URLSearchParams(location.hash.split("?")[1]);
+  params.delete("issue");
+  if ($("source").value) params.set("source", $("source").value); else params.delete("source");
+  location.hash = "traces" + (params.size ? "?" + params : "");
+});
+addEventListener("hashchange", () => {
+  if (location.hash.includes("issue=1")) { filter = "all"; query = ""; $("search").value = ""; }
+  if (data) render();
+});
 addEventListener("resize", () => data && !document.querySelector('[data-view="overview"]').hidden && drawChart());
 load();
 </script>

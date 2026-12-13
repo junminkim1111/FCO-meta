@@ -1,3 +1,4 @@
+import { recordFeature } from "/static/feature-usage.js";
 // Coach match & ranker lookup view (전적검색) for the left column.
 import { rubberSegment } from "/static/rubber-segment.js";
 import { glideSelect } from "/static/glide-select.js";
@@ -392,6 +393,7 @@ export function mountRecordView(container, deps) {
       loadDirectory();
       return;
     }
+    recordFeature("record_search");
     state.activeCoach = nick;
     state.coachData = null;
     state.query = nick;
@@ -410,9 +412,11 @@ export function mountRecordView(container, deps) {
       const q = new URLSearchParams({ nickname: nick, mode });
       const d = await api("/api/coach?" + q.toString());
       if (seq !== state.loadingSeq || state.activeCoach !== nick) return;
+      recordFeature("record_result");
       renderCoachData(content, d, mode, { highlight });
     } catch (e) {
       if (seq !== state.loadingSeq) return;
+      recordFeature("record_failed");
       state.coachData = null;
       emitView();
       content.replaceChildren(el("p", { class: "error", text: e.message }));
@@ -428,6 +432,7 @@ export function mountRecordView(container, deps) {
     }
     state.loadingSeq++;
     state.mode = mode === "manager" ? "manager" : "official";
+    recordFeature("record_search");
     state.activeCoach = nick;
     state.query = nick;
     searchInput.value = nick;
@@ -436,6 +441,7 @@ export function mountRecordView(container, deps) {
       renderModeToggle(state.mode, (nextM) => lookupCoach(nick, nextM)));
     const content = el("div", { class: "rec-coach-content" });
     body.replaceChildren(topSwitch, content);
+    recordFeature("record_result");
     renderCoachData(content, d, state.mode, { highlight });
   }
 

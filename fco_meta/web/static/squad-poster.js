@@ -1,3 +1,4 @@
+import { recordFeature } from "/static/feature-usage.js";
 import { pixelPhoto, pixelPortrait } from "/static/pixel-portrait.js";
 import { rubberSegment } from "/static/rubber-segment.js";
 import { mountOrb } from "/static/orb.js";
@@ -617,9 +618,10 @@ export function openSquadPoster({snapshot, el, traitIcons, lineOf, evaluate, sea
   const ready = () => images?.players.size && dialog?.open;
   function redraw() { if (ready() && tpl && !makingTimer) tpl.draw(canvas, squad, images, opts); }
   // 시안을 고르면 오브 + "스쿼드 포스터를 생성하고 있어요…"를 띄우고, 그림이 준비되면(최소 0.9초) 걷는다
-  let makingTimer = 0, stopOrb = null;
+  let makingTimer = 0, stopOrb = null, assetsFailed = false;
   function startMaking() {
     stopMaking(false);
+    recordFeature("poster_start");
     stage.classList.add("is-making"); save.disabled = true;
     makingTimer = setTimeout(() => { makingTimer = -1; finishMaking(); }, 900);
     const orb = el("canvas", {ariaHidden: "true"});
@@ -628,7 +630,19 @@ export function openSquadPoster({snapshot, el, traitIcons, lineOf, evaluate, sea
   }
   function finishMaking() {
     if (makingTimer !== -1 || !ready() || !tpl) return;
-    makingTimer = 0; redraw(); stopMaking(true);
+    try {
+      tpl.draw(canvas, squad, images, opts);
+      stopMaking(true);
+      recordFeature("poster_ready");
+    } catch {
+      renderFailed();
+    }
+  }
+  function renderFailed() {
+    if (makingTimer && dialog.open) recordFeature("poster_failed");
+    stopMaking(false);
+    status.textContent = "이미지를 불러오지 못했어요. 창을 닫고 다시 열어 주세요";
+    if (!tpl) pick.append(status);
   }
   function stopMaking(done) {
     clearTimeout(makingTimer > 0 ? makingTimer : 0); makingTimer = 0;
@@ -761,7 +775,7 @@ export function openSquadPoster({snapshot, el, traitIcons, lineOf, evaluate, sea
     facesView.querySelector(".sp-panel").animate([{transform: "translateX(24px)", opacity: 0}, {transform: "none", opacity: 1}],
       {duration: 360, delay: 220, easing: "cubic-bezier(.2, .8, .2, 1)", fill: "backwards"});
   }
-  nextBtn.onclick = () => { facesView.hidden = true; edit(chosen); refreshPhotos(); };
+  nextBtn.onclick = () => { facesView.hidden = true; edit(chosen); if (assetsFailed) renderFailed(); else refreshPhotos().catch(renderFailed); };
   function goBack() {
     stopMaking(false);
     if (tpl) { tpl = null; faces(chosen); return; }
@@ -820,7 +834,7 @@ export function openSquadPoster({snapshot, el, traitIcons, lineOf, evaluate, sea
     const names = { basic: opts.title, magazine: `${opts.run1} ${opts.run2}`, y2k: opts.y2kTitle.trim() || "Starting XI Y2K", pixel: opts.pixelTitle.trim() || PIXEL_TITLE };
     const name = names[tpl.id].trim() || "스쿼드";
     const a = el("a", {href: URL.createObjectURL(blob), download: name.replace(/[\\/:*?"<>|]/g, "_") + ".png"});
-    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    a.click(); recordFeature("poster_download"); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   }, "image/png");
   if (!snapshot.slots.some(s => s.player)) { pick.replaceChildren(el("p", {class: "sp-empty", text: "선발 선수를 먼저 배치해 주세요"})); return; }
   Promise.all([evaluate(), load("/static/poster/ink-field.png"), load("/static/fclm-logo.png"), load("/static/poster/grades.png"),
@@ -837,5 +851,5 @@ export function openSquadPoster({snapshot, el, traitIcons, lineOf, evaluate, sea
       stamp.fillStyle = INK; stamp.fillRect(0, 0, logo.width, logo.height);
       squad = result; images = {pitch, logo, inkLogo, grain, grades, y2k, pixelField, pixelCharacters, players: new Map()};
       return refreshPhotos();
-    }).catch(() => { stopMaking(false); status.textContent = "이미지를 불러오지 못했어요. 창을 닫고 다시 열어 주세요"; if (!tpl) pick.append(status); });
+    }).catch(() => { assetsFailed = true; renderFailed(); });
 }

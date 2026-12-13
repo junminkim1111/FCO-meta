@@ -789,6 +789,18 @@ class BetaCheck(BaseModel):
     key: str = Field(max_length=64)
 
 
+class FeatureUsage(BaseModel):
+    event: Literal["squad_send", "squad_loaded", "squad_failed", "poster_start", "poster_ready",
+                   "poster_failed", "poster_download", "manager_open", "fc_open", "mileage_open",
+                   "home", "record", "tools", "efficiency", "squad-maker", "main_chat", "squad_chat",
+                   "record_search", "record_result", "record_failed", "rank_detail", "squad_view", "comparison",
+                   "team_attach", "feedback", "squad_ai_apply", "squad_export", "squad_edit", "player_search", "player_detail", "formation_change",
+                   "shop_search", "shop_product", "shop_external", "squad_chat_panel", "squad_search_panel",
+                   "training", "fee", "upgrade", "simulator", "special_open", "guide", "changelog", "send"]
+    visit_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    step: int = Field(default=0, ge=0, le=2_147_483_647)
+
+
 class Visit(BaseModel):
     path: str = Field(max_length=100)
     ref: str = Field(default="", max_length=300)  # document.referrer (서버가 호스트만 남긴다). 비콘의 Referer 헤더는 늘 이 사이트라서 쓸 수 없다
@@ -1186,6 +1198,7 @@ def create_app(
             labs_used[ident] = labs_used.get(ident, 0) + add
             return labs_used[ident]
     feedback_limit = HourlyLimit(FEEDBACK_PER_HOUR)
+    feature_limit = HourlyLimit(360)
     visit_limit = HourlyLimit(VISIT_PER_HOUR)
     COACH_PER_HOUR = 30
     teams: dict[str, tuple[float, Team]] = {}  # 닉네임 → (가져온 시각, 팀)
@@ -1336,6 +1349,12 @@ def create_app(
                 raise
             chat_log.record(outcome="beta_check", ok=True)
         return {"ok": True}
+
+    @app.post("/api/feature-usage", status_code=204, include_in_schema=False)
+    def feature_usage(req: FeatureUsage, request: Request) -> Response:
+        if feature_limit.check(_visitor(request)):
+            chat_log.record_feature(req.event, req.visit_id, req.step)
+        return Response(status_code=204)
 
     @app.post("/api/visit", status_code=204, include_in_schema=False)
     def visit(req: Visit, request: Request) -> Response:
@@ -2015,7 +2034,7 @@ def create_app(
         kid = trial_id(request) or beta_id(request)
         if beta.enabled and beta.closed and kid != "admin":  # 관리자는 종료 후에도 점검할 수 있다
             raise HTTPException(status_code=403, detail="베타가 종료됐어요")
-        who_key = {"key": kid} if kid else {}  # 기록에는 키 해시 앞 12자만 (원문 키·IP는 남기지 않는다)
+        log_context = {"source": "main", **({"key": kid} if kid else {})}  # 기록에는 키 해시 앞 12자만 (원문 키·IP는 남기지 않는다)
         if kid:
             restore_counts()
         trial = bool(kid) and kid.startswith("trial-")
@@ -2064,16 +2083,18 @@ def create_app(
                      _event(type="done", tool_calls=[])]
             return StreamingResponse(iter(lines), media_type="application/x-ndjson")
         if refused := limit.check(who, kid, TRIAL_PER_VISITOR if trial else sys.maxsize if kid == "admin" else beta.per_day, beta.trial_per_day):  # 관리자는 키별 하루 제한 없음
-            chat_log.record(q=req.message, outcome="limited", error=refused, **who_key)
+            chat_log.record(q=req.message, outcome="limited", error=refused, **log_context)
             if refused == TRIAL_USED:  # 체험을 다 썼다 → 프론트가 401이면 키 입력창을 띄운다
                 raise HTTPException(status_code=401, detail=refused)
             raise HTTPException(status_code=429, detail=refused)
         if backend != "llm":
             with lock:
                 answer = rules.ask(req.message)
-            chat_log.record(q=req.message, outcome="ok", model="rules", tools=[answer.tool] if answer.tool else [], **who_key)
-            lines = [_event(type="start", session_id=req.session_id), _event(type="delta", text=answer.text),
-                     _event(type="done", tool_calls=[answer.tool] if answer.tool else [])]  # fmt: skip
+            session_id = req.session_id or uuid.uuid4().hex
+            record = chat_log.record(q=req.message, session=session_id[:8], outcome="ok", model="rules",
+                                     tools=[answer.tool] if answer.tool else [], detail={"trace": [], "answer": answer.text}, **log_context)
+            lines = [_event(type="start", session_id=session_id), _event(type="delta", text=answer.text),
+                     _event(type="done", tool_calls=[answer.tool] if answer.tool else [], id=record["id"])]  # fmt: skip
             return StreamingResponse(iter(lines), media_type="application/x-ndjson")
 
         session_id = req.session_id or uuid.uuid4().hex
@@ -2094,7 +2115,7 @@ def create_app(
         def events():
             # 관리자 페이지용 기록: 끝까지 가지 못하고 닫히면(사용자가 정지·연결 끊김) cancelled로 남는다
             started = time.monotonic()
-            entry: dict[str, Any] = {"id": uuid.uuid4().hex[:12], "q": req.message, "session": session_id[:8], "outcome": "cancelled", **who_key}
+            entry: dict[str, Any] = {"id": uuid.uuid4().hex[:12], "q": req.message, "session": session_id[:8], "outcome": "cancelled", **log_context}
             keep = _TraceLog()  # 관리자 페이지의 답변 기록에서 줄을 누르면 보이는 trace·답변
             try:
                 yield from answer_events(entry, keep)
@@ -2541,12 +2562,12 @@ def create_app(
         kid = trial_id(request) or beta_id(request)
         if beta.enabled and beta.closed and kid != "admin":
             raise HTTPException(status_code=403, detail="베타가 종료됐어요")
-        who_key = {"key": kid} if kid else {}
+        log_context = {"source": "squad", **({"key": kid} if kid else {})}
         if kid:
             restore_counts()
         trial = bool(kid) and kid.startswith("trial-")
         if refused := limit.check(who, kid, TRIAL_PER_VISITOR if trial else sys.maxsize if kid == "admin" else beta.per_day, beta.trial_per_day):
-            chat_log.record(q=req.message, outcome="limited", error=refused, **who_key)
+            chat_log.record(q=req.message, outcome="limited", error=refused, **log_context)
             if refused == TRIAL_USED:
                 raise HTTPException(status_code=401, detail=refused)
             raise HTTPException(status_code=429, detail=refused)
@@ -2557,7 +2578,7 @@ def create_app(
 
         def sm_events():
             started = time.monotonic()
-            entry: dict[str, Any] = {"id": uuid.uuid4().hex[:12], "q": req.message, "session": "sm:" + session_id[:8], "outcome": "cancelled", **who_key}
+            entry: dict[str, Any] = {"id": uuid.uuid4().hex[:12], "q": req.message, "session": "sm:" + session_id[:8], "outcome": "cancelled", **log_context}
             keep = _TraceLog()
             try:
                 yield _event(type="start", session_id=session_id)

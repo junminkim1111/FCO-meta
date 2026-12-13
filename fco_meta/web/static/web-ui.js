@@ -1,3 +1,4 @@
+import { recordFeature } from "/static/feature-usage.js";
 
 import { chipShow } from "/static/tag-chip.js"; // 입력창 칩이 튀어나오고 줄어드는 움직임 (DesignBookmark Motion)
 import { loadingButton } from "/static/loading-button.js"; // 팀 첨부 버튼의 로딩→완료 (DesignBookmark Motion)
@@ -116,6 +117,7 @@ const FACES = {
   manager: { distMode: "dist-mode-manager", sv: "sv-filter-manager", chart: "fchart-manager", detail: "fdetail-manager" },
 };
 let activeNav = "home";
+recordFeature("home");
 const navViews = {};
 const distModePills = {};
 let team = null; // 붙인 팀 { view, mention, label }
@@ -1091,6 +1093,7 @@ async function attachRankerTeam(nickname, rm, btn, { circle } = {}) {
       lb.fail("불러오기 실패");
       return false;
     }
+    recordFeature("team_attach");
     sessionId = data.session_id;
     const mentionText = data.mode === "manager" ? `${data.mention} (감독모드)` : data.mention;
     team = { view: data.view, mention: mentionText, label: data.label + (data.old ? " (30일 넘은 경기)" : "") };
@@ -1110,7 +1113,14 @@ async function sendToSquadMaker(nickname, rm, btn, { circle } = {}) {
   if (!nickname) return false;
   const lb = loadingButton(btn, { circle });
   if (!lb.start()) return false;
-  const error = await navViews["squad-maker"].importTeam(nickname, rm);
+  recordFeature("squad_send");
+  let error;
+  try {
+    error = await navViews["squad-maker"].importTeam(nickname, rm);
+  } catch {
+    error = "스쿼드를 불러오지 못했어요.";
+  }
+  recordFeature(error ? "squad_failed" : "squad_loaded");
   if (error) { btn.title = error; lb.fail("불러오기 실패"); return false; }
   btn.title = "";
   lb.done("보냄", { iconOnly: true });
@@ -1130,6 +1140,7 @@ async function showDetail(name, rm = rankMode, { closePanels = true } = {}) {
   try {
     const d = await api(MODES[st.mode].detail(name, rm));
     if (st.selected !== name || distKey(rm) !== want) return;  // 그사이 다른 막대를 눌렀거나 전환했으면 버린다
+    recordFeature("rank_detail");
     const r = d.ranking;
     const svText = formatSvRange(st.svMin, st.svMax);
     const statText = r
@@ -1448,6 +1459,7 @@ async function send(text) {
   try {
     const chatHeaders = headers();
     try { const admin = localStorage.getItem("fclm-admin"); if (admin) chatHeaders["X-Admin-Key"] = admin; } catch {}
+    recordFeature("main_chat");
     const res = await fetch("/api/chat", { method: "POST", headers: chatHeaders, signal: ctrl.signal,
                                            body: JSON.stringify({
                                              message: text,
@@ -1717,6 +1729,7 @@ function showComparison(comparison, scroll = !NARROW.matches) {
   comparisonObserver?.disconnect();
   const panel = $("comparison-panel");
   panel.hidden = !comparison;
+  if (comparison && comparison !== shownComparison) recordFeature("comparison");
   shownComparison = comparison;
   syncComparisonButtons(...document.querySelectorAll(".comparison-toggle"));
   $("squad-panel").hidden = !!comparison || !shownSquad;
@@ -1819,6 +1832,7 @@ function showSquad(sq, { status = null, prev = null } = {}) {
   if (sq && activeNav !== "home") setNavView("home");
   const panel = $("squad-panel"), opening = sq && !shownSquad;
   if (sq && !$("comparison-panel").hidden) showComparison(null);
+  if (sq && sq !== shownSquad) recordFeature("squad_view");
   shownSquad = sq;
   panel.hidden = !sq;
   $("detail-stage").hidden = activeNav !== "home" || (!NARROW.matches && (!!sq || !$("comparison-panel").hidden));
@@ -1920,6 +1934,7 @@ function rateRow(id) {
     const b = el("button", { type: "button", class: vote, innerHTML: THUMB, ariaLabel: label, title: label });
     b.addEventListener("click", () => {
       if (vote === "up") chatAvatar?.celebrate(); // 좋아요엔 아바타가 한 바퀴 돌며 기뻐한다
+      recordFeature("feedback");
       fetch("/api/feedback", { method: "POST", headers: headers(), body: JSON.stringify({ id, vote }) }).catch(() => {});
       row.replaceChildren(el("span", { text: vote === "up" ? "고마워요" : "알려 주셔서 고마워요. 더 나아질게요." }));
       setTimeout(() => { row.classList.add("gone"); row.addEventListener("transitionend", () => row.remove(), { once: true }); }, 2000);
@@ -1991,6 +2006,7 @@ async function loadTeam() {
     const data = await res.json().catch(() => ({}));
     if (!res.ok && res.status === 401 && beta) rejectedKey(data.detail);
     if (!res.ok) { $("team-hint").className = "hint err"; $("team-hint").textContent = data.detail || "팀을 불러오지 못했어요. 잠깐 뒤에 다시 해 주세요."; teamInput.error(); return; }
+    recordFeature("team_attach");
     sessionId = data.session_id;
     const mentionText = data.mode === "manager" ? `${data.mention} (감독모드)` : data.mention;
     team = { view: data.view, mention: mentionText, label: data.label + (data.old ? " (30일 넘은 경기)" : "") };
@@ -2301,6 +2317,7 @@ function showDistribution(m, dm, min, max, selected = null, highlight = null, { 
   if (switching) {
     Object.values(svFilters).forEach((f) => f.close());
     rankMode = m;
+    if (m === "manager" && activeNav === "home") recordFeature("manager_open");
     for (const tab of rankTabs) {
       const mode = tab.dataset.mode, active = mode === m;
       tab.setAttribute("aria-selected", String(active));
@@ -2432,6 +2449,7 @@ function setNavView(next, { skipOnShow = false } = {}) {
   const prevColW = prevNav !== "squad-maker" && next === "squad-maker" && !NARROW.matches
     ? document.querySelector("main .col")?.getBoundingClientRect().width || 0
     : 0;
+  if (next !== prevNav) recordFeature(next);
   activeNav = next;
   document.body.dataset.nav = next;
   sidebar?.setActive(next, { silent: true });

@@ -40,6 +40,15 @@ OUTCOMES = ("ok", "cached", "busy", "limited", "cancelled", "compare", "blocked"
 NON_QUESTIONS = ("visit", "beta_check")
 
 
+def chat_source(record: dict[str, Any]) -> str:
+    if record.get("source"):
+        return record["source"]
+    session = record.get("session") or ""
+    if session.startswith("sm:"):
+        return "squad"
+    return "main" if session or record["outcome"] == "compare" else "unknown"
+
+
 def _key_label(key: str) -> str:
     return "체험" if key.startswith("trial-") else key
 MAX_COMPARES = 50  # 관리자 페이지에 답까지 보여 줄 최근 비교 수
@@ -66,6 +75,11 @@ class HfLogStore:
         paths = [p for p in sorted(self.api.list_repo_files(self.repo, repo_type="dataset"))
                  if p.startswith(folder + "/") and p.split("/")[1] >= since]  # fmt: skip
         return self._load_all(paths)
+
+    def read_features(self, since: str) -> tuple[str | None, list[dict[str, Any]]]:
+        paths = sorted(p for p in self.api.list_repo_files(self.repo, repo_type="dataset") if p.startswith("features/"))
+        first = paths[0].split("/")[1] if paths else None
+        return first, self._load_all([p for p in paths if p.split("/")[1] >= since])
 
     def _load_all(self, paths: list[str]) -> list[dict[str, Any]]:
         with ThreadPoolExecutor(DOWNLOADS) as pool:
@@ -130,6 +144,10 @@ class ChatLog:
     def __init__(self, store: HfLogStore | None = None, now: Callable[[], float] = time.time):
         self.store, self.now = store, now
         self.pending: list[dict[str, Any]] = []  # 아직 올리지 않은 기록 (저장소가 없으면 전부)
+        self.feature_pending: Counter[tuple[str, str]] = Counter()
+        self.journey_pending: list[dict[str, Any]] = []
+        self.feature_store_lock = threading.Lock()
+        self.feature_since: str | None = None
         self.details_pending: list[dict[str, Any]] = []  # 그 trace·답변 (기록의 id로 잇는다)
         self.saved: dict[str, dict[str, Any]] | None = None  # 저장한 trace·답변 (처음 필요할 때 저장소에서 읽는다)
         self.cleaned: str | None = None  # 지난 trace·답변을 마지막으로 지운 날
@@ -147,6 +165,63 @@ class ChatLog:
                 if self.store and len(pending) > MAX_PENDING:
                     del pending[: len(pending) - MAX_PENDING]
         return entry
+
+    def record_feature(self, event: str, visit_id: str | None = None, step: int = 0) -> None:
+        stamp = self.now()
+        day = datetime.fromtimestamp(stamp, KST).date().isoformat()
+        with self.lock:
+            self.feature_since = self.feature_since or day
+            if visit_id:
+                self.journey_pending.append({"day": day, "visit": visit_id, "step": step, "at": stamp, "event": event})
+            else:
+                self.feature_pending[day, event] += 1
+
+    def _flush_features(self) -> None:
+        with self.feature_store_lock:
+            with self.lock:
+                pending = self.feature_pending.copy()
+                journeys = list(self.journey_pending)
+            for day in sorted({day for day, _ in pending} | {r["day"] for r in journeys}):
+                counts = {event: n for (date, event), n in pending.items() if date == day}
+                rows = [{"event": event, "count": n} for event, n in counts.items()]
+                events = [r for r in journeys if r["day"] == day]
+                rows.extend(events)
+                try:
+                    self.store.write(rows, datetime.fromisoformat(day), "features")
+                except Exception:
+                    log.exception("writing feature usage failed")
+                    return
+                with self.lock:
+                    written = {id(r) for r in events}
+                    self.journey_pending = [r for r in self.journey_pending if id(r) not in written]
+                    for event, n in counts.items():
+                        self.feature_pending[day, event] -= n
+                        if not self.feature_pending[day, event]:
+                            del self.feature_pending[day, event]
+
+    def _features(self, since: str) -> tuple[str | None, Counter[str], list[dict[str, Any]]]:
+        with self.feature_store_lock:
+            first, rows = self.store.read_features(since) if self.store else (None, [])
+            counts: Counter[str] = Counter()
+            visits: dict[str, dict[int, dict[str, Any]]] = {}
+            with self.lock:
+                first = min((d for d in (first, self.feature_since) if d), default=None)
+                for (day, event), n in self.feature_pending.items():
+                    if day >= since:
+                        counts[event] += n
+                rows = [*rows, *(r for r in self.journey_pending if r["day"] >= since)]
+            for row in rows:
+                if "visit" in row:
+                    visits.setdefault(row["visit"], {})[row["step"]] = row
+                else:
+                    counts[row["event"]] += row["count"]
+            journeys = []
+            for steps in visits.values():
+                events = sorted(steps.values(), key=lambda r: r["step"])
+                counts.update(r["event"] for r in events)
+                journeys.append({"events": [[r["event"], int(r["at"])] for r in events],
+                                 "ended": self.now() - max(r["at"] for r in events) >= 1800})
+            return first, counts, journeys
 
     def finish_cost(self, entry: dict[str, Any], calls: list[dict[str, Any]]) -> None:
         costs = [call["cost"] for call in calls if call["cost"] is not None]
@@ -173,11 +248,12 @@ class ChatLog:
                 log.exception("writing %d chat %s failed; keeping them for the next try", len(batch), folder)
                 with self.lock:
                     getattr(self, name)[:0] = batch
+        self._flush_features()
         today = now.strftime("%Y-%m-%d")
         if self.cleaned != today:
             try:
                 self.store.delete_before("details", self._detail_since().strftime("%Y-%m-%d"))
-                for folder in ("logs", "details"):  # 지난 날짜는 파일 하나로 (관리자 페이지가 받을 파일 수를 줄인다)
+                for folder in ("logs", "details", "features"):  # 지난 날짜는 파일 하나로 (관리자 페이지가 받을 파일 수를 줄인다)
                     self.store.compact(folder, today)
                 self.cleaned = today
             except Exception:
@@ -277,13 +353,17 @@ class ChatLog:
         stored = self.store.read(since) if self.store else []
         with self.lock:
             pending = [dict(r) for r in self.pending]
+        first_feature, feature_counts, journeys = self._features(since)
         everything = sorted((r for r in stored + pending if r["t"][:10] >= since), key=lambda r: r["t"])
         raw, everything = everything, [r for r in everything if r["outcome"] not in NON_QUESTIONS]
         picks = {r["compare_id"]: r["pane"] for r in everything if r["outcome"] == "compare_pick"}
         votes = {r["ref"]: r["vote"] for r in everything if r["outcome"] == "feedback"}  # 다시 누르면 나중 것
         records = [{**r, "chosen": picks.get(r["compare_id"])} if r["outcome"] == "compare"
-                   else {**r, "vote": votes[r["id"]]} if r.get("id") in votes else r
+                   else {**r, "vote": votes[r["id"]]} if r.get("id") in votes else dict(r)
                    for r in everything if r["outcome"] not in ("compare_pick", "feedback")]  # fmt: skip
+        for record in records:
+            record["source"] = chat_source(record)
+        squad_errors = [r for r in records if r["source"] == "squad" and r["outcome"] in ("error", "busy")]
         compares = [r for r in records if r["outcome"] == "compare"]
 
         def gateway_cost(record: dict[str, Any]) -> float:
@@ -338,10 +418,15 @@ class ChatLog:
             "cost_incomplete": sum(not r.get("cost_pending") and any(call["cost"] is None for call in r.get("cost_calls", [])) for r in records),
             "by_key": sorted(({**k, "cost": round(k["cost"], 8)} for k in by_key.values()), key=lambda k: (k["key"] == "admin", -k["questions"], k["key"])),
             "visits": self._visits(raw, records),
+            "features": dict(feature_counts),
+            "feature_since": first_feature,
+            "journeys": journeys,
+            "squad_error_count": len(squad_errors),
+            "squad_errors": squad_errors[::-1][:RECENT],
             "unverified": sum(1 for r in records if r.get("unverified")),
             "errors": sorted(errors.values(), key=lambda e: (-e["count"], e["error"])),
             "recent": [{k: v for k, v in r.items() if k != "panes"} for r in records[::-1][:RECENT]],
             "compares": compares[::-1][:MAX_COMPARES],
             "detail_since": self._detail_since().isoformat(timespec="seconds"),
-            "saved": sorted(self._saved().values(), key=lambda r: r["record"]["t"], reverse=True),
+            "saved": sorted(({**x, "record": {**x["record"], "source": chat_source(x["record"])}} for x in self._saved().values()), key=lambda r: r["record"]["t"], reverse=True),
         }  # fmt: skip

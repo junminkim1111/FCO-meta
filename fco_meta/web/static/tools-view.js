@@ -1,3 +1,4 @@
+import { recordFeature } from "/static/feature-usage.js";
 // Convenience calculators view (편의 기능: 수수료 계산기 / 집중훈련 계산기).
 import { rubberSegment } from "/static/rubber-segment.js";
 import { glideSelect } from "/static/glide-select.js";
@@ -598,6 +599,7 @@ export function mountToolsView(container, deps) {
   }
 
   function setTab(next) {
+    if (activeTab !== next) recordFeature(next);
     activeTab = next;
     tabSeg.set(activeTab);
     feePane.hidden = activeTab !== "fee";
@@ -609,6 +611,7 @@ export function mountToolsView(container, deps) {
 
   return {
     onShow() {
+      recordFeature(activeTab);
       if (activeTab === "training") initTraining();
     },
     setTab,

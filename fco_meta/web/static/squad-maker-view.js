@@ -1,3 +1,4 @@
+import { recordFeature } from "/static/feature-usage.js";
 import { openSquadPoster } from "/static/squad-poster.js";
 // Interactive Squad Maker workspace (Nexon Squad Maker parity):
 // - Left: squad maker (title·tabs → one-line summary → toolbar with ⋯ menu → pitch → collapsible bench)
@@ -442,7 +443,10 @@ export function mountSquadMakerView(container, deps) {
     if (!placement) toastStack.replaceChildren();
     lastPlacement = placement && !mobile.matches ? { ...placement, time: performance.now() } : null;
     notice.hidden = true;
-    if (pushHistory) pushUndo();
+    if (pushHistory) {
+      recordFeature(next.formation !== state.formation ? "formation_change" : "squad_edit");
+      pushUndo();
+    }
     state = recomputeClientTotals(next);
     if (persist) persistState();
     renderSquadSide();
@@ -900,6 +904,7 @@ export function mountSquadMakerView(container, deps) {
 
   // 검색 목록에서 누른 카드: 능력치·시세를 보고 "배치"로 지금 고른 자리에 넣는다
   async function openCardPreview(c) {
+    recordFeature("player_detail");
     const g = c.grade || previewGrade || 8;
     const boost = (OVR_INCREASE[g] ?? 0) + Math.max(0, (state.adap || 5) - 1);
     const where = targetName();
@@ -947,6 +952,7 @@ export function mountSquadMakerView(container, deps) {
   }
 
   async function openPlayerDetailModal(targetLoc, initialTab = "stats") {
+    recordFeature("player_detail");
     const loc = targetLoc || selectedTarget || defaultTarget;
     const slotObj = loc.type === "sub" ? state.subs[loc.index] : state.slots[loc.index];
     const p = slotObj?.player;
@@ -1617,6 +1623,7 @@ export function mountSquadMakerView(container, deps) {
   function setChatOpen(open) {
     if (chatOpen === open) return;
     chatOpen = open;
+    recordFeature(open ? "squad_chat_panel" : "squad_search_panel");
     if (open) toastStack.replaceChildren();
     closeCompPop();
     gooMenu.close();
@@ -2611,6 +2618,7 @@ export function mountSquadMakerView(container, deps) {
         sp_id: s.player.sp_id,
         grade: s.player.grade || 8,
       }));
+      recordFeature("squad_export");
       const res = await api("/api/squad-maker/export", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...betaHeaders() },
@@ -2926,6 +2934,7 @@ export function mountSquadMakerView(container, deps) {
     }
 
     const shouldAutoLive = hasActiveSearchFilter();
+    if (shouldAutoLive) recordFeature("player_search");
     if (!shouldAutoLive) {
       renderSearchResults(localCards);
       return;
@@ -3046,6 +3055,7 @@ export function mountSquadMakerView(container, deps) {
     let latestSquadSnap = null;
 
     try {
+      recordFeature("squad_chat");
       const res = await fetch("/api/squad-maker/chat", {
         method: "POST",
         signal: streamerAbort.signal,
@@ -3112,6 +3122,7 @@ export function mountSquadMakerView(container, deps) {
             };
             reply.setStatus(labelMap[ev.name] || "처리 중");
           } else if (ev.type === "squad_update" && ev.squad) {
+            recordFeature("squad_ai_apply");
             applyRemoteState(ev.squad, { highlightChanged: true });
             latestSquadSnap = ev.squad;
             undoAvailable = true;
@@ -3204,9 +3215,12 @@ export function mountSquadMakerView(container, deps) {
     async importTeam(nickname, mode) {
       await ensureMeta();
       return loadTeamIntoSquadMaker(`@${nickname}`, mode, {
-        onDone: (res) => streamer.addStaticTurn({
-          aiText: `${res.mention || "@" + nickname} 스쿼드(${res.formation || state.formation})를 불러왔어요. 바꿀 자리나 조건을 말씀해 주세요.`,
-        }),
+        onDone: (res) => {
+          if (!res.squad_state) throw new Error("불러올 스쿼드 데이터가 없어요.");
+          streamer.addStaticTurn({
+            aiText: `${res.mention || "@" + nickname} 스쿼드(${res.formation || state.formation})를 불러왔어요. 바꿀 자리나 조건을 말씀해 주세요.`,
+          });
+        },
       });
     },
     applyExternalView(view) {

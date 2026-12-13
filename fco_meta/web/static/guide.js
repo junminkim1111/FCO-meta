@@ -1,5 +1,7 @@
+import { recordFeature } from "/static/feature-usage.js";
 // 가이드 페이지 공통: 실제 화면을 HTML로 다시 그린 모형(.m-window[data-scene])을 화면에 보일 때만 반복 재생한다.
 // 움직임 줄이기를 켠 사용자에게는 마지막 장면을 멈춘 채로 보여 준다. 꼬리말도 여기서 붙인다.
+recordFeature(location.pathname === "/changelog" ? "changelog" : "guide");
 const REDUCE = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 class Stop extends Error {}
