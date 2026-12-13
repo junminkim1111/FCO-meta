@@ -1443,6 +1443,7 @@ def question_mode(question: str) -> str | None:
 JUDGE_TOOLS = ("squad_candidates", "check_squad")  # 큰 모델: 도구의 초안을 사용자 요청에 맞게 고친다
 WEB_ONLY_TOOLS = ("show_squad", "compare_players", "get_current_view", "control_panel")
 SQUAD_MAKER_ONLY_TOOLS = frozenset({"edit_squad_maker", "get_previous_squad_context"})
+SQUAD_MAKER_LINEUP_TOOLS = {"recommend_squad", "check_squad", "get_ranker_squad"}
 SQUAD_MAKER_TOOLS = frozenset({
     "edit_squad_maker",
     "get_previous_squad_context",
@@ -1466,7 +1467,19 @@ SQUAD_MAKER_TOOLS = frozenset({
 def tools_for(judge: bool, *, squad_panel: bool = False, squad_maker: bool = False) -> list[dict[str, Any]]:
     """Tools a model gets: judging models also get the tools to change the recommend_squad draft and check it."""
     if squad_maker:
-        return [t for t in TOOLS if t["name"] in SQUAD_MAKER_TOOLS]
+        scoped = []
+        for tool in TOOLS:
+            if tool["name"] not in SQUAD_MAKER_TOOLS:
+                continue
+            if tool["name"] in SQUAD_MAKER_LINEUP_TOOLS:
+                schema = tool["input_schema"]
+                properties = {**schema["properties"], "apply_to_canvas": {
+                    "type": "boolean",
+                    "description": "조회·추천은 false(기본). 사용자가 이 라인업을 실제로 구성하거나 불러오라고 한 경우만 true.",
+                }}
+                tool = {**tool, "input_schema": {**schema, "properties": properties}}
+            scoped.append(tool)
+        return scoped
     return [
         t
         for t in TOOLS

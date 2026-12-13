@@ -2269,7 +2269,10 @@
     position: relative; align-self: flex-start; overflow: hidden; background: var(--sm-chat-bubble-ai);
     border: 0; color: var(--text); border-bottom-left-radius: 7px;
   }
-  .sm-msg.ai.is-settled { max-width: 88%; width: auto; height: auto; padding: 11px 16px; }
+  .sm-msg.ai.has-text, .sm-msg.ai.is-settled { max-width: 88%; width: fit-content; padding: 11px 16px; }
+  .sm-msg.ai.is-settled { height: auto; }
+  .sm-msg.ai + .sm-msg.ai.continuation { margin-top: calc(2px - var(--sm-s2)); border-top-left-radius: 5px; border-bottom-left-radius: 20px; }
+  .sm-msg.ai:has(+ .sm-msg.ai.continuation) { border-bottom-left-radius: 5px; }
   .sm-think { position: absolute; left: 16px; top: 11px; display: inline-flex; align-items: center; gap: var(--sm-s2); white-space: nowrap; }
   .sm-dots { display: inline-flex; align-items: center; gap: 3px; }
   .sm-dots i {
@@ -2289,7 +2292,7 @@
   }
   @keyframes sm-shine { to { background-position: -200% 0; } }
   .sm-text { position: absolute; left: 16px; top: 11px; margin: 0; }
-  .sm-msg.ai.is-settled .sm-text { position: static; width: auto; }
+  .sm-msg.ai.has-text .sm-text, .sm-msg.ai.is-settled .sm-text { position: static; width: auto; }
   .sm-wd { display: inline-block; will-change: transform, opacity, filter; }
 
   /* 챗봇 스쿼드 변경 카드 (Expand Card): 접힌 줄 = 얼굴 요약 + 제목, 펼치면 얼굴 띠가 커지고 체크 목록이 나타난다.

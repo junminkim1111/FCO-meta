@@ -63,6 +63,13 @@ class Reset:
 RESET = Reset()
 
 
+class BubbleEnd:
+    """Keep the streamed squad-maker update as a separate chat bubble."""
+
+
+BUBBLE_END = BubbleEnd()
+
+
 @dataclass
 class ToolCall:
     """The model is calling a tool now (ask_stream event, before the tool runs)."""
@@ -235,7 +242,7 @@ class ToolChat:
     def ask_stream(
         self, question: str, *, thoughts: bool = False, deadline: float | None = None, wrap_after: float | None = None,
         cancel: Any = None, unlimited: bool = False, research_enabled: bool = False,
-    ) -> Generator[str | Reset | ToolCall | Recheck, None, Turn]:
+    ) -> Generator[str | Reset | BubbleEnd | ToolCall | Recheck, None, Turn]:
         self.unlimited = unlimited
         self.research_enabled = research_enabled
         self._cancel = cancel
@@ -267,7 +274,7 @@ class ToolChat:
             raise AnswerTimeout(f"{self.model} 요청 전 (상한 {self._deadline:.0f}초)")
         return left
 
-    def _ask(self, question: str) -> Generator[str | Reset | ToolCall | Recheck, None, Turn]:
+    def _ask(self, question: str) -> Generator[str | Reset | BubbleEnd | ToolCall | Recheck, None, Turn]:
         messages = self._start(question)
         forced_mode = question_mode(question)
         calls: list[tuple[str, dict[str, Any]]] = []
@@ -315,8 +322,8 @@ class ToolChat:
                     yield "\n\n(답이 길어서 여기서 잘렸어요)"
                     text += "\n\n(답이 길어서 여기서 잘렸어요)"
                 return Turn(text, calls, "STOP" if reply.stop == "end" else reply.stop, evidence[:MAX_EVIDENCE])
-            if reply.text.strip():  # 도구를 부르기 전에 쓴 글("찾아볼게요")은 답이 아니다
-                yield RESET
+            if reply.text.strip():
+                yield BUBBLE_END if self.squad_maker else RESET
             out: list[tuple[str, str, bool]] = []
             for call_id, name, args in reply.uses:
                 key = json.dumps([name, args], sort_keys=True, ensure_ascii=False)

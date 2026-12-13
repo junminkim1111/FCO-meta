@@ -76,6 +76,57 @@ def test_tool_round_then_answer_keeps_history_append_only(toolbox):  # noqa: F81
     ]  # fmt: skip
 
 
+def test_squad_maker_keeps_progress_and_waits_for_the_users_choice(toolbox, monkeypatch):
+    import json
+
+    from fco_meta.web.app import _relay
+
+    monkeypatch.setattr(toolbox, "squad_maker", True, raising=False)
+    ask = "아스널 볼란치 추천"
+    progress = "후보를 찾아볼게요."
+    question = "어느 쪽을 선호하세요?"
+    client = FakeClient([
+        message(text(progress), tool_use("recommend_players", {"team_color": "아스널", "role": "DM"}), stop="tool_use"),
+        message(text(question)),
+        message(text("볼란치R을 추천해요.")),
+    ])
+    chat = ClaudeChat(client, toolbox)
+    events = [json.loads(line) for line in _relay(chat.ask_stream(ask), False)]
+    assert [(e["type"], e.get("text")) for e in events if e["type"] in {"delta", "reset", "bubble_end", "tool"}] == [
+        ("delta", progress), ("bubble_end", None), ("tool", None), ("delta", question),
+    ]
+    assert chat.history == [(ask, question)]
+    assert [json.loads(line)["type"] for line in _relay(chat.ask_stream("수비형"), False)] == ["delta"]
+    assert client.requests[-1]["messages"][-2]["content"] == question
+
+
+@pytest.mark.parametrize("opening", ["", "두 특성을 함께 쓸 수 있는 팀을 찾아볼게요."])
+def test_squad_maker_only_shows_opening_before_tools_and_final_answer(opening):
+    import json
+
+    from fco_meta.chatbot.llm import BUBBLE_END, ToolResult, Turn
+    from fco_meta.web.app import _relay
+
+    def stream():
+        if opening:
+            yield opening
+            yield BUBBLE_END
+        yield ToolCall("recommend_players", {})
+        yield ToolResult("recommend_players", True, "", {"players": []})
+        yield "다른 후보를 찾아볼게요."
+        yield BUBBLE_END
+        yield ToolCall("search_players", {})
+        yield ToolResult("search_players", False, "", {"error": "unavailable"})
+        yield ToolCall("get_player_detail", {})
+        yield "확인했어요."
+        return Turn("확인했어요.")
+
+    events = [json.loads(line) for line in _relay(stream(), False, squad_maker_tools=NS(turn_updates=[]))]
+    opening_events = ["delta", "bubble_end"] if opening else []
+    assert [e["type"] for e in events] == [*opening_events, "tool", "tool", "tool", "delta"]
+    assert events[-1]["text"] == "확인했어요."
+
+
 def test_refusal_is_answered_with_a_notice(toolbox):  # noqa: F811
     chat = ClaudeChat(FakeClient([message(stop="refusal")]), toolbox)
     assert chat.ask("x").text == REFUSED

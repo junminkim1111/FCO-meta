@@ -50,10 +50,10 @@ from ..analytics import (
 )
 from ..analytics.rankers import SQUAD_VALUE_BAND_MAP
 from ..beta_keys import key_hash
-from ..chatbot.llm import LUNA_MODEL, RESET, Cancelled, Recheck, ResearchStep, Thought, ToolCall, ToolResult, describe_error
+from ..chatbot.llm import BUBBLE_END, LUNA_MODEL, RESET, Cancelled, Recheck, ResearchStep, Thought, ToolCall, ToolResult, describe_error
 from ..chatbot.router import REFUSAL, Route, classify, jev_ready
 from ..chatbot.rules import RuleBot
-from ..chatbot.tools import MODE_TOOLS, MODES, ToolError, Toolbox, _parse_squad_value_range, normalize_formation
+from ..chatbot.tools import MODE_TOOLS, MODES, SQUAD_MAKER_LINEUP_TOOLS, ToolError, Toolbox, _parse_squad_value_range, normalize_formation
 from ..market.money import format_bp
 from ..pipeline.formation import DEFAULT_TABLE_PATH
 from ..pipeline.ranker_stats import ensure_ranker_stats_schema
@@ -513,19 +513,32 @@ def _relay(
     recommendation = None
     started = False
     thinking_sent = False
+    # 도구를 시작한 뒤에는 같은 텍스트 스트림이 최종 답일 수도, 다음 도구의 전주일 수도 있다.
+    # 라운드 경계까지 보류해 중간 설명이 말풍선에 잠깐이라도 나타나지 않게 한다.
+    buffer_answer = False
     while True:
         try:
             piece = next(stream)
         except StopIteration as stop:
             if session and recommendation and stop.value.finish_reason != "unverified_squad":
                 session.views[recommendation["ref"]] = recommendation
+            if buffer_answer and keep.sent:
+                yield _event(type="delta", text=keep.sent, **extra)
             return stop.value
         line: dict[str, Any] | None = None  # trace 한 줄
         if piece is RESET:
             keep.sent = ""
             thinking_sent = False
             yield _event(type="reset", **extra)
+        elif piece is BUBBLE_END:
+            if buffer_answer:
+                keep.sent = ""
+                continue
+            keep.add("progress", text=keep.sent)
+            keep.sent = ""
+            yield _event(type="bubble_end", **extra)
         elif isinstance(piece, ToolCall):
+            buffer_answer = squad_maker_tools is not None
             thinking_sent = False
             keep.add("tool", name=piece.name, args=piece.args)
             yield _event(type="tool", name=piece.name, args=piece.args, **extra)
@@ -605,7 +618,8 @@ def _relay(
                 started = True
                 keep.add("first", text="답이 나오기 시작")
             keep.sent += piece
-            yield _event(type="delta", text=piece, **extra)
+            if not buffer_answer:
+                yield _event(type="delta", text=piece, **extra)
         if line:
             keep.add(**line)
             if trace and line["kind"] == "result":  # 도구는 이름·성공 여부만 (인자·결과는 /admin에만)
@@ -3324,6 +3338,11 @@ class _SquadMakerTools(_LockedTools):
 
         if self.state.get("mode") == "manager" and name in MODE_TOOLS and "mode" not in tool_input:
             tool_input = {**tool_input, "mode": "manager"}
+        if name in SQUAD_MAKER_LINEUP_TOOLS:
+            tool_input = dict(tool_input)
+            apply_to_canvas = tool_input.pop("apply_to_canvas", False) is True
+            if not apply_to_canvas:
+                return super().run(name, tool_input)
         content, is_error = super().run(name, tool_input)
         if is_error:
             return content, is_error

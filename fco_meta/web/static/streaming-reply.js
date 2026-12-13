@@ -169,7 +169,6 @@ export function mountStreamingChat(logEl, { onScroll } = {}) {
     let artifactCard = null;
     const words = [];
 
-    textEl.style.width = `${Math.max(160, fullWidth() - PAD_X * 2)}px`;
     ai.style.width = `${W.x.toFixed(1)}px`;
     ai.style.height = `${Hh.x.toFixed(1)}px`;
     if (!reduced.matches) {
@@ -198,8 +197,8 @@ export function mountStreamingChat(logEl, { onScroll } = {}) {
       if (!hasWords) {
         hasWords = true;
         T.t = 0;
-        W.t = fullWidth();
-        textEl.style.width = `${Math.max(160, W.t - PAD_X * 2)}px`;
+        ai.classList.add("has-text");
+        ai.style.width = "";
       }
       if (/^\n+$/.test(token)) {
         for (let i = 0; i < token.length; i++) textEl.append(document.createElement("br"));
@@ -267,7 +266,6 @@ export function mountStreamingChat(logEl, { onScroll } = {}) {
       ai.classList.add("is-settled");
       ai.style.width = "";
       ai.style.height = "";
-      textEl.style.width = "";
       think.hidden = hasWords;
       onScroll?.({ force: false });
     };
@@ -284,7 +282,7 @@ export function mountStreamingChat(logEl, { onScroll } = {}) {
         ai.style.opacity = clamp(aiS.x, 0, 1).toFixed(3);
         ai.style.transform = `translateY(${((1 - aiS.x) * 14).toFixed(2)}px)`;
         if (!settledLayout) {
-          ai.style.width = `${W.x.toFixed(2)}px`;
+          if (!hasWords) ai.style.width = `${W.x.toFixed(2)}px`;
           ai.style.height = `${Hh.x.toFixed(2)}px`;
         }
         const tOp = clamp(T.x, 0, 1);
@@ -341,12 +339,11 @@ export function mountStreamingChat(logEl, { onScroll } = {}) {
         artifactCard = null;
         hasWords = false;
         settledLayout = false;
-        ai.classList.remove("is-settled");
+        ai.classList.remove("is-settled", "has-text");
         think.hidden = false;
         T.t = 1;
         W.t = pillWidth();
         Hh.t = MIN_H;
-        textEl.style.width = `${Math.max(160, fullWidth() - PAD_X * 2)}px`;
         kick(comp);
       },
       addChips(summaryList, onUndo = null) {
@@ -401,7 +398,7 @@ export function mountStreamingChat(logEl, { onScroll } = {}) {
         textEl.replaceChildren();
         hasWords = false;
         settledLayout = false;
-        ai.classList.remove("is-settled");
+        ai.classList.remove("is-settled", "has-text");
         appendToken(message || "잠시 문제가 생겼어요. 다시 시도해 주세요.");
         finished = true;
         kick(comp);

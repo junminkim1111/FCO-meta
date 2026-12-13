@@ -3036,7 +3036,7 @@ export function mountSquadMakerView(container, deps) {
     }
 
     streamer.addUserBubble(msg, attachedTags);
-    const reply = streamer.beginAiReply({ statusLabel: "생각 중" });
+    let reply = streamer.beginAiReply({ statusLabel: "생각 중" });
     setChatBusy(true);
     streamerAbort = new AbortController();
 
@@ -3118,6 +3118,10 @@ export function mountSquadMakerView(container, deps) {
             if (Array.isArray(ev.summary)) appliedSummaries.push(...ev.summary);
             attachedTeam = null;
             updateSessionTeamBadge();
+          } else if (ev.type === "bubble_end") {
+            reply.finish();
+            reply = streamer.beginAiReply({ statusLabel: "진행 중" });
+            reply.el.classList.add("continuation");
           } else if (ev.type === "reset") {
             reply.reset();
           } else if (ev.type === "delta") {
