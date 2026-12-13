@@ -1512,7 +1512,6 @@
   .dm-box {
     position: absolute; left: 0; top: 0; width: 100%; height: var(--dm-h, 32px); overflow: hidden; z-index: 10;
     background: var(--field); border: 1px solid var(--line-strong); border-radius: 6px;
-    transition: border-color .22s, box-shadow .22s; /* 닫힐 때 그림자·테두리가 한 번에 끊기지 않고 서서히 빠지게 (전엔 포메이션 메뉴에만 있었다) */
   }
   .dm:not(.is-open) .dm-opt { will-change: auto; }
   .dm.is-open .dm-box { z-index: 30; background: var(--tip-bg); box-shadow: 0 16px 36px rgba(0, 0, 0, .42); }
@@ -1548,6 +1547,7 @@
   .dm-opt.on { color: var(--sm-point); background: color-mix(in srgb, var(--sm-point) 13%, transparent); }
   .dm:not(.is-open) .dm-list { pointer-events: none; }
   .sm-fm-menu .dm-head { font-variant-numeric: tabular-nums; }
+  .sm-fm-menu.is-fm-changed .dm-box { transition: border-color .22s, box-shadow .22s; } /* 포메이션 바뀜 표시만 서서히 (닫힐 땐 바로) */
   .sm-fm-menu.is-fm-changed .dm-box { border-color: var(--sm-point); box-shadow: 0 0 0 2px color-mix(in srgb, var(--sm-point) 28%, transparent); }
 
 

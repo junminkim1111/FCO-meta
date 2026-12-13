@@ -59,7 +59,7 @@ export function dynamicMenu({ label, options, value = null, onChange, ariaLabel,
       if (o.danger) b.classList.add("danger");
       if (o.hint) { const h = document.createElement("span"); h.className = "dm-hint"; h.textContent = o.hint; b.append(h); }
       b.dataset.value = String(o.value);
-      b.addEventListener("click", () => { set(false); onChange?.(o.value); });
+      b.addEventListener("click", () => { set(false, true); onChange?.(o.value); }); // 고르면 접히는 동작 없이 바로 닫는다
       return { el: b, s: S(0, 260, 22), o };
     });
     list.replaceChildren(...items.map((i) => i.el));
@@ -75,7 +75,7 @@ export function dynamicMenu({ label, options, value = null, onChange, ariaLabel,
   }
 
   const closedW = () => (floating ? head.scrollWidth : node.offsetWidth);
-  function set(o) {
+  function set(o, instant = false) {
     if (o === open) return;
     open = o;
     head.ariaExpanded = String(o);
@@ -101,7 +101,9 @@ export function dynamicMenu({ label, options, value = null, onChange, ariaLabel,
       document.removeEventListener("pointerdown", outside, true);
       document.removeEventListener("keydown", onKey, true);
     }
-    if (reduce.matches) {
+    if (instant && !o) { // 스프링을 끝 값으로 옮기고 한 프레임에 정리 (잔상 없이)
+      for (const s of [W, H, X, ...items.map((i) => i.s)]) { s.x = s.t = s === W ? closedW() : s === H ? headH : 0; s.v = 0; }
+    } else if (reduce.matches) {
       for (const s of [W, H, X, ...items.map((i) => i.s)]) { s.x = s.t; s.v = 0; }
       items.forEach((it) => { it.s.x = it.s.t = o ? 1 : 0; });
     }
