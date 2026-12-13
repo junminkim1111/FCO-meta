@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from ..crawler.client import DatacenterClient
 from .collector import fetch_cards
 from .search import PlayerSearch
-from .storage import SCHEMA as MARKET_SCHEMA
+from .storage import ensure_market_schema
 from .storage import MarketStorage
 
 log = logging.getLogger(__name__)
@@ -94,7 +94,7 @@ def refresh_used_prices(
     storage = MarketStorage(db_path)
     result = RefreshResult()
     try:
-        storage.conn.executescript(MARKET_SCHEMA)
+        ensure_market_schema(storage.conn)
         players = used_players(storage.conn, limit)
         result.players = len(players)
         due = []  # (순서 키, 선수): 많이 쓰는 선수(사용 순) → 시세가 없는 선수 → 가장 오래된 선수

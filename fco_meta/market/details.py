@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 
 from ..crawler.client import DatacenterClient
 from .parser import parse_player_preview
-from .storage import SCHEMA as MARKET_SCHEMA
+from .storage import ensure_market_schema
 from .storage import MarketStorage
 
 log = logging.getLogger(__name__)
@@ -38,7 +38,7 @@ def cards_needing_details(conn: sqlite3.Connection, now: datetime) -> list[int]:
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     if "usage_stats" not in tables:
         return []
-    conn.executescript(MARKET_SCHEMA)  # card_detail이 아직 없는 DB
+    ensure_market_schema(conn)  # card_detail이 아직 없는 DB
     cutoff = (now - MAX_AGE).isoformat(timespec="seconds")
     return [
         sp_id for (sp_id,) in conn.execute(

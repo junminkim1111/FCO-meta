@@ -68,7 +68,7 @@ from ..crawler.teamcolors import TeamColorCatalog, highest_stage_players, season
 from . import player_search
 from ..market.money import format_bp, parse_bp
 from ..market.roles import ROLES, resolve_roles
-from ..market.storage import SCHEMA as MARKET_SCHEMA
+from ..market.storage import ensure_market_schema
 from ..openapi import MATCH_TYPES
 from ..pipeline.formation import FORMATIONS, FormationTable
 from ..pipeline.ranker_stats import ensure_ranker_stats_schema
@@ -1598,12 +1598,13 @@ class Toolbox:
         self.conn = conn
         self._local = threading.local()  # 도구 호출 하나의 랭킹 모드 (웹은 Toolbox 하나를 여러 스레드가 나눠 쓴다)
         self._matchups_cache: dict[int, tuple[tuple[Any, ...], dict[str, dict[str, Any]]]] = {}
+        self._latest_usage_cache: dict[str, tuple[tuple[Any, ...], list[tuple[int, str]]]] = {}
         self.min_sample = min_sample  # 이보다 표본이 적으면 팀컬러 전체 포메이션으로 폴백
         self.rng = random.Random()  # 팀컬러·포메이션을 말하지 않은 스쿼드: 사용률 비례로 뽑는다 (테스트는 시드를 고정)
         self.conn.row_factory = sqlite3.Row
         try:
             UsageStore(conn)
-            self.conn.executescript(MARKET_SCHEMA)  # 시세 미수집이어도 조인이 되도록
+            ensure_market_schema(self.conn)  # 시세 미수집이어도 조인이 되도록
             self.conn.executescript(DAILY_CHART_SCHEMA)
             ensure_ranker_stats_schema(conn)
         except sqlite3.OperationalError:  # web 읽기 전용 연결이면 이미 생성돼 있음
@@ -2037,9 +2038,21 @@ class Toolbox:
                 self._season_imgs = {}
         return self._season_imgs.get(season_id) or None
 
+    def _latest_usage(self, mode: str) -> list[tuple[int, str]]:
+        """(team_color_id, newest data_as_of) of usage_stats, kept until the data changes.
+        Finding it scans every row (1.4M: 0.3s here, 10-20s on Render) — it was redone on every player lookup."""
+        version = (self.conn.total_changes, self.conn.execute("PRAGMA data_version").fetchone()[0])
+        cached = self._latest_usage_cache.get(mode)
+        if cached is None or cached[0] != version:
+            rows = self.conn.execute(
+                "SELECT team_color_id, MAX(data_as_of) FROM usage_stats WHERE mode = ? GROUP BY team_color_id", (mode,)
+            ).fetchall()
+            cached = self._latest_usage_cache[mode] = (version, [(r[0], r[1]) for r in rows])
+        return cached[1]
+
     def _price(self, sp_id: int, grade: int) -> dict[str, Any] | None:
         row = self.conn.execute(
-            "SELECT price, fetched_at FROM card_price WHERE spid = ? AND grade = ? ORDER BY fetched_at DESC LIMIT 1",
+            "SELECT price, fetched_at FROM card_price_latest WHERE spid = ? AND grade = ?",
             (sp_id, grade),
         ).fetchone()
         if row is None or row["price"] is None:
@@ -3954,7 +3967,8 @@ class Toolbox:
         formation = normalize_formation(formation)
         tc_id, tc_name = self._scope(team_color)
         like = f"%{name.replace(' ', '')}%"
-        filters, args = "", [self.mode, self.mode, like]
+        latest = self._latest_usage(self.mode)
+        filters, args = "", [*(v for pair in latest for v in pair), self.mode, like]
         if team_color:
             filters += " AND u.team_color_id = ?"
             args.append(tc_id)
@@ -3969,8 +3983,8 @@ class Toolbox:
             filters += f" AND u.season_id IN ({','.join('?' for _ in season_ids)})"
             args.extend(season_ids)
         rows = self.conn.execute(
-            # 팀컬러마다 최신 집계만. 최신 시각은 한 번만 구한다 (행마다 하위 쿼리면 10,000명 규모에서 2분 넘게 걸림)
-            "WITH latest AS (SELECT team_color_id, MAX(data_as_of) AS as_of FROM usage_stats WHERE mode = ? GROUP BY team_color_id)"
+            # 팀컬러마다 최신 집계만. 최신 시각은 _latest_usage가 기억해 둔 값 (행마다 하위 쿼리면 10,000명 규모에서 2분 넘게 걸림)
+            f"WITH latest(team_color_id, as_of) AS (VALUES {','.join('(?, ?)' for _ in latest) or '(NULL, NULL)'})"
             " SELECT u.team_color_id, u.formation, u.role, u.sp_id, u.pid, u.ranker_count, u.sample_size,"
             " u.usage_rate, u.avg_grade, u.data_as_of, sp.name, ss.class_name"
             " FROM usage_stats u JOIN latest l ON l.team_color_id = u.team_color_id AND u.data_as_of = l.as_of"
@@ -4725,24 +4739,11 @@ class Toolbox:
                 " AND (? IS NULL OR (squad_value IS NOT NULL AND squad_value < ?))",
                 (everyone["data_as_of"], self.mode, name, sv_min, sv_min, sv_max, sv_max),
             ).fetchone()[0]
-            value = row["avg_squad_value"]
-            med = row.get("median_squad_value")
             deltas = snapshot_trend_deltas(
                 self.conn, mode=self.mode, group_by="formation", squad_value_min=sv_min, squad_value_max=sv_max
             )
             delta = deltas.get(name) or {}
-            out["ranking"] = {
-                "usage_rank": ranked.index(row) + 1, "formations": len(ranked), "rankers": row["rankers"], "share": row["share"],
-                "season_win_rate": row["season_win_rate"], "season_games": row["season_games"], "avg_elo": row["avg_elo"],
-                "avg_squad_value": format_bp(int(value)) if value is not None else None,
-                "median_squad_value": format_bp(int(med)) if med is not None else None,
-                "best_rank": best,
-                "super_champions_count": row.get("super_champions_count", 0),
-                "super_champions_rate": row.get("super_champions_rate", 0.0),
-                "cheapest_ranker": self._fmt_extreme(row.get("cheapest_ranker")),
-                "expensive_ranker": self._fmt_extreme(row.get("expensive_ranker")),
-                **({"rank_change": delta.get("rank_change"), "share_change": delta.get("share_change")} if delta else {}),
-            }  # fmt: skip
+            out["ranking"] = self._ranking_summary(row, ranked, "formations", best, delta)
             teams = query_rankers(
                 self.conn, mode=self.mode, group_by="team_color", formation=name,
                 squad_value_min=sv_min, squad_value_max=sv_max, limit=5,
@@ -4822,24 +4823,11 @@ class Toolbox:
                     " AND (? IS NULL OR (s.squad_value IS NOT NULL AND s.squad_value < ?))",
                     (everyone["data_as_of"], self.mode, tc_id, sv_min, sv_min, sv_max, sv_max),
                 ).fetchone()[0]
-            value = row["avg_squad_value"]
-            med = row.get("median_squad_value")
             deltas = snapshot_trend_deltas(
                 self.conn, mode=self.mode, group_by="team_color", squad_value_min=sv_min, squad_value_max=sv_max
             )
             delta = deltas.get(tc_id) or {}
-            out["ranking"] = {
-                "usage_rank": ranked.index(row) + 1, "team_colors": len(ranked), "rankers": row["rankers"], "share": row["share"],
-                "season_win_rate": row["season_win_rate"], "season_games": row["season_games"], "avg_elo": row["avg_elo"],
-                "avg_squad_value": format_bp(int(value)) if value is not None else None,
-                "median_squad_value": format_bp(int(med)) if med is not None else None,
-                "best_rank": best,
-                "super_champions_count": row.get("super_champions_count", 0),
-                "super_champions_rate": row.get("super_champions_rate", 0.0),
-                "cheapest_ranker": self._fmt_extreme(row.get("cheapest_ranker")),
-                "expensive_ranker": self._fmt_extreme(row.get("expensive_ranker")),
-                **({"rank_change": delta.get("rank_change"), "share_change": delta.get("share_change")} if delta else {}),
-            }  # fmt: skip
+            out["ranking"] = self._ranking_summary(row, ranked, "team_colors", best, delta)
             forms = query_rankers(
                 self.conn, mode=self.mode, group_by="formation", team_color_id=tc_id,
                 squad_value_min=sv_min, squad_value_max=sv_max, limit=5,
@@ -4867,6 +4855,23 @@ class Toolbox:
             "best_eleven": "이 팀컬러 랭커들의 스쿼드(포메이션 무관)에서 가장 흔한 배치의 자리마다 가장 많이 쓰인 시즌 카드",
         }
         return out
+
+    def _ranking_summary(self, row: dict[str, Any], ranked: list[dict[str, Any]], count_key: str, best: Any,
+                         delta: dict[str, Any]) -> dict[str, Any]:
+        """formation_overview·team_color_overview 공용: 랭커 집계 한 줄 → 답변용 ranking 블록."""
+        value, med = row["avg_squad_value"], row.get("median_squad_value")
+        return {
+            "usage_rank": ranked.index(row) + 1, count_key: len(ranked), "rankers": row["rankers"], "share": row["share"],
+            "season_win_rate": row["season_win_rate"], "season_games": row["season_games"], "avg_elo": row["avg_elo"],
+            "avg_squad_value": format_bp(int(value)) if value is not None else None,
+            "median_squad_value": format_bp(int(med)) if med is not None else None,
+            "best_rank": best,
+            "super_champions_count": row.get("super_champions_count", 0),
+            "super_champions_rate": row.get("super_champions_rate", 0.0),
+            "cheapest_ranker": self._fmt_extreme(row.get("cheapest_ranker")),
+            "expensive_ranker": self._fmt_extreme(row.get("expensive_ranker")),
+            **({"rank_change": delta.get("rank_change"), "share_change": delta.get("share_change")} if delta else {}),
+        }  # fmt: skip
 
     @staticmethod
     def _fmt_extreme(item: dict[str, Any] | None) -> dict[str, Any] | None:

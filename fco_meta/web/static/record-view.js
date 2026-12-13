@@ -5,7 +5,7 @@ import { glideSelect } from "/static/glide-select.js";
 export function mountRecordView(container, deps) {
   const {
     api, el, pct, toEok, plain, tile, pitch,
-    renderSparkline, attachRankerTeam, rankerMenu, TIER_SHORT,
+    renderSparkline, attachRankerTeam, sendToSquadMaker, rankerMenu, TIER_SHORT,
     onViewChange,
   } = deps;
 
@@ -301,12 +301,14 @@ export function mountRecordView(container, deps) {
 
     const loadBtn = el("button", { type: "button", class: "ranker-load-btn", text: "@팀 불러오기" });
     loadBtn.addEventListener("click", () => attachRankerTeam(d.nickname, mode, loadBtn));
+    const makerBtn = el("button", { type: "button", class: "ranker-load-btn", text: "스쿼드메이커로 보내기" });
+    makerBtn.addEventListener("click", () => sendToSquadMaker(d.nickname, mode, makerBtn));
 
     out.push(el("div", { class: "fd-head ranker-head" },
       el("div", { class: "ranker-title" },
         el("h2", { text: d.nickname }),
         metaBits.length ? el("span", { class: "stat", text: metaBits.join(" · ") }) : null),
-      el("div", { class: "ranker-head-actions" }, loadBtn)));
+      el("div", { class: "ranker-head-actions" }, loadBtn, makerBtn)));
 
     out.push(el("div", { class: "rec-tier-grid" },
       renderTierCard(mode === "manager" ? "현재 티어 (감독모드)" : "현재 티어 (공식경기)", cur),

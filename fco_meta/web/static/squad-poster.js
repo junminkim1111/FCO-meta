@@ -1,6 +1,7 @@
 import { pixelPhoto, pixelPortrait } from "/static/pixel-portrait.js";
 import { rubberSegment } from "/static/rubber-segment.js";
 import { mountOrb } from "/static/orb.js";
+import { stepProgress } from "/static/step-progress.js";
 
 // 스쿼드 이미지 저장: 시안 고르기 → 꾸미기. 미리보기와 저장 PNG는 같은 1080×1350 캔버스.
 const PAPER = "#f5eddc";
@@ -573,13 +574,12 @@ const TEMPLATES = [
 const PITCH_SWATCHES = ["#80232b", "#1f5f36", "#1d3461", "#26221f"];
 const PAPER_SWATCHES = [PAPER, "#ffffff", "#d9d4c7", "#1c1a18"];
 const ICON = {
-  back: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>',
   close: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>',
   plus: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
 };
 
-// 사진 목록 창 (넥슨 "선수 사진 변경"처럼 기본 제공 1장 + 전체 사진 격자). 포스터 창 밖(스쿼드메이커 화면)에서도 쓴다
-async function openFaceGallery({player: p, chosen, seasons, el, onPick}) {
+// 사진 목록 (넥슨 "선수 사진 변경"처럼 기본 제공 1장 + 전체 사진 격자). 미니페이스온 단계의 오른쪽 칸에 그린다
+async function renderFaceGallery(box, {player: p, chosen, seasons, el, onPick}) {
   const defaultFace = (c) => asset("playersAction", c.sp_id);
   chosen ||= defaultFace(p);
   const tile = (url, label, badge) => {
@@ -588,31 +588,27 @@ async function openFaceGallery({player: p, chosen, seasons, el, onPick}) {
       badge ? el("img", {class: "sp-tile-badge", src: direct(asset("season", badge)), alt: "", onerror() { this.remove(); }}) : null,
       el("span", {class: "sp-tile-tip", text: label}));
     b.ariaPressed = String(url === chosen);
-    b.onclick = () => { gallery.close(); onPick(url); };
+    b.onclick = () => { for (const t of box.querySelectorAll(".sp-tile")) t.ariaPressed = String(t === b); onPick(url); };
     return b;
   };
-  const close = el("button", {type: "button", class: "sp-icon", ariaLabel: "닫기"});
-  close.innerHTML = ICON.close;
-  const all = el("div", {class: "sp-grid"}), count = el("span");
-  const gallery = el("dialog", {class: "sp-gallery", ariaLabel: "미니페이스온 변경"},
-    el("header", {class: "sp-top"}, el("h2", {text: `미니페이스온 변경 · ${p.name}`}), close),
-    el("div", {class: "sp-gallery-body"},
-      el("h3", {text: "기본 제공 사진"}),
-      el("div", {class: "sp-grid"}, tile(defaultFace(p), `${p.season || ""} ${p.name}`.trim(), seasonKey(p.season_img))),
-      el("h3", {}, "전체 사진 ", count), all));
-  close.onclick = () => gallery.close();
-  gallery.onclose = () => gallery.remove();
-  gallery.onclick = (ev) => { if (ev.target === gallery) gallery.close(); };
-  document.body.append(gallery); gallery.showModal();
+  const all = el("div", {class: "sp-grid"}, el("div", {class: "logo-loader sp-loader", ariaLabel: "사진 불러오는 중"})), count = el("span");
+  box.replaceChildren(
+    el("h3", {class: "sp-gallery-name", text: p.name}),
+    el("h3", {text: "기본 제공 사진"}),
+    el("div", {class: "sp-grid"}, tile(defaultFace(p), `${p.season || ""} ${p.name}`.trim(), seasonKey(p.season_img))),
+    el("h3", {}, "전체 사진 ", count), all);
   const list = await seasons(p.sp_id).catch(() => []);
-  if (!gallery.open) return;
+  if (!all.isConnected) return;
   const tiles = list.map((sc) => tile(defaultFace(sc), `${sc.season_full || sc.season || ""} ${p.name}`.trim(), seasonKey(sc.season_img)));
   tiles.push(tile(asset("players", p.pid || p.sp_id % 1000000), `기본 얼굴 ${p.name}`));
-  all.append(...tiles);
+  all.replaceChildren(...tiles);
   count.textContent = `${tiles.length}장`;
 }
 
-export function openSquadPoster({snapshot, el, traitIcons, lineOf, evaluate, seasons}) {
+export function openSquadPoster({snapshot, el, traitIcons, lineOf, evaluate, seasons: fetchSeasons}) {
+  // 시즌 목록은 선수마다 한 번만 받고, 미니페이스온 화면을 열 때 11명 것을 미리 받아 둔다
+  const seasonLists = new Map();
+  const seasons = (id) => { if (!seasonLists.has(id)) seasonLists.set(id, fetchSeasons(id).catch(() => [])); return seasonLists.get(id); };
   const title = snapshot.title || "";
   const caption = title === "스쿼드메이커" ? "" : title;
   const opts = { title, caption, y2kTitle: Y2K_TITLE, pixelName: caption, pixelTitle: PIXEL_TITLE, pixelStyle: "character",
@@ -642,14 +638,18 @@ export function openSquadPoster({snapshot, el, traitIcons, lineOf, evaluate, sea
   }
   const iconBtn = (svg, label) => { const b = el("button", {type: "button", class: "sp-icon", ariaLabel: label}); b.innerHTML = svg; return b; };
 
-  // 위: 제목 줄 (꾸미기 화면에서는 ← 시안 목록)
-  const back = iconBtn(ICON.back, "시안 목록으로"), close = iconBtn(ICON.close, "닫기");
-  const heading = el("h2", {text: "스쿼드 이미지"});
+  // 위: 단계 표시 + 안내 문구. 1 시안 → 2 미니페이스온 → 3 꾸미기·저장
+  const close = iconBtn(ICON.close, "닫기");
+  const steps = stepProgress(["시안 선택", "미니페이스온", "꾸미기·저장"]);
+  const guide = el("p", {class: "sp-guide"});
+  const GUIDES = ["어떤 디자인 시안으로 진행할까요?", "이미지에 들어갈 미니페이스온을 확정해 주세요", "제목과 색을 꾸미고 PNG로 저장하세요"];
+  const show = (i) => { steps.go(i); guide.textContent = GUIDES[i]; };
+  const prevBtn = () => { const b = el("button", {type: "button", class: "sp-save sp-prev", text: "이전"}); b.onclick = goBack; return b; };
   // 시안 목록
   // 시안 목록: 미리 만들어 둔 예시 그림 (내 스쿼드로는 시안을 고른 뒤에 그린다)
   const pick = el("div", {class: "sp-pick"}, ...TEMPLATES.map((t) => {
     const b = el("button", {type: "button", class: "sp-tpl"}, el("img", {src: t.sample, alt: "", width: 1080, height: 1350}), el("b", {text: t.name}));
-    b.onclick = () => faces(t);
+    b.onclick = () => faces(t, b.querySelector("img"));
     return b;
   }));
   // 꾸미기
@@ -708,46 +708,73 @@ export function openSquadPoster({snapshot, el, traitIcons, lineOf, evaluate, sea
   const stage = el("div", {class: "sp-stage"}, canvas, making);
   const editView = el("div", {class: "sp-edit", hidden: true},
     stage,
-    el("aside", {class: "sp-panel"}, fields, el("footer", {class: "sp-foot"}, save)));
+    el("aside", {class: "sp-panel"}, fields, el("footer", {class: "sp-foot"}, prevBtn(), save)));
 
   // 1 시안 목록 → 2 미니페이스온 고르기(내 스쿼드가 포메이션대로 뜬다) → 3 꾸미기
   let chosen = null;
   const slotCards = new Map();
-  const facesView = el("div", {class: "sp-faces", hidden: true});
   const nextBtn = el("button", {type: "button", class: "sp-save", text: "다음"});
   const pitchEl = el("div", {class: "sp-faces-pitch"});
-  facesView.append(el("p", {class: "sp-faces-hint", text: "선수를 눌러 미니페이스온을 바꿔 보세요"}), pitchEl, el("footer", {class: "sp-foot"}, nextBtn));
+  const facePanel = el("div", {class: "sp-fields sp-face-panel"});
+  const emptyPanel = () => facePanel.replaceChildren(el("p", {class: "sp-faces-hint", text: "경기장의 선수를 누르면 여기서 미니페이스온을 바꿀 수 있어요"}));
+  const facesView = el("div", {class: "sp-edit sp-faces", hidden: true},
+    el("div", {class: "sp-stage sp-faces-stage"}, pitchEl),
+    el("aside", {class: "sp-panel"}, facePanel, el("footer", {class: "sp-foot"}, prevBtn(), nextBtn)));
+  // 경기장 사진이 늦게 오면 FCLM 로고 로딩을 덮어 둔다 (0.3초 안에 다 오면 안 보인다)
+  let pending = 0;
+  function settle() {
+    if (!this.dataset.wait) return;
+    delete this.dataset.wait; pending--; pitchEl.classList.toggle("is-loading", pending > 0);
+  }
+  pitchEl.append(el("div", {class: "sp-pitch-loader"}, el("div", {class: "logo-loader", ariaLabel: "미니페이스온 불러오는 중"})));
   const faceUrl = (s) => picks.get(s.index) || asset("playersAction", s.player.sp_id);
   for (const s of snapshot.slots) {
     const [gk, x, y] = [s.code === 0, s.x ?? 50, s.y ?? 50];
-    const img = el("img", {alt: "", onerror() { this.onerror = null; this.src = direct(asset("players", s.player.pid || s.player.sp_id % 1000000)); }});
+    const img = el("img", {alt: "", onload: settle, onerror() { if (this.dataset.fb) return settle.call(this); this.dataset.fb = 1; this.src = direct(asset("players", s.player.pid || s.player.sp_id % 1000000)); }});
     const card = el("button", {type: "button", class: "sp-fc", style: `left:${6 + x * 0.88}%;top:${gk ? 90 : 76 - y * 0.67}%`, ariaLabel: `${s.slot} ${s.player?.name || "빈 자리"}`, disabled: !s.player},
       el("span", {class: "sp-fc-ph"}, s.player ? img : null), el("b", {text: s.player?.name || ""}), el("small", {text: s.slot}));
-    if (s.player) card.onclick = () => openFaceGallery({player: s.player, chosen: faceUrl(s), seasons, el,
-      onPick: (url) => { picks.set(s.index, url); img.src = direct(url); }});
+    if (s.player) card.onclick = () => {
+      for (const c of pitchEl.querySelectorAll(".sp-fc")) c.ariaPressed = String(c === card);
+      renderFaceGallery(facePanel, {player: s.player, chosen: faceUrl(s), seasons, el,
+        onPick: (url) => { picks.set(s.index, url); setFace(img, url); }});
+    };
     slotCards.set(s.index, img);
     pitchEl.append(card);
   }
-  function faces(t) {
-    chosen = t; pick.hidden = true; editView.hidden = true; facesView.hidden = false; back.hidden = false;
-    heading.textContent = "미니페이스온 선택";
-    for (const s of snapshot.slots) if (s.player) slotCards.get(s.index).src = direct(faceUrl(s));
+  function setFace(img, url) {
+    const src = direct(url);
+    if (img.getAttribute("src") === src) return;
+    if (!img.dataset.wait) pending++;
+    img.dataset.wait = 1; delete img.dataset.fb; img.src = src;
+    setTimeout(() => pitchEl.classList.toggle("is-loading", pending > 0), 300);
+  }
+  // 고른 시안 그림이 경기장 자리로 커지며 바뀐다
+  function faces(t, from) {
+    chosen = t; pick.hidden = true; editView.hidden = true; facesView.hidden = false; show(1);
+    for (const s of snapshot.slots) if (s.player) { setFace(slotCards.get(s.index), faceUrl(s)); seasons(s.player.sp_id); }
+    if (!from) return;
+    emptyPanel();
+    const a = from.getBoundingClientRect(), b = pitchEl.getBoundingClientRect();
+    if (!a.width || !b.width || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    pitchEl.animate([{transformOrigin: "0 0", transform: `translate(${a.left - b.left}px, ${a.top - b.top}px) scale(${a.width / b.width}, ${a.height / b.height})`, opacity: .4},
+      {transformOrigin: "0 0", transform: "none", opacity: 1}], {duration: 520, easing: "cubic-bezier(.2, .8, .2, 1)"});
+    facesView.querySelector(".sp-panel").animate([{transform: "translateX(24px)", opacity: 0}, {transform: "none", opacity: 1}],
+      {duration: 360, delay: 220, easing: "cubic-bezier(.2, .8, .2, 1)", fill: "backwards"});
   }
   nextBtn.onclick = () => { facesView.hidden = true; edit(chosen); refreshPhotos(); };
-  back.onclick = () => {
+  function goBack() {
     stopMaking(false);
     if (tpl) { tpl = null; faces(chosen); return; }
-    facesView.hidden = true; pick.hidden = false; back.hidden = true; heading.textContent = "스쿼드 이미지";
-  };
+    facesView.hidden = true; pick.hidden = false; show(0);
+  }
   dialog = el("dialog", {class: "sm-poster", ariaLabel: "스쿼드 이미지 저장"},
-    el("header", {class: "sp-top"}, back, heading, close), pick, facesView, editView);
+    el("header", {class: "sp-top sp-steps"}, steps.el, close), guide, pick, facesView, editView);
   document.body.append(dialog); dialog.showModal();
+  show(0);
   close.onclick = () => dialog.close();
   dialog.onclose = () => { stopMaking(false); dialog.remove(); };
-  back.hidden = true;
   function edit(t) {
-    tpl = t; pick.hidden = true; editView.hidden = false; back.hidden = false;
-    heading.textContent = t.name;
+    tpl = t; pick.hidden = true; editView.hidden = false; show(2);
     fields.replaceChildren(...sections[t.id], status);
     startMaking();
   }

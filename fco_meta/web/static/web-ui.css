@@ -396,7 +396,7 @@
 
   .ranker-head { justify-content: space-between; align-items: center; }
   .ranker-title { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; min-width: 0; }
-  .ranker-head-actions { flex: none; }
+  .ranker-head-actions { flex: none; display: flex; gap: 6px; }
   .ranker-load-btn { padding: 6px 11px; font-size: 12px; font-weight: 600; border-radius: 8px;
                      background: rgba(96, 165, 250, .16); color: #93c5fd; border: 1px solid rgba(96, 165, 250, .35); }
   @media (hover: hover) { .ranker-load-btn:hover { opacity: 1; background: rgba(96, 165, 250, .24); } }
@@ -1512,7 +1512,9 @@
   .dm-box {
     position: absolute; left: 0; top: 0; width: 100%; height: var(--dm-h, 32px); overflow: hidden; z-index: 10;
     background: var(--field); border: 1px solid var(--line-strong); border-radius: 6px;
+    transition: border-color .22s, box-shadow .22s; /* 닫힐 때 그림자·테두리가 한 번에 끊기지 않고 서서히 빠지게 (전엔 포메이션 메뉴에만 있었다) */
   }
+  .dm:not(.is-open) .dm-opt { will-change: auto; }
   .dm.is-open .dm-box { z-index: 30; background: var(--tip-bg); box-shadow: 0 16px 36px rgba(0, 0, 0, .42); }
   .dm-floating { position: fixed; z-index: 60; }
   .dm-floating.dm-right .dm-box { left: auto; right: 0; }
@@ -1546,7 +1548,6 @@
   .dm-opt.on { color: var(--sm-point); background: color-mix(in srgb, var(--sm-point) 13%, transparent); }
   .dm:not(.is-open) .dm-list { pointer-events: none; }
   .sm-fm-menu .dm-head { font-variant-numeric: tabular-nums; }
-  .sm-fm-menu .dm-box { transition: border-color .22s, box-shadow .22s; }
   .sm-fm-menu.is-fm-changed .dm-box { border-color: var(--sm-point); box-shadow: 0 0 0 2px color-mix(in srgb, var(--sm-point) 28%, transparent); }
 
 
@@ -2529,13 +2530,42 @@
 }
 
 /* 스쿼드 이미지 2단계: 내 스쿼드를 포메이션대로 보여 주고 미니페이스온을 고른다 */
-.sp-faces { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; gap: 12px; padding-top: 16px; }
-.sp-faces[hidden] { display: none; }
-.sp-faces-hint { margin: 0; font-size: 14px; color: var(--muted); }
-.sp-faces-pitch { position: relative; flex: 1; min-height: 0; aspect-ratio: 68 / 76; max-width: min(100%, 600px); background: repeating-linear-gradient(#2b7a3d 0 12.5%, #26703a 12.5% 25%); border: 2px solid rgba(255, 255, 255, .35); border-radius: 12px; overflow: hidden; }
+.sp-faces-stage { display: grid; place-items: center; }
+.sp-faces-hint { margin: auto 0; font-size: 14px; line-height: 1.6; color: var(--muted); text-align: center; }
+.sp-face-panel { gap: 0; padding-top: 12px; } .sp-face-panel .sp-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.sp-face-panel h3 { margin: 16px 0 8px; font-size: 13px; font-weight: 600; } .sp-face-panel h3 span { color: var(--muted); font-weight: 500; }
+.sp-gallery-name { font-size: 15px !important; }
+.sp-loader { grid-column: 1 / -1; width: 120px; margin: 24px auto; }
+.sp-pitch-loader { position: absolute; inset: 0; z-index: 2; display: grid; place-items: center; background: rgba(15, 16, 19, .55); opacity: 0; pointer-events: none; transition: opacity .2s; }
+.sp-pitch-loader .logo-loader { width: 40%; }
+.sp-faces-pitch.is-loading .sp-pitch-loader { opacity: 1; }
+.sp-fc[aria-pressed=true] .sp-fc-ph { outline-color: var(--sm-point); }
+.sp-steps { height: auto; padding: 14px 12px 10px 20px; }
+.sp-steps .stp { flex: 1; max-width: 420px; margin: 0 auto; padding-left: 32px; }
+.sp-guide { margin: 0; padding: 20px 20px 4px; text-align: center; color: var(--text); font: 800 clamp(20px, 3vw, 30px)/1.2 var(--font-display); word-break: keep-all; }
+/* 스쿼드 이미지 창은 구분선 없이 */
+.sm-poster .sp-top, .sm-poster .sp-panel, .sm-poster .sp-foot { border: 0; }
+.sp-faces { grid-template-columns: minmax(0, 1fr) 420px; }
+.sm-poster .sp-stage { background: none; }
+.sp-faces .sp-stage { padding: 24px 12px 24px 40px; }
+.sp-faces .sp-panel { padding-right: 20px; }
+.sp-faces .sp-face-panel .sp-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 760px) { .sp-faces { grid-template-columns: 1fr; } .sp-faces .sp-stage { padding: 12px; } .sp-faces .sp-panel { padding-right: 0; } }
+.sp-foot:has(.sp-prev) { display: flex; gap: 8px; }
+.sp-prev { flex: 0 0 35%; color: var(--text); background: var(--panel-strong); }
+/* 단계 표시 (step-progress.js) */
+.stp-track { position: relative; height: 28px; margin: 0 14px; }
+.stp-track::before { content: ""; position: absolute; left: 0; right: 0; top: 12px; height: 4px; border-radius: 2px; background: var(--panel-strong); }
+.stp-bar { position: absolute; left: 0; top: 12px; height: 4px; border-radius: 2px; background: var(--sm-point); }
+.stp-dot { position: absolute; top: 0; width: 28px; height: 28px; margin-left: -14px; border-radius: 50%; background: var(--panel-strong); color: var(--muted); display: grid; place-items: center; font-size: 12px; font-weight: 700; will-change: transform; }
+.stp-dot b { position: absolute; font-weight: inherit; }
+.stp-dot svg { position: absolute; width: 14px; height: 14px; fill: none; stroke: var(--sm-point-ink, #fff); stroke-width: 2.8; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 22; stroke-dashoffset: 22; }
+.stp-names { position: relative; height: 16px; margin: 6px 14px 0; }
+.stp-names span { position: absolute; top: 0; transform: translateX(-50%); font-size: 12px; color: var(--muted); white-space: nowrap; transition: color .3s; }
+.stp-names span.on { color: var(--text); }
+.sp-faces-pitch { position: relative; height: 100%; max-height: 640px; aspect-ratio: 68 / 76; max-width: 100%; background: repeating-linear-gradient(#2b7a3d 0 12.5%, #26703a 12.5% 25%); border: 2px solid rgba(255, 255, 255, .35); border-radius: 12px; overflow: hidden; }
 .sp-fc { position: absolute; translate: -50% -50%; opacity: 1; display: grid; justify-items: center; gap: 2px; width: 22%; padding: 0; border: 0; background: none; color: #fff; font: inherit; cursor: pointer; text-shadow: 0 1px 3px rgba(0, 0, 0, .8); }
 .sp-fc-ph { width: 56%; aspect-ratio: 1; border-radius: 50%; overflow: hidden; background: #1b1c21; outline: 2px solid transparent; transition: outline-color .15s, transform .15s; }
 .sp-fc-ph img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .sp-fc:hover .sp-fc-ph, .sp-fc:focus-visible .sp-fc-ph { outline-color: var(--accent); transform: scale(1.06); }
 .sp-fc b { font-size: 12px; font-weight: 650; white-space: nowrap; } .sp-fc small { font-size: 11px; opacity: .85; }
-.sp-faces .sp-foot { width: 100%; box-sizing: border-box; margin-top: auto; border-top: 1px solid var(--line); }

@@ -37,7 +37,7 @@ from .crawler.dailychart import ChartResult, collect_recent
 from .crawler.teamcolors import TeamColorCatalog
 from .market.details import DEFAULT_CARDS, DetailResult, refresh_card_details
 from .market.refresh import DEFAULT_PLAYERS, MAX_REQUESTS, RefreshResult, refresh_used_prices
-from .market.storage import SCHEMA as MARKET_SCHEMA
+from .market.storage import ensure_market_schema
 from .openapi import CallBudget, NexonOpenApiClient
 from .pipeline import FormationTable, PipelineStore, SquadCollector, select_top_targets
 from .pipeline.ranker_stats import (
@@ -363,7 +363,7 @@ def status_lines(db: Path, mode: str = "1vs1", top: int = DEFAULT_TOP) -> list[s
             lines.append("포메이션별 스쿼드(전체 랭커): " + ", ".join(f"{f} {n}/{t}명" for f, n, t in by_formation))
         else:
             lines.append("집계 없음 → 스쿼드 수집 후 python -m fco_meta.analytics build")
-        conn.executescript(MARKET_SCHEMA)  # 아직 안 받은 DB에서도 개수를 세도록
+        ensure_market_schema(conn)  # 아직 안 받은 DB에서도 개수를 세도록
         ensure_ranker_stats_schema(conn)
         cards, priced, detailed, pairs = conn.execute(
             "SELECT (SELECT COUNT(*) FROM card), (SELECT COUNT(DISTINCT spid) FROM card_price),"

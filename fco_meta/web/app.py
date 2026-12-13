@@ -20,16 +20,17 @@ from contextlib import asynccontextmanager, closing, contextmanager
 from datetime import datetime
 from urllib.parse import urlsplit
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import anyio
 import httpx
 
 from ..chatbot import research
-from fastapi import FastAPI, Header, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from fastapi.testclient import TestClient
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field
 
@@ -65,6 +66,7 @@ from .squadfeed import FeedError, SLOTS, attached_view, panel_snapshot, recorded
 from .squad_maker import (
     apply_partial_lineup,
     apply_squad_edit,
+    card_other_seasons,
     enrich_cards as enrich_squad_cards,
     ensure_edit_cards_cached,
     format_attached_for_squad_maker,
@@ -106,6 +108,13 @@ DEEPSEEK_BASE_URL = "https://apis.opengateway.ai/v1"
 LONG_DEADLINE = 360.0  # 모델로 답하는 질문의 대기 상한(초)
 WRAP_UP_AFTER = 300.0  # 이만큼 지나면 더 부르지 않고 생각도 끈 채 지금까지의 결과로 답을 쓴다
 WARM_FORMATIONS, WARM_TEAM_COLORS = 15, 20  # 서버가 켜질 때 미리 계산할 상세 (화면의 더보기 범위와 같게)
+# 다른 탭을 처음 열 때 화면이 보내는 기본 조회 (같은 주소로 불러 같은 캐시 키에 담는다)
+WARM_URLS = (
+    "/api/rankers?mode=official&page=1&size=12&sort_by=rank&order=asc",
+    "/api/squad-maker/meta",
+    "/api/squad-maker/cards?sort=ovr&grade=8&limit=30",
+    "/api/efficiency/upgrade?grade=7&sale_type=pc&top_class=true&coupon=40&sort=return_rate&min_price=1000000&limit=30",
+)
 FEEDBACK_PER_HOUR = 60  # 👍/👎: 한 사람이 1시간에
 VISIT_PER_HOUR = 120  # 방문 기록: 한 IP가 1시간에 (UA를 바꿔 가며 기록을 늘리는 것을 막는다)
 TEAM_PER_HOUR = 20  # @닉네임 팀 불러오기: 한 사람이 1시간에 (넥슨 API 4~5회씩)
@@ -709,6 +718,27 @@ class FeedRequest(BaseModel):
     id: str = Field(pattern=r"^[0-9a-f]{12}$")  # 스쿼드를 답한 질문의 기록 id
 
 
+class CardFilters(BaseModel):
+    """스쿼드메이커 카드 검색 필터 (로컬 DB·실시간 데이터센터 검색 공용 쿼리 인자)."""
+
+    q: str = Field(default="", max_length=40)
+    position: str = Field(default="", max_length=12)
+    season: str = Field(default="", max_length=24)
+    team_color: str = Field(default="", max_length=40)
+    min_salary: int | None = Field(default=None, ge=1, le=99)
+    max_salary: int | None = Field(default=None, ge=1, le=99)
+    min_ovr: int | None = Field(default=None, ge=1, le=200)
+    max_ovr: int | None = Field(default=None, ge=1, le=200)
+    weak_foot: int | None = Field(default=None, ge=1, le=5)
+    skill_moves: int | None = Field(default=None, ge=1, le=5)
+    body_type: str = Field(default="", max_length=20)
+    min_height: int | None = Field(default=None, ge=100, le=230)
+    max_height: int | None = Field(default=None, ge=100, le=230)
+    trait: str = Field(default="", max_length=30)
+    sort: Literal["ovr", "popular", "salary_asc", "price_desc", "price_asc"] = "ovr"
+    grade: int = Field(default=8, ge=1, le=13)
+
+
 class TeamRequest(BaseModel):
     nickname: str = Field(min_length=1, max_length=30)
     session_id: str | None = Field(default=None, max_length=64)
@@ -1260,6 +1290,9 @@ def create_app(
                 tool("get_formation_overview", {"formation": f["formation"], "mode": "manager"})
             for c in manager_colors[:5]:
                 tool("get_team_color_overview", {"team_color": c["team_color"], "mode": "manager"})
+            client = TestClient(app)
+            for url in WARM_URLS:
+                client.get(url)
         except Exception:
             log.exception("warming the page cache failed")
 
@@ -2294,22 +2327,7 @@ def create_app(
 
     @app.get("/api/squad-maker/cards")
     def api_squad_maker_cards(
-        q: str = Query(default="", max_length=40),
-        position: str = Query(default="", max_length=12),
-        season: str = Query(default="", max_length=24),
-        team_color: str = Query(default="", max_length=40),
-        min_salary: int | None = Query(default=None, ge=1, le=99),
-        max_salary: int | None = Query(default=None, ge=1, le=99),
-        min_ovr: int | None = Query(default=None, ge=1, le=200),
-        max_ovr: int | None = Query(default=None, ge=1, le=200),
-        weak_foot: int | None = Query(default=None, ge=1, le=5),
-        skill_moves: int | None = Query(default=None, ge=1, le=5),
-        body_type: str = Query(default="", max_length=20),
-        min_height: int | None = Query(default=None, ge=100, le=230),
-        max_height: int | None = Query(default=None, ge=100, le=230),
-        trait: str = Query(default="", max_length=30),
-        sort: Literal["ovr", "popular", "salary_asc", "price_desc", "price_asc"] = Query(default="ovr"),
-        grade: int = Query(default=8, ge=1, le=13),
+        f: Annotated[CardFilters, Depends()],  # Query() 모델은 유일한 쿼리 인자일 때만 풀린다 (limit 등이 함께 있어 422)
         limit: int = Query(default=30, ge=1, le=60),
         include_cache: bool = Query(default=True),
     ) -> dict[str, Any]:
@@ -2318,48 +2336,19 @@ def create_app(
         return cached_query(
             "api_squad_maker_cards",
             {
-                "q": q.strip().lower(),
-                "position": position.strip().upper(),
-                "season": season.strip().lower(),
-                "team_color": team_color.strip().lower(),
-                "min_salary": min_salary,
-                "max_salary": max_salary,
-                "min_ovr": min_ovr,
-                "max_ovr": max_ovr,
-                "weak_foot": weak_foot,
-                "skill_moves": skill_moves,
-                "body_type": body_type.strip(),
-                "min_height": min_height,
-                "max_height": max_height,
-                "trait": trait.strip(),
-                "sort": sort,
-                "grade": grade,
+                **f.model_dump(),
+                "q": f.q.strip().lower(),
+                "position": f.position.strip().upper(),
+                "season": f.season.strip().lower(),
+                "team_color": f.team_color.strip().lower(),
+                "body_type": f.body_type.strip(),
+                "trait": f.trait.strip(),
                 "limit": limit,
                 "include_cache": include_cache,
                 "cv": live_cache.version if include_cache else 0,
             },
             lambda: {
-                "cards": search_squad_maker_cards(
-                    conn,
-                    q=q,
-                    position=position,
-                    season=season,
-                    team_color=team_color,
-                    min_salary=min_salary,
-                    max_salary=max_salary,
-                    min_ovr=min_ovr,
-                    max_ovr=max_ovr,
-                    weak_foot=weak_foot,
-                    skill_moves=skill_moves,
-                    body_type=body_type,
-                    min_height=min_height,
-                    max_height=max_height,
-                    trait=trait,
-                    sort=sort,
-                    grade=grade,
-                    limit=limit,
-                    live_cache=cache_arg,
-                )
+                "cards": search_squad_maker_cards(conn, **f.model_dump(), limit=limit, live_cache=cache_arg)
             },
         )
 
@@ -2375,6 +2364,15 @@ def create_app(
         if out is None:
             raise HTTPException(status_code=404, detail="선수 카드 정보를 찾지 못했어요.")
         return out
+
+    @app.get("/api/squad-maker/seasons/{spid}")
+    def api_squad_maker_seasons(spid: int) -> list[dict[str, Any]]:
+        """같은 선수의 다른 시즌 카드만 (스쿼드 이미지의 미니페이스온 목록). 상세 스탯을 넥슨에서 받지 않아 빠르다."""
+        return cached_query(
+            "api_squad_maker_seasons",
+            {"pid": spid % 1_000_000, "cv": live_cache.version},
+            lambda: card_other_seasons(conn, spid % 1_000_000, live_cache=live_cache),
+        )
 
     @app.post("/api/squad-maker/evaluate")
     def api_squad_maker_evaluate(body: dict[str, Any]) -> dict[str, Any]:
@@ -2395,45 +2393,17 @@ def create_app(
     @app.get("/api/squad-maker/cards/live")
     def api_squad_maker_cards_live(
         request: Request,
-        q: str = Query(default="", max_length=40),
-        position: str = Query(default="", max_length=12),
-        season: str = Query(default="", max_length=24),
-        team_color: str = Query(default="", max_length=40),
-        min_salary: int | None = Query(default=None, ge=1, le=99),
-        max_salary: int | None = Query(default=None, ge=1, le=99),
-        min_ovr: int | None = Query(default=None, ge=1, le=200),
-        max_ovr: int | None = Query(default=None, ge=1, le=200),
-        weak_foot: int | None = Query(default=None, ge=1, le=5),
-        skill_moves: int | None = Query(default=None, ge=1, le=5),
-        body_type: str = Query(default="", max_length=20),
-        min_height: int | None = Query(default=None, ge=100, le=230),
-        max_height: int | None = Query(default=None, ge=100, le=230),
-        trait: str = Query(default="", max_length=30),
-        sort: Literal["ovr", "popular", "salary_asc", "price_desc", "price_asc"] = Query(default="ovr"),
-        grade: int = Query(default=8, ge=1, le=13),
+        f: Annotated[CardFilters, Depends()],  # Query() 모델은 유일한 쿼리 인자일 때만 풀린다 (limit 등이 함께 있어 422)
         limit: int = Query(default=30, ge=1, le=50),
         force_refresh: bool = Query(default=False),
     ) -> dict[str, Any]:
         """로컬 DB에 없는 카드까지 넥슨 데이터센터에서 실시간 검색 + 사이드카 캐시 저장."""
         if not trial_id(request):
             beta_id(request)
-        pos_up = position.strip().upper()
-        has_filter = any((
-            q.strip(),
-            season.strip(),
-            team_color.strip(),
-            pos_up not in ("", "ALL"),
-            min_salary is not None,
-            max_salary is not None,
-            min_ovr is not None,
-            max_ovr is not None,
-            weak_foot is not None,
-            skill_moves is not None,
-            body_type.strip(),
-            min_height is not None,
-            max_height is not None,
-            trait.strip(),
-        ))
+        has_filter = f.position.strip().upper() not in ("", "ALL") or any(
+            v.strip() if isinstance(v, str) else v is not None
+            for v in f.model_dump(exclude={"position", "sort", "grade"}).values()
+        )
         if not has_filter:
             raise HTTPException(status_code=400, detail="검색어 또는 필터를 하나 이상 입력해 주세요.")
 
@@ -2445,22 +2415,7 @@ def create_app(
         try:
             cards = search_datacenter_live(
                 conn,
-                q=q,
-                season=season,
-                position=position,
-                team_color=team_color,
-                min_salary=min_salary,
-                max_salary=max_salary,
-                min_ovr=min_ovr,
-                max_ovr=max_ovr,
-                weak_foot=weak_foot,
-                skill_moves=skill_moves,
-                body_type=body_type,
-                min_height=min_height,
-                max_height=max_height,
-                trait=trait,
-                sort=sort,
-                grade=grade,
+                **f.model_dump(),
                 limit=limit,
                 db_lock=lock,
                 live_cache=live_cache,
@@ -3322,12 +3277,7 @@ class _SquadMakerTools(_LockedTools):
         self.turn_updates: list[dict[str, Any]] = []
         self.last_db_wait_ms: float | None = None
 
-    @contextmanager
-    def _db_lock(self):
-        started = time.perf_counter()
-        with self.lock:
-            self.last_db_wait_ms = round((time.perf_counter() - started) * 1000, 2)
-            yield
+    _db_lock = _SessionTools._db_lock
 
     def run(self, name: str, tool_input: dict[str, Any]) -> tuple[str, bool]:
         self.last_db_wait_ms = None

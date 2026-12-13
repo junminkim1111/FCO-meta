@@ -1228,46 +1228,8 @@ def hydrate_card_details(
     return hydrated
 
 
-def squad_maker_card_detail(
-    conn: sqlite3.Connection,
-    spid: int,
-    *,
-    live_cache: LiveCardCache | None = None,
-) -> dict[str, Any] | None:
-    """Full stats, profile, 1..13 grade prices, and same-player other seasons for Squad Maker inspector."""
-    sp_int = int(spid)
-    enriched = enrich_cards(conn, [sp_int], live_cache=live_cache)
-    info = enriched.get(sp_int)
-    if not info:
-        return None
-    card_data = materialize_card(info, grade=_pick_default_grade(info))
-    detail_extra: dict[str, Any] = {
-        "birth": None,
-        "reputation": None,
-        "summary": {},
-        "stats": {},
-    }
-    try:
-        row = conn.execute(
-            "SELECT birth, reputation, summary, stats FROM card_detail WHERE spid = ?",
-            (sp_int,),
-        ).fetchone()
-        if row:
-            detail_extra = {
-                "birth": row[0],
-                "reputation": row[1],
-                "summary": json.loads(row[2] or "{}"),
-                "stats": json.loads(row[3] or "{}"),
-            }
-    except (sqlite3.OperationalError, ValueError):
-        pass
-
-    if live_cache is not None and not detail_extra.get("stats"):
-        cached_extra = live_cache.get_detail_extra(sp_int)
-        if cached_extra:
-            detail_extra = cached_extra
-
-    pid = int(info["pid"])
+def card_other_seasons(conn: sqlite3.Connection, pid: int, *, live_cache: LiveCardCache | None = None) -> list[dict[str, Any]]:
+    """같은 선수(pid)의 다른 시즌 카드 (최대 25장, OVR 높은 순). DB만 읽어서 빠르다."""
     alt_ids: list[int] = []
     seen_alt: set[int] = set()
 
@@ -1313,6 +1275,48 @@ def squad_maker_card_detail(
             )
         )
         other_seasons = other_seasons[:25]
+    return other_seasons
+
+def squad_maker_card_detail(
+    conn: sqlite3.Connection,
+    spid: int,
+    *,
+    live_cache: LiveCardCache | None = None,
+) -> dict[str, Any] | None:
+    """Full stats, profile, 1..13 grade prices, and same-player other seasons for Squad Maker inspector."""
+    sp_int = int(spid)
+    enriched = enrich_cards(conn, [sp_int], live_cache=live_cache)
+    info = enriched.get(sp_int)
+    if not info:
+        return None
+    card_data = materialize_card(info, grade=_pick_default_grade(info))
+    detail_extra: dict[str, Any] = {
+        "birth": None,
+        "reputation": None,
+        "summary": {},
+        "stats": {},
+    }
+    try:
+        row = conn.execute(
+            "SELECT birth, reputation, summary, stats FROM card_detail WHERE spid = ?",
+            (sp_int,),
+        ).fetchone()
+        if row:
+            detail_extra = {
+                "birth": row[0],
+                "reputation": row[1],
+                "summary": json.loads(row[2] or "{}"),
+                "stats": json.loads(row[3] or "{}"),
+            }
+    except (sqlite3.OperationalError, ValueError):
+        pass
+
+    if live_cache is not None and not detail_extra.get("stats"):
+        cached_extra = live_cache.get_detail_extra(sp_int)
+        if cached_extra:
+            detail_extra = cached_extra
+
+    other_seasons = card_other_seasons(conn, int(info["pid"]), live_cache=live_cache)
 
     return {
         **card_data,

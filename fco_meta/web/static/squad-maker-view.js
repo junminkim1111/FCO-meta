@@ -2596,7 +2596,7 @@ export function mountSquadMakerView(container, deps) {
         method: "POST", headers: { "Content-Type": "application/json", ...betaHeaders() },
         body: JSON.stringify({ ...snapshot, adap: 5 }),
       }),
-      seasons: async (id) => (await api(`/api/squad-maker/card/${id}`)).other_seasons || [],
+      seasons: (id) => api(`/api/squad-maker/seasons/${id}`),
     });
   }
 
@@ -2672,8 +2672,10 @@ export function mountSquadMakerView(container, deps) {
       }
       if (hintEl) hintEl.textContent = "";
       onDone?.(res);
+      return "";
     } catch (err) {
       if (hintEl) { hintEl.className = "sm-pop-hint error"; hintEl.textContent = err.message || "팀을 찾지 못했어요."; }
+      return err.message || "팀을 찾지 못했어요."; // 성공이면 "", 실패면 이유
     }
   }
 
@@ -3193,6 +3195,15 @@ export function mountSquadMakerView(container, deps) {
       ensureMeta();
       renderSquadSide();
       if (!chatOpen && !searchResults.length) runSearch();
+    },
+    // 랭킹·전적검색에서 "스쿼드메이커로 보내기": @구단주 불러오기와 같은 길. 성공이면 "", 실패면 이유
+    async importTeam(nickname, mode) {
+      await ensureMeta();
+      return loadTeamIntoSquadMaker(`@${nickname}`, mode, {
+        onDone: (res) => streamer.addStaticTurn({
+          aiText: `${res.mention || "@" + nickname} 스쿼드(${res.formation || state.formation})를 불러왔어요. 바꿀 자리나 조건을 말씀해 주세요.`,
+        }),
+      });
     },
     applyExternalView(view) {
       const nextFm = view?.formation && meta.formations?.[view.formation] ? view.formation : state.formation;

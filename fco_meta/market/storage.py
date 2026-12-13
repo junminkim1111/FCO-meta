@@ -77,12 +77,44 @@ CREATE TABLE IF NOT EXISTS card_detail (
     nation      TEXT                    -- 국적 (국가 팀컬러 소속)
 );
 
-CREATE VIEW IF NOT EXISTS card_price_latest AS
-SELECT p.spid, p.grade, p.price, p.fetched_at
-FROM card_price p
-JOIN (SELECT spid, grade, MAX(fetched_at) AS fetched_at FROM card_price GROUP BY spid, grade) last
-  USING (spid, grade, fetched_at);
+-- 카드·강화별 가장 최근 수집 가격. card_price에 넣을 때 트리거가 갱신한다
+-- (예전엔 뷰라서 카드 한 장을 찾을 때도 card_price 전체를 GROUP BY 했다)
+CREATE TABLE IF NOT EXISTS card_price_latest (
+    spid       INTEGER NOT NULL,
+    grade      INTEGER NOT NULL,
+    price      INTEGER,
+    fetched_at TEXT NOT NULL,
+    PRIMARY KEY (spid, grade)
+);
+
+CREATE TRIGGER IF NOT EXISTS card_price_latest_sync AFTER INSERT ON card_price
+BEGIN
+    INSERT INTO card_price_latest (spid, grade, price, fetched_at) VALUES (NEW.spid, NEW.grade, NEW.price, NEW.fetched_at)
+    ON CONFLICT (spid, grade) DO UPDATE SET price = excluded.price, fetched_at = excluded.fetched_at
+    WHERE excluded.fetched_at >= card_price_latest.fetched_at;
+END;
+
+CREATE TRIGGER IF NOT EXISTS card_price_latest_sync_update AFTER UPDATE ON card_price
+BEGIN
+    INSERT INTO card_price_latest (spid, grade, price, fetched_at) VALUES (NEW.spid, NEW.grade, NEW.price, NEW.fetched_at)
+    ON CONFLICT (spid, grade) DO UPDATE SET price = excluded.price, fetched_at = excluded.fetched_at
+    WHERE excluded.fetched_at >= card_price_latest.fetched_at;
+END;
 """
+
+
+def ensure_market_schema(conn: sqlite3.Connection) -> None:
+    """Create the market tables; turns the old card_price_latest view into the table and fills it once."""
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'view' AND name = 'card_price_latest'").fetchone():
+        conn.execute("DROP VIEW card_price_latest")
+    fresh = not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'card_price_latest'").fetchone()
+    conn.executescript(SCHEMA)
+    if fresh:  # SQLite는 MAX()와 함께 고른 열을 그 최대 행에서 가져온다
+        conn.execute(
+            "INSERT INTO card_price_latest (spid, grade, price, fetched_at)"
+            " SELECT spid, grade, price, MAX(fetched_at) FROM card_price GROUP BY spid, grade"
+        )
+        conn.commit()
 
 
 def _now() -> str:
@@ -95,7 +127,7 @@ class MarketStorage:
     def __init__(self, path: Path | str):
         self.conn = sqlite3.connect(str(path))
         self.conn.row_factory = sqlite3.Row
-        self.conn.executescript(SCHEMA)
+        ensure_market_schema(self.conn)
         if "nation" not in {r[1] for r in self.conn.execute("PRAGMA table_info(card_detail)")}:
             self.conn.execute("ALTER TABLE card_detail ADD COLUMN nation TEXT")
             self.conn.commit()

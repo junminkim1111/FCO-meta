@@ -876,8 +876,9 @@ function rankerMenu(nickname, label, rm, cls = "caption-link") {
   const btn = el("button", { type: "button", class: cls, text: label, ariaHasPopup: "menu", ariaExpanded: "false" });
   const record = el("button", { type: "button", role: "menuitem", text: "전적검색" });
   const attach = el("button", { type: "button", role: "menuitem", text: "스쿼드 첨부" });
+  const toMaker = el("button", { type: "button", role: "menuitem", text: "스쿼드메이커로 보내기" });
   const copy = el("button", { type: "button", role: "menuitem", text: "구단주명 복사" });
-  const menu = el("div", { class: "who-menu", role: "menu", hidden: true }, record, attach, copy);
+  const menu = el("div", { class: "who-menu", role: "menu", hidden: true }, record, attach, toMaker, copy);
   const close = () => {
     menu.hidden = true; btn.setAttribute("aria-expanded", "false");
     removeEventListener("pointerdown", outside); removeEventListener("keydown", onKey);
@@ -899,6 +900,9 @@ function rankerMenu(nickname, label, rm, cls = "caption-link") {
     // 메뉴 전체(전적검색·스쿼드 첨부)가 하나의 원이 되어 돈다 → 성공하면 초록 알약을 잠깐 보여 주고 닫는다 (실패면 그대로 둔다)
     const ok = await attachRankerTeam(nickname, rm, menu, { circle: 36 });
     if (ok) setTimeout(close, 1400);
+  });
+  toMaker.addEventListener("click", async () => {
+    if (await sendToSquadMaker(nickname, rm, menu, { circle: 36 })) close();
   });
   const wrap = el("span", { class: "who-wrap" }, btn, menu);
   return wrap;
@@ -1099,6 +1103,19 @@ async function attachRankerTeam(nickname, rm, btn, { circle } = {}) {
     lb.fail("연결 오류");
     return false;
   }
+}
+
+// 랭커 스쿼드를 스쿼드메이커 캔버스로 불러오고 그 화면으로 넘어간다
+async function sendToSquadMaker(nickname, rm, btn, { circle } = {}) {
+  if (!nickname) return false;
+  const lb = loadingButton(btn, { circle });
+  if (!lb.start()) return false;
+  const error = await navViews["squad-maker"].importTeam(nickname, rm);
+  if (error) { btn.title = error; lb.fail("불러오기 실패"); return false; }
+  btn.title = "";
+  lb.done("보냄", { iconOnly: true });
+  setNavView("squad-maker");
+  return true;
 }
 
 async function showDetail(name, rm = rankMode, { closePanels = true } = {}) {
@@ -2345,7 +2362,7 @@ for (const [rm, f] of Object.entries(FACES)) {
 // --- 사이드바 네비게이션 + 왼쪽 칸 뷰 전환 (홈 / 전적검색 / 편의 기능 / 효율) ---
 const sharedDeps = {
   api, el, pct, toEok, plain, tile, pitch, photo, IMG,
-  renderSparkline, attachRankerTeam, rankerMenu, TIER_SHORT,
+  renderSparkline, attachRankerTeam, sendToSquadMaker, rankerMenu, TIER_SHORT,
 };
 Object.assign(navViews, {
   record: mountRecordView($("view-record"), {
