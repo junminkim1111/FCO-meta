@@ -1760,6 +1760,7 @@
   .sm-tool-pair .dm-label svg { width: 16px; height: 16px; } /* 옆 되돌리기·삭제 아이콘과 같은 크기 */
   .sm-save-menu .dm-label { align-items: center; gap: 6px; } /* ⤓ 저장 ≡ — 위 포메이션 칸과 같은 모양 */
   .sm-save-menu .dm-label svg { flex: none; color: var(--muted); }
+  .sm-set-label { display: inline-flex; align-items: center; gap: 6px; }
   .sm-set-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 34px; padding: 0 4px 0 10px;
     font-size: 13px; font-weight: 700; color: var(--text); cursor: pointer; opacity: 0; will-change: transform, opacity; }
   .squish-switch { position: relative; flex: none; width: var(--ss-w); height: var(--ss-h); padding: 0; border: 0; border-radius: 999px;
@@ -2467,6 +2468,10 @@
                     background: var(--sm-chat-surface); border: 1px solid var(--sm-chat-border); box-shadow: var(--sm-chat-shadow); }
   .sm-confirm-title { margin: 0 0 var(--sm-s2); font-size: 15px; font-weight: 700; }
   .sm-confirm-desc { margin: 0 0 var(--sm-s3); font-size: 12.5px; color: var(--muted); word-break: keep-all; }
+  .sp-warn .sm-confirm-box { width: min(440px, calc(100% - 32px)); padding: 32px 28px 28px; border-radius: 24px; }
+  .sp-warn .sm-confirm-title { font-size: 20px; margin-bottom: 10px; }
+  .sp-warn .sm-confirm-desc { font-size: 15px; margin-bottom: 24px; }
+  .sp-warn .sm-confirm-row button { height: 48px; font-size: 15px; }
   .sm-confirm-row { display: flex; gap: var(--sm-s2); }
   .sm-confirm-row button { flex: 1; height: 38px; border-radius: 999px; font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; border: 0; }
   .sm-confirm-row .sm-confirm-no { background: #f3f4f6; color: #17171a; } /* 취소: 하얀색 */
@@ -2524,7 +2529,7 @@
 .sp-icon:hover { background: var(--panel-strong); color: var(--text); }
 .sp-pick { flex: 1; min-height: 0; overflow: auto; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); justify-content: center; align-content: safe center; gap: 24px; padding: 32px 40px; }
 .sp-tpl { display: grid; gap: 4px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.sp-tpl img { display: block; width: 100%; height: auto; aspect-ratio: 4 / 5; margin-bottom: 12px; border-radius: 12px; background: var(--panel); outline: 1px solid var(--line); outline-offset: 0; transition: outline-color .15s, transform .2s cubic-bezier(.2, .8, .2, 1); }
+.sp-tpl img { display: block; width: 100%; height: auto; aspect-ratio: 4 / 5; margin-bottom: 18px; border-radius: 12px; background: var(--panel); outline: 1px solid var(--line); outline-offset: 0; transition: outline-color .15s, transform .2s cubic-bezier(.2, .8, .2, 1); }
 .sp-tpl:hover img { outline-color: rgba(255, 255, 255, .32); transform: translateY(-2px); }
 .sp-tpl:focus-visible { outline: none; } .sp-tpl:focus-visible img { outline: 2px solid var(--accent); outline-offset: 2px; }
 .sp-tpl b { font-size: 15px; font-weight: 600; }
@@ -2604,7 +2609,7 @@
 .sp-fc[aria-pressed=true] .sp-fc-ph { outline-color: var(--sm-point); }
 .sp-steps { height: auto; padding: 14px 12px 10px 20px; }
 .sp-steps .stp { flex: 1; max-width: 420px; margin: 0 auto; padding-left: 32px; }
-.sp-guide { margin: 0; padding: 20px 20px 4px; text-align: center; color: var(--text); font: 800 clamp(20px, 3vw, 30px)/1.2 var(--font-display); word-break: keep-all; }
+.sp-guide { margin: 0; padding: 28px 20px 4px; text-align: center; color: var(--text); font: 800 clamp(20px, 3vw, 30px)/1.2 var(--font-display); word-break: keep-all; }
 /* 스쿼드 이미지 창은 구분선 없이 */
 .sm-poster .sp-top, .sm-poster .sp-panel, .sm-poster .sp-foot { border: 0; }
 .sp-faces { grid-template-columns: minmax(0, 1fr) 420px; }

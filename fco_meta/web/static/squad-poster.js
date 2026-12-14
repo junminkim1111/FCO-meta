@@ -663,7 +663,11 @@ export function openSquadPoster({snapshot, el, traitIcons, lineOf, evaluate, sea
   // 시안 목록: 미리 만들어 둔 예시 그림 (내 스쿼드로는 시안을 고른 뒤에 그린다)
   const pick = el("div", {class: "sp-pick"}, ...TEMPLATES.map((t) => {
     const b = el("button", {type: "button", class: "sp-tpl"}, el("img", {src: t.sample, alt: "", width: 1080, height: 1350}), el("b", {text: t.name}));
-    b.onclick = () => faces(t, b.querySelector("img"));
+    b.onclick = () => {
+      const img = b.querySelector("img");
+      if (snapshot.slots.every((x) => x.player)) return faces(t, img);
+      askIncomplete(() => faces(t, img));
+    };
     return b;
   }));
   // 꾸미기
@@ -795,8 +799,22 @@ export function openSquadPoster({snapshot, el, traitIcons, lineOf, evaluate, sea
     if (tpl) { tpl = null; faces(chosen); return; }
     facesView.hidden = true; pick.hidden = false; show(0);
   }
+  // 11명이 다 안 찼을 때 안내창 (스쿼드메이커 초기화 확인창과 같은 UI)
+  const warnNo = el("button", {type: "button", class: "sm-confirm-no", text: "돌아갈게요"});
+  const warnYes = el("button", {type: "button", class: "sm-confirm-yes", text: "그대로 진행할게요"});
+  const warn = el("div", {class: "sm-confirm sm-confirm-left sp-warn", hidden: true},
+    el("div", {class: "sm-confirm-box", role: "alertdialog", ariaLabel: "스쿼드 확인"},
+      el("p", {class: "sm-confirm-title", text: "선수 11명이 다 채워지지 않았어요."}),
+      el("p", {class: "sm-confirm-desc", text: "빈 자리는 이미지에 비어 있는 채로 나와요. 그대로 진행할까요?"}),
+      el("div", {class: "sm-confirm-row"}, warnNo, warnYes)));
+  let onWarnYes = null;
+  const askIncomplete = (go) => { onWarnYes = go; warn.hidden = false; warnYes.focus(); };
+  warnNo.onclick = () => { warn.hidden = true; };
+  warnYes.onclick = () => { warn.hidden = true; onWarnYes?.(); };
+  warn.addEventListener("pointerdown", (ev) => { if (ev.target === warn) warn.hidden = true; });
+  warn.addEventListener("keydown", (ev) => { if (ev.key === "Escape") { ev.stopPropagation(); ev.preventDefault(); warn.hidden = true; } });
   dialog = el("dialog", {class: "sm-poster", ariaLabel: "스쿼드 이미지 저장"},
-    el("header", {class: "sp-top sp-steps"}, steps.el, close), guide, pick, facesView, editView);
+    el("header", {class: "sp-top sp-steps"}, steps.el, close), guide, pick, facesView, editView, warn);
   document.body.append(dialog); dialog.showModal();
   show(0);
   close.onclick = () => dialog.close();

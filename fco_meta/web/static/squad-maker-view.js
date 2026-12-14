@@ -183,6 +183,7 @@ function formatBpClient(bp) {
   return `${Math.round(bp).toLocaleString()} BP`;
 }
 
+const TAG_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><g transform="translate(-1.32 1.32)"><path d="M7.02 18.54C5.93 18.54 5.46 18.07 5.46 16.98L5.46 10.95C5.46 10.57 5.57 10.29 5.84 10.03L11.87 4C13.45 2.42 14.8 2.42 16.37 4L20 7.63C21.58 9.2 21.58 10.55 20 12.13L13.97 18.16C13.71 18.43 13.43 18.54 13.05 18.54L7.02 18.54Z"/><circle cx="10.59" cy="13.41" r="1.5"/></g></svg>';
 // 경기장 가격 표시: 만 단위 아래는 버린다 (예: 1억 2,345만)
 function formatManFloor(bp) {
   const man = Math.floor((bp || 0) / 1e4);
@@ -741,7 +742,9 @@ export function mountSquadMakerView(container, deps) {
 
   // 표시 설정 (톱니): 지금은 가격 표시 토글 하나. 켜면 OVR은 사진 왼쪽 위로, 그 자리엔 가격
   let showPrice = localStorage.getItem("sm-show-price") !== "0"; // 처음엔 켜짐
-  const priceRow = el("label", { class: "sm-set-row" }, el("span", { text: "가격 표시" }),
+  const priceLabel = el("span", { class: "sm-set-label", text: "가격 표시" });
+  priceLabel.insertAdjacentHTML("afterbegin", TAG_SVG);
+  const priceRow = el("label", { class: "sm-set-row" }, priceLabel,
     squishSwitch({ checked: showPrice, ariaLabel: "가격 표시", onChange: (on) => {
       showPrice = on;
       localStorage.setItem("sm-show-price", on ? "1" : "0");
@@ -828,6 +831,7 @@ export function mountSquadMakerView(container, deps) {
   const ICON = (p) => `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
   const actions = [
     { value: "grade", label: "일괄 강화", hint: "+1~13", icon: ICON('<path d="M7 11l5-5 5 5"/><path d="M7 18l5-5 5 5"/>') },
+    { value: "import", label: "팀 가져오기", icon: ICON('<circle cx="12" cy="12" r="3.5"/><path d="M15.5 12v1.5a2.5 2.5 0 0 0 5 0V12a8.5 8.5 0 1 0-3.4 6.8"/>') },
     { node: priceRow },
   ];
   // 포메이션 아래 저장 메뉴 (다운로드 아이콘): 보관함·이미지 저장
@@ -853,6 +857,10 @@ export function mountSquadMakerView(container, deps) {
           actionMenu.style.visibility = "hidden";
           document.body.append(sub);
         }, 120);
+      }
+      else if (key === "import") { // 챗봇을 열고 + 메뉴를 펼쳐 @ 구단주명 / # 피드 ID 중에 고르게 한다
+        setChatOpen(true);
+        setTimeout(() => gooMenu.open(), 400);
       }
       else if (key === "reset") resetBtn.click();
     },

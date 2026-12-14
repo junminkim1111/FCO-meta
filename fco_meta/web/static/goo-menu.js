@@ -131,5 +131,5 @@ export function mountGooMenu(root, actions) {
     frame = moving ? requestAnimationFrame(loop) : 0;
   }
   render();
-  return { close: () => setOpen(false) };
+  return { close: () => setOpen(false), open: () => setOpen(true) };
 }
