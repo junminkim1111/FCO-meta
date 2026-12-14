@@ -274,24 +274,26 @@ def all_formation_matchups(
     conn: sqlite3.Connection, table: FormationTable, match_type: int = OFFICIAL_MATCH
 ) -> dict[str, dict[str, Any]]:
     """Aggregate results for both sides in one pass over the match history of one match type (50 공식경기, 52 감독모드)."""
-    positions: dict[tuple[str, str], list[int]] = defaultdict(list)
-    for match_id, ouid, pos in conn.execute(
-        "SELECT p.match_id, p.ouid, p.sp_position FROM match_player p JOIN match m ON m.match_id = p.match_id"
-        " WHERE m.match_type = ? AND p.sp_position != ?",
+    lineups = conn.execute(
+        "SELECT lineups.match_id, t.match_result, lineups.positions FROM ("
+        " SELECT m.match_id, p.ouid, GROUP_CONCAT(p.sp_position) AS positions"
+        " FROM match m JOIN match_player p ON p.match_id = m.match_id"
+        " WHERE m.match_type = ? AND p.sp_position != ?"
+        " GROUP BY m.match_id, p.ouid HAVING COUNT(*) = 11"
+        ") lineups LEFT JOIN match_team t USING (match_id, ouid)",
         (match_type, SUB),
-    ):
-        positions[(match_id, ouid)].append(pos)
-    sides: dict[str, list[tuple[str, str | None]]] = defaultdict(list)
-    results = {(m, o): res for m, o, res in conn.execute("SELECT match_id, ouid, match_result FROM match_team")}
-    for (match_id, ouid), pos in positions.items():
-        if len(pos) == 11:
-            sides[match_id].append((ouid, table.infer(pos)))
+    )
+    sides: dict[str, list[tuple[str | None, str | None]]] = defaultdict(list)
+    formations: dict[str, str | None] = {}
+    for match_id, result, positions in lineups:
+        if positions not in formations:
+            formations[positions] = table.infer(map(int, positions.split(",")))
+        sides[match_id].append((result, formations[positions]))
     tallies: dict[str, dict[str, Counter[str]]] = defaultdict(lambda: defaultdict(Counter))
-    for match_id, pair in sides.items():
+    for pair in sides.values():
         if len(pair) != 2:
             continue
-        for (me, mine), (_, theirs) in (pair, pair[::-1]):
-            result = results.get((match_id, me))
+        for (result, mine), (_, theirs) in (pair, pair[::-1]):
             if mine and theirs and result in ("승", "무", "패"):
                 tallies[mine][theirs][result] += 1
     matchups = {}

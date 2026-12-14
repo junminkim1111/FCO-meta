@@ -1,5 +1,4 @@
 import { recordFeature } from "/static/feature-usage.js";
-import { openSquadPoster } from "/static/squad-poster.js";
 // Interactive Squad Maker workspace (Nexon Squad Maker parity):
 // - Left: squad maker (title·tabs → one-line summary → toolbar with ⋯ menu → pitch → collapsible bench)
 // - Right: squad AI chat, always shown; the search icon in its header swaps to the manual name search
@@ -2693,8 +2692,22 @@ export function mountSquadMakerView(container, deps) {
     });
   });
 
-  function saveSquadImage() {
+  let loadingPoster = false;
+  async function saveSquadImage() {
+    if (loadingPoster) return;
     const snapshot = cloneState();
+    loadingPoster = true;
+    let openSquadPoster;
+    try {
+      ({ openSquadPoster } = await import("/static/squad-poster.js"));
+    } catch {
+      exportBanner.hidden = false;
+      exportBanner.replaceChildren(el("span", { class: "error", text: "포스터 편집기를 불러오지 못했어요. 다시 시도해 주세요." }));
+      return;
+    } finally {
+      loadingPoster = false;
+    }
+    exportBanner.hidden = true;
     openSquadPoster({
       snapshot, el, traitIcons: TRAIT_ICON, lineOf: (slot) => POS_LINE[slot] || "mf",
       evaluate: () => api("/api/squad-maker/evaluate", {

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import random
 import sqlite3
+from bisect import bisect_left
 from pathlib import Path
 from typing import Any
 
@@ -80,27 +81,21 @@ def _convolve_bounded(
     return list(merged.items())
 
 
-def _sample_from_pmf(rng: random.Random, cdf: list[tuple[float, float]]) -> float:
-    u = rng.random() * cdf[-1][1]
-    lo, hi = 0, len(cdf) - 1
-    while lo < hi:
-        mid = (lo + hi) // 2
-        if cdf[mid][1] < u:
-            lo = mid + 1
-        else:
-            hi = mid
-    return cdf[lo][0]
+def _sample_from_pmf(rng: random.Random, cdf: tuple[list[float], list[float]]) -> float:
+    values, cumulative = cdf
+    return values[bisect_left(cumulative, rng.random() * cumulative[-1])]
 
 
-def _build_cdf(pmf: list[tuple[float, float]]) -> list[tuple[float, float]]:
-    ordered = sorted(pmf, key=lambda kv: kv[0])
-    cdf: list[tuple[float, float]] = []
+def _build_cdf(pmf: list[tuple[float, float]]) -> tuple[list[float], list[float]]:
+    values = []
+    cumulative = []
     acc = 0.0
-    for val, p in ordered:
+    for val, p in sorted(pmf, key=lambda kv: kv[0]):
         if p > 0:
             acc += p
-            cdf.append((val, acc))
-    return cdf or [(0.0, 1.0)]
+            values.append(val)
+            cumulative.append(acc)
+    return (values, cumulative) if values else ([0.0], [1.0])
 
 
 def _normalize_pmf(pmf: list[tuple[float, float]]) -> list[tuple[float, float]]:

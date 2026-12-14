@@ -55,6 +55,9 @@ CREATE TABLE IF NOT EXISTS usage_stats (
 );
 CREATE INDEX IF NOT EXISTS idx_usage_lookup
     ON usage_stats (team_color_id, formation, role, strict, data_as_of);
+CREATE INDEX IF NOT EXISTS idx_usage_popular
+    ON usage_stats (team_color_id, formation, strict, sp_id, ranker_count)
+    WHERE team_color_id = 0 AND formation = '*' AND strict = 0;
 """
 
 # 팀컬러 조건: 0이면 필터 없는 수집이 덮은 순위(1..:covered) 전체, 아니면 소속(ranker_team_color)

@@ -57,32 +57,26 @@ def material_prices_by_ovr(conn: sqlite3.Connection) -> dict[int, int]:
     """Representative cheapest card price per effective OVR (using grade <= 8 first, 3rd cheapest to skip outliers)."""
     tradable: dict[int, list[int]] = {}
     fallback: dict[int, list[int]] = {}
+    cur = conn.cursor()
+    cur.row_factory = None
     try:
-        rows = conn.execute(
-            "SELECT c.ovr, p.grade, p.price"
-            " FROM card c JOIN card_price_latest p ON p.spid = c.spid"
-            " WHERE c.ovr IS NOT NULL AND p.price IS NOT NULL AND p.price > 0"
-        ).fetchall()
+        for ovr, grade, price in cur.execute(
+            "SELECT c.ovr, p.grade, p.price FROM card c JOIN card_price_latest p ON p.spid = c.spid"
+            " WHERE c.ovr IS NOT NULL AND p.price > 0"
+        ):
+            grade = int(grade)
+            inc = OVR_INCREASE_VALUE.get(grade)
+            if inc is not None:
+                bucket = tradable if grade <= 8 else fallback
+                bucket.setdefault(int(ovr) + inc, []).append(int(price))
     except sqlite3.OperationalError:
         return {}
 
-    for ovr, grade, price in rows:
-        g = int(grade)
-        inc = OVR_INCREASE_VALUE.get(g)
-        if inc is None:
-            continue
-        eff = int(ovr) + inc
-        p_int = int(price)
-        fallback.setdefault(eff, []).append(p_int)
-        if g <= 8:
-            tradable.setdefault(eff, []).append(p_int)
-
     out: dict[int, int] = {}
-    all_ovrs = sorted(fallback)
-    for eff in all_ovrs:
-        bucket = tradable.get(eff) or fallback[eff]
-        bucket.sort()
-        out[eff] = bucket[min(2, len(bucket) - 1)]
+    for eff in sorted(tradable.keys() | fallback.keys()):
+        prices = tradable[eff] if eff in tradable else fallback[eff]
+        prices.sort()
+        out[eff] = prices[min(2, len(prices) - 1)]
     return out
 
 
@@ -122,48 +116,38 @@ def upgrade_top(
     marks = ",".join("?" * len(needed_grades))
 
     updated_at: str | None = None
-    cards: dict[int, dict[str, Any]] = {}
+    prices_by_card: dict[int, dict[int, int]] = {}
+    cur = conn.cursor()
+    cur.row_factory = None
     try:
         updated_at = conn.execute("SELECT MAX(fetched_at) FROM card_price").fetchone()[0]
-        rows = conn.execute(
-            f"SELECT c.spid, c.pid, c.season_code, s.season_img, c.name, c.main_position, c.ovr, c.salary, p.grade, p.price"
-            f" FROM card c"
-            f" JOIN card_price_latest p ON p.spid = c.spid"
-            f" LEFT JOIN meta_season s ON s.season_id = c.season_id"
-            f" WHERE p.grade IN ({marks}) AND p.price IS NOT NULL AND p.price > 0",
+        for spid, price_grade, price in cur.execute(
+            f"SELECT spid, grade, price FROM card_price_latest WHERE grade IN ({marks}) AND price > 0",
             needed_grades,
-        ).fetchall()
+        ):
+            prices_by_card.setdefault(spid, {})[price_grade] = int(price)
+        card_rows = cur.execute(
+            "SELECT c.spid, c.pid, c.season_code, s.season_img, c.name, c.main_position, c.ovr, c.salary"
+            " FROM card c LEFT JOIN meta_season s ON s.season_id = c.season_id WHERE c.ovr IS NOT NULL"
+        )
+        metadata = {row[0]: row for row in card_rows}
     except sqlite3.OperationalError:
-        rows = []
-
-    for spid, pid, sc, simg, name, pos, ovr, salary, p_grade, price in rows:
-        sp = int(spid)
-        entry = cards.get(sp)
-        if entry is None:
-            entry = cards[sp] = {
-                "spid": sp,
-                "pid": int(pid),
-                "season_code": sc,
-                "season_img": simg,
-                "name": name,
-                "main_position": pos,
-                "base_ovr": ovr,
-                "salary": salary,
-                "prices": {},
-            }
-        entry["prices"][int(p_grade)] = int(price)
+        metadata = {}
 
     results: list[dict[str, Any]] = []
     min_p = max(0, int(min_price))
-    for card in cards.values():
-        prices = card["prices"]
+    for spid, prices in prices_by_card.items():
+        card = metadata.get(spid)
+        if card is None:
+            continue
+        _, pid, season_code, season_img, name, position, base_ovr, salary = card
         curr_p = prices.get(g)
         succ_p = prices.get(g + 1)
-        if not curr_p or not succ_p or curr_p < min_p or card["base_ovr"] is None:
+        if not curr_p or not succ_p or curr_p < min_p:
             continue
         if any(k not in prices for k in break_dist):
             continue
-        eff_ovr = int(card["base_ovr"]) + OVR_INCREASE_VALUE[g]
+        eff_ovr = int(base_ovr) + OVR_INCREASE_VALUE[g]
         mat_unit = _resolve_material_unit(mat_map, eff_ovr)
         if not mat_unit or mat_unit <= 0:
             continue
@@ -177,14 +161,14 @@ def upgrade_top(
         return_rate = round(expected_recovery / total_cost, 4)
 
         results.append({
-            "spid": card["spid"],
-            "pid": card["pid"],
-            "season_code": card["season_code"],
-            "season_img": card["season_img"],
-            "name": card["name"],
-            "main_position": card["main_position"],
+            "spid": spid,
+            "pid": pid,
+            "season_code": season_code,
+            "season_img": season_img,
+            "name": name,
+            "main_position": position,
             "ovr": eff_ovr,
-            "salary": card["salary"],
+            "salary": salary,
             "from_grade": g,
             "to_grade": g + 1,
             "current_price_bp": curr_p,
@@ -195,10 +179,6 @@ def upgrade_top(
             "fail_expected_bp": round(fail_ev),
             "expected_profit_bp": expected_profit,
             "return_rate": return_rate,
-            "current_price": format_bp(curr_p),
-            "success_price": format_bp(succ_p),
-            "material_cost": format_bp(mat_cost),
-            "expected_profit": ("+" if expected_profit >= 0 else "-") + format_bp(abs(expected_profit)),
         })
 
     if sort == "profit":
@@ -207,6 +187,15 @@ def upgrade_top(
         results.sort(key=lambda r: (-r["return_rate"], -r["expected_profit_bp"]))
 
     lim = max(1, min(int(limit), 100))
+    items = results[:lim]
+    for item in items:
+        profit = item["expected_profit_bp"]
+        item.update(
+            current_price=format_bp(item["current_price_bp"]),
+            success_price=format_bp(item["success_price_bp"]),
+            material_cost=format_bp(item["material_cost_bp"]),
+            expected_profit=("+" if profit >= 0 else "-") + format_bp(abs(profit)),
+        )
     return {
         "grade": g,
         "to_grade": g + 1,
@@ -217,7 +206,7 @@ def upgrade_top(
         "coupon": int(coupon),
         "updated_at": updated_at,
         "total": len(results),
-        "items": results[:lim],
+        "items": items,
     }
 
 

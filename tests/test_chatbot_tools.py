@@ -3,6 +3,7 @@
 import json
 from collections import Counter
 import sqlite3
+from unittest.mock import patch
 
 import pytest
 from test_analytics import db  # noqa: F401  (fixture: 아스널 4명 랭커)
@@ -38,17 +39,17 @@ def test_role_slots_from_matching_squads(db):  # noqa: F811
 
 
 def test_matchups_share_scan_and_refresh_when_inputs_change(tmp_path, fixture_html, monkeypatch):
+    from fco_meta.chatbot import tools
     from fco_meta.pipeline.formation import FormationTable, signature
     from test_pipeline import F4231
 
     storage, _, _ = setup(tmp_path, fixture_html)
     tb = Toolbox(storage.conn)
-    queries = []
-    storage.conn.set_trace_callback(queries.append)
-    first = run(tb, "get_formation_overview", {"formation": "4231"})["matchups"]
-    assert first["games"] > 0
-    assert run(tb, "get_formation_overview", {"formation": "442"})["matchups"]["games"] > 0
-    assert sum("SELECT p.match_id, p.ouid, p.sp_position FROM match_player" in q for q in queries) == 1
+    with patch.object(tools, "all_formation_matchups", wraps=tools.all_formation_matchups) as aggregate:
+        first = run(tb, "get_formation_overview", {"formation": "4231"})["matchups"]
+        assert first["games"] > 0
+        assert run(tb, "get_formation_overview", {"formation": "442"})["matchups"]["games"] > 0
+        aggregate.assert_called_once()
 
     positions = signature(pos for pos, _ in F4231)
     monkeypatch.setattr(FormationTable, "load", lambda: FormationTable({positions: "new"}))

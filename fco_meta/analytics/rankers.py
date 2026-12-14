@@ -410,8 +410,6 @@ def search_rankers(
     if latest is None:
         return {"data_as_of": None, "covered": 0, "total": 0, "page": page, "size": size, "has_next": False, "rankers": []}
     as_of, covered = latest
-    svs, wrs = _snapshot_distributions(conn, as_of, covered, mode)
-
     nick_q = nickname.strip().lower() if nickname and nickname.strip() else None
     params = {
         "as_of": as_of,
@@ -442,19 +440,42 @@ def search_rankers(
         params,
     ).fetchall()
 
-    items: list[dict[str, Any]] = []
-    for r in rows:
-        nick = r[1]
-        if nick_q and nick_q not in nick.lower():
-            continue
-        wins, draws, losses = r[7] or 0, r[8] or 0, r[9] or 0
-        games = wins + draws + losses
-        wr = round(wins / games, 4) if games > 0 else r[10]
+    if nick_q:
+        rows = [r for r in rows if nick_q in r[1].lower()]
+
+    def games(r):
+        return (r[7] or 0) + (r[8] or 0) + (r[9] or 0)
+
+    def win_rate(r):
+        played = games(r)
+        return round((r[7] or 0) / played, 4) if played > 0 else r[10]
+
+    if sort_by == "rank":
+        rows.sort(key=lambda r: r[0], reverse=desc)
+    else:
+        value = {"elo": lambda r: r[6], "squad_value": lambda r: r[11], "games": games, "win_rate": win_rate}[sort_by]
+
+        def sort_key(r):
+            val = value(r)
+            if val is None or (sort_by == "squad_value" and val <= 0):
+                return (1, 0, r[0])
+            return (0, -val if desc else val, r[0])
+
+        rows.sort(key=sort_key)
+
+    total = len(rows)
+    offset = (page - 1) * size
+    page_rows = rows[offset : offset + size]
+    page_items: list[dict[str, Any]] = []
+    if page_rows:
+        svs, wrs = _snapshot_distributions(conn, as_of, covered, mode)
+    for r in page_rows:
+        wr = win_rate(r)
         sv_bp = int(r[11]) if r[11] is not None else None
         icon_mode = "manager" if mode == "manager" else "official"
-        items.append({
+        page_items.append({
             "rank": r[0],
-            "nickname": nick,
+            "nickname": r[1],
             "level": r[2],
             "tier_icon": r[3],
             "tier_icon_url": tier_icon_url(r[3], mode=icon_mode),
@@ -464,10 +485,10 @@ def search_rankers(
             "best_tier": tier_name_from_icon(r[4]),
             "prev_tier": tier_name_from_icon(r[5]),
             "elo": r[6],
-            "wins": wins if r[7] is not None else None,
-            "draws": draws if r[8] is not None else None,
-            "losses": losses if r[9] is not None else None,
-            "games": games,
+            "wins": r[7],
+            "draws": r[8],
+            "losses": r[9],
+            "games": games(r),
             "win_rate": wr,
             "squad_value_bp": sv_bp,
             "squad_value": format_bp(sv_bp) if sv_bp else None,
@@ -477,17 +498,6 @@ def search_rankers(
             "squad_value_top_pct": _top_pct_desc(svs, sv_bp),
             "win_rate_top_pct": _top_pct_desc(wrs, wr),
         })
-
-    def sort_key(it: dict[str, Any]) -> tuple[Any, ...]:
-        val = it["squad_value_bp"] if sort_by == "squad_value" else it[sort_by]
-        if val is None or (sort_by == "squad_value" and val <= 0):
-            return (1, 0, it["rank"])
-        return (0, -val if desc else val, it["rank"])
-
-    items.sort(key=sort_key)
-    total = len(items)
-    offset = (page - 1) * size
-    page_items = items[offset : offset + size]
 
     collected_ranks: set[int] = set()
     if page_items:
@@ -550,7 +560,7 @@ def ranker_profile(
             elif nickname:
                 nick = nickname.strip()
                 target_row = conn.execute(
-                    "SELECT * FROM ranker_snapshot WHERE data_as_of = ? AND mode = ? AND rank <= ? AND LOWER(nickname) = LOWER(?) LIMIT 1",
+                    "SELECT * FROM ranker_snapshot WHERE data_as_of = ? AND mode = ? AND rank <= ? AND nickname = ? COLLATE NOCASE ORDER BY rank LIMIT 1",
                     (as_of, mode, covered, nick),
                 ).fetchone()
                 if target_row is None:
@@ -565,7 +575,7 @@ def ranker_profile(
         if resolved_nick:
             hist_rows = conn.execute(
                 "SELECT data_as_of, rank, elo, tier_icon, wins, draws, losses, squad_value, formation, team_color_name"
-                " FROM ranker_snapshot WHERE mode = ? AND LOWER(nickname) = LOWER(?) ORDER BY data_as_of ASC",
+                " FROM ranker_snapshot WHERE mode = ? AND nickname = ? COLLATE NOCASE ORDER BY data_as_of ASC",
                 (mode, resolved_nick),
             ).fetchall()
 
@@ -574,7 +584,7 @@ def ranker_profile(
             try:
                 for sr in conn.execute(
                     "SELECT season_label, rank, elo, tier_icon, wins, draws, losses, squad_value, formation, team_color_name, data_as_of"
-                    " FROM season_archive WHERE mode = ? AND LOWER(nickname) = LOWER(?) ORDER BY season_label DESC",
+                    " FROM season_archive WHERE mode = ? AND nickname = ? COLLATE NOCASE ORDER BY season_label DESC",
                     (mode, resolved_nick),
                 ).fetchall():
                     w, d, lo = sr["wins"] or 0, sr["draws"] or 0, sr["losses"] or 0

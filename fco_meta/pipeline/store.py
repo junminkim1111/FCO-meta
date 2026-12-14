@@ -72,6 +72,8 @@ CREATE TABLE IF NOT EXISTS match_player (
     PRIMARY KEY (match_id, ouid, sp_id)
 );
 CREATE INDEX IF NOT EXISTS idx_match_player_pos ON match_player (sp_position, sp_id);
+CREATE INDEX IF NOT EXISTS idx_match_player_lineup ON match_player (match_id, ouid, sp_position)
+    WHERE sp_position != 28;
 
 -- 랭커 스냅샷 행 ↔ 스쿼드로 쓰는 경기. match_order 0 = 기준 시각 직전 경기(기본 스쿼드)
 CREATE TABLE IF NOT EXISTS ranker_squad (

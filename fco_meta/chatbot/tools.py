@@ -4765,7 +4765,7 @@ class Toolbox:
                 {"team_color": self._scope_name(r["key"]), "rankers": r["rankers"], "share": r["share"]} for r in teams["rows"]
             ]
             out["rank_bands"] = self._rank_bands(
-                everyone["covered"], squad_value_min=sv_min, squad_value_max=sv_max, formation=name,
+                everyone["data_as_of"], everyone["covered"], squad_value_min=sv_min, squad_value_max=sv_max, formation=name,
             )
             out["tier_distribution"] = tier_cutlines(
                 self.conn, mode=self.mode, formation=name, squad_value_min=sv_min, squad_value_max=sv_max,
@@ -4848,7 +4848,7 @@ class Toolbox:
             out["formations"] = [{"formation": r["key"], "rankers": r["rankers"], "share": r["share"], "season_win_rate": r["season_win_rate"],
                                   "season_games": r["season_games"], "avg_elo": r["avg_elo"]} for r in forms["rows"]]  # fmt: skip
             out["rank_bands"] = self._rank_bands(
-                everyone["covered"], squad_value_min=sv_min, squad_value_max=sv_max, team_color_id=tc_id,
+                everyone["data_as_of"], everyone["covered"], squad_value_min=sv_min, squad_value_max=sv_max, team_color_id=tc_id,
             )
             out["tier_distribution"] = tier_cutlines(
                 self.conn, mode=self.mode, team_color_id=tc_id, squad_value_min=sv_min, squad_value_max=sv_max,
@@ -4902,34 +4902,40 @@ class Toolbox:
 
     def _rank_bands(
         self,
+        as_of: str,
         covered: int,
         *,
         squad_value_min: int | None = None,
         squad_value_max: int | None = None,
-        **scope: Any,
+        formation: str | None = None,
+        team_color_id: int | None = None,
     ) -> list[dict[str, Any]]:
         """Share of each 2,000-rank band (formation or team_color_id scope)."""
         band = 2000
-        rows = query_rankers(
-            self.conn, mode=self.mode, group_by="rank_band", band=band, limit=30,
-            squad_value_min=squad_value_min, squad_value_max=squad_value_max, **scope,
-        )["rows"]
-        totals = None
-        if squad_value_min is not None or squad_value_max is not None:
-            totals = {
-                r["key"]: r["rankers"]
-                for r in query_rankers(
-                    self.conn, mode=self.mode, group_by="rank_band", band=band, limit=30,
-                    squad_value_min=squad_value_min, squad_value_max=squad_value_max,
-                )["rows"]
-            }
+        if team_color_id is None:
+            member = "s.formation = :formation"
+        else:
+            member = (
+                "EXISTS (SELECT 1 FROM ranker_team_color m WHERE m.data_as_of = s.data_as_of"
+                " AND m.mode = s.mode AND m.rank = s.rank AND m.team_color_id = :tc)"
+            )
+        rows = self.conn.execute(
+            f"SELECT (s.rank - 1) / :band * :band + 1 AS start, COUNT(*) AS total,"
+            f" COUNT(*) FILTER (WHERE {member}) AS members FROM ranker_snapshot s"
+            " WHERE s.data_as_of = :as_of AND s.mode = :mode AND s.rank <= :covered"
+            " AND (:lo IS NULL OR s.squad_value >= :lo) AND (:hi IS NULL OR s.squad_value < :hi)"
+            " GROUP BY start HAVING members > 0 ORDER BY start LIMIT 30",
+            {"band": band, "as_of": as_of, "mode": self.mode, "covered": covered, "lo": squad_value_min,
+             "hi": squad_value_max, "formation": formation, "tc": team_color_id},
+        )
         out = []
-        for r in rows:
-            denom = totals[r["key"]] if totals else (min(r["key"] + band - 1, covered) - r["key"] + 1)
+        for start, total, members in rows:
+            end = min(start + band - 1, covered)
+            denom = end - start + 1 if squad_value_min is None and squad_value_max is None else total
             out.append({
-                "rank_band": f"{r['key']}~{min(r['key'] + band - 1, covered)}위",
-                "rankers": r["rankers"],
-                "share_of_band": round(r["rankers"] / denom, 4) if denom else 0.0,
+                "rank_band": f"{start}~{end}위",
+                "rankers": members,
+                "share_of_band": round(members / denom, 4),
             })
         return out
 

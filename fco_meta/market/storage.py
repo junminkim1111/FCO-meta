@@ -22,6 +22,8 @@ CREATE TABLE IF NOT EXISTS card (
     updated_at    TEXT NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_card_season_ovr ON card (season_code, ovr);
+
 -- 수집 시각별 강화 단계 현재가 (시세 변화 추적용으로 누적)
 CREATE TABLE IF NOT EXISTS card_price (
     spid       INTEGER NOT NULL,

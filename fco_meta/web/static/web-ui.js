@@ -15,7 +15,6 @@ import { mountSidebar } from "/static/sidebar.js";
 import { mountRecordView } from "/static/record-view.js";
 import { mountToolsView } from "/static/tools-view.js";
 import { mountEfficiencyView } from "/static/efficiency-view.js";
-import { mountSquadMakerView } from "/static/squad-maker-view.js";
 // 답 끝의 "다음 질문: …" 줄은 답에서 빼고 입력창에 흐리게 채운다 (Tab으로 그대로 보낸다) → [본문, 다음 질문 또는 null]
 const NEXT_Q = /(?:\n|[ \t])[ \t>*_#-]*다음 질문\s*[:：][ \t*_]*([^\n]*?)[ \t*_]*$/;
 const CHOICES = /(?:^|\n)[ \t>*_#-]*선택지\s*[:：][ \t*_]*([^\n]*?)[ \t*_]*(?=\n|$)/;
@@ -118,7 +117,7 @@ const FACES = {
 };
 let activeNav = "home";
 recordFeature("home");
-const navViews = {};
+const mountedViews = {};
 const distModePills = {};
 let team = null; // 붙인 팀 { view, mention, label }
 let viewTag = null; // > 로 붙인 왼쪽 화면 { ...view_context, tagLabel }
@@ -211,7 +210,7 @@ function buildViewContext(focus = null) {
       tagLabel,
     };
   } else if (activeNav === "record") {
-    const rv = navViews.record?.getViewContext?.() || { mode: rankMode, coach: null };
+    const rv = mountedViews.record?.getViewContext?.() || { mode: rankMode, coach: null };
     const modeLabel = rv.mode === "manager" ? "감독모드" : "공식경기";
     const summary = rv.coach ? `${modeLabel} · ${rv.coach}님 전적` : `${modeLabel} · 랭커 목록`;
     const tagLabel = focus?.label && rv.coach
@@ -1116,7 +1115,8 @@ async function sendToSquadMaker(nickname, rm, btn, { circle } = {}) {
   recordFeature("squad_send");
   let error;
   try {
-    error = await navViews["squad-maker"].importTeam(nickname, rm);
+    const maker = await loadSquadMaker();
+    error = await maker.importTeam(nickname, rm);
   } catch {
     error = "스쿼드를 불러오지 못했어요.";
   }
@@ -2381,34 +2381,40 @@ const sharedDeps = {
   api, el, pct, toEok, plain, tile, pitch, photo, IMG,
   renderSparkline, attachRankerTeam, sendToSquadMaker, rankerMenu, TIER_SHORT,
 };
-Object.assign(navViews, {
-  record: mountRecordView($("view-record"), {
-    ...sharedDeps,
-    toEok: squadEok,
-  }),
-  tools: mountToolsView($("view-tools"), sharedDeps),
-  efficiency: mountEfficiencyView($("view-efficiency"), sharedDeps),
-  "squad-maker": mountSquadMakerView($("view-squad-maker"), {
-    ...sharedDeps,
-    eyeTracker,
-    rubberSegment,
-    roll,
-    POS,
-    POS_NAME,
-    POS_LINE,
-    playerTip,
-    hover,
-    toMan,
-    TRAIT_IMG,
-    TRAIT_ICON,
-    betaHeaders: () => (betaKey ? { "X-Beta-Key": betaKey } : {}),
-    sendToMainChat: (sqView) => {
-      setNavView("home");
-      openSquad(sqView);
-      $("msg")?.focus();
-    },
-  }),
-});
+function getPanel(id) {
+  if (mountedViews[id]) return mountedViews[id];
+  const mount = { record: mountRecordView, tools: mountToolsView, efficiency: mountEfficiencyView }[id];
+  const deps = id === "record" ? { ...sharedDeps, toEok: squadEok } : sharedDeps;
+  return mountedViews[id] = mount($("view-" + id), deps);
+}
+let squadMakerPromise;
+function loadSquadMaker() {
+  return squadMakerPromise ??= import("/static/squad-maker-view.js").then(({ mountSquadMakerView }) =>
+    mountSquadMakerView($("view-squad-maker"), {
+      ...sharedDeps,
+      eyeTracker,
+      rubberSegment,
+      roll,
+      POS,
+      POS_NAME,
+      POS_LINE,
+      playerTip,
+      hover,
+      toMan,
+      TRAIT_IMG,
+      TRAIT_ICON,
+      betaHeaders: () => (betaKey ? { "X-Beta-Key": betaKey } : {}),
+      sendToMainChat: (sqView) => {
+        setNavView("home");
+        openSquad(sqView);
+        $("msg")?.focus();
+      },
+    })
+  ).catch((err) => {
+    squadMakerPromise = null;
+    throw err;
+  });
+}
 let sidebar = null;
 let smExpandRaf = 0;
 function animateSquadMakerExpand(fromW, onDone) { // 끝나면 onDone (애니메이션이 없으면 바로)
@@ -2465,7 +2471,19 @@ function setNavView(next, { skipOnShow = false } = {}) {
   for (const node of document.querySelectorAll(".nav-view")) {
     node.hidden = node.dataset.view !== next;
   }
-  const show = () => { if (next !== "home" && !skipOnShow && activeNav === next) navViews[next]?.onShow?.(); };
+  const show = async () => {
+    if (next === "home" || skipOnShow || activeNav !== next) return;
+    if (next !== "squad-maker") return getPanel(next).onShow();
+    const container = $("view-squad-maker");
+    let maker;
+    try {
+      maker = await loadSquadMaker();
+    } catch {
+      container.textContent = "스쿼드메이커를 불러오지 못했어요. 다른 메뉴로 이동한 뒤 다시 열어 주세요.";
+      return;
+    }
+    if (activeNav === next) maker.onShow();
+  };
   // 폭이 늘어나는 동안엔 검색·렌더를 미뤄 프레임을 비운다 (끝난 뒤 실행)
   if (next === "squad-maker" && prevColW > 0) animateSquadMakerExpand(prevColW, show); else show();
 }
@@ -2476,10 +2494,10 @@ function applyUiAction(act, { fromClick = false, keepOverlay = false } = {}) {
     showComparison(null);
     const m = act.mode === "manager" ? "manager" : "official";
     if (act.coach_data && !fromClick) {
-      navViews.record.openCoachWithData(act.coach_data, m, { highlight: act.highlight || null });
+      getPanel("record").openCoachWithData(act.coach_data, m, { highlight: act.highlight || null });
       setNavView("record", { skipOnShow: true });
     } else if (act.nickname) {
-      navViews.record.openCoach(act.nickname, m, { highlight: act.highlight || null });
+      getPanel("record").openCoach(act.nickname, m, { highlight: act.highlight || null });
       setNavView("record", { skipOnShow: true });
     }
     return;
@@ -2501,12 +2519,12 @@ function applyUiAction(act, { fromClick = false, keepOverlay = false } = {}) {
       showComparison(null);
     }
     setNavView(act.nav);
-    if (act.nav === "tools" && act.sub_tab) navViews.tools?.setTab?.(act.sub_tab);
-    if (act.nav === "efficiency" && act.sub_tab) navViews.efficiency?.setTab?.(act.sub_tab);
+    if (act.nav === "tools" && act.sub_tab) getPanel("tools").setTab(act.sub_tab);
+    if (act.nav === "efficiency" && act.sub_tab) getPanel("efficiency").setTab(act.sub_tab);
   }
 }
 function openRecordFor(nickname, mode = rankMode) {
-  navViews.record.openCoach(nickname, mode);
+  getPanel("record").openCoach(nickname, mode);
   setNavView("record", { skipOnShow: true });
 }
 document.body.dataset.nav = activeNav;
