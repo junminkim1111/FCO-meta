@@ -1625,8 +1625,8 @@
 
   /* 카드: 올리면 오른쪽 위 ✕, 강화 배지·시즌 아이콘은 눌러서 바꾼다 */
   .sm-slot-rm {
-    position: absolute; top: -7px; right: -9px; z-index: 3; width: 24px; height: 24px; padding: 0; border-radius: 50%;
-    display: grid; place-items: center; font-size: 12px; line-height: 1; cursor: pointer;
+    position: absolute; top: -10px; right: -12px; z-index: 3; width: 30px; height: 30px; padding: 0; border-radius: 50%;
+    display: grid; place-items: center; font-size: 15px; line-height: 1; cursor: pointer;
     background: rgba(12, 13, 17, .86); color: #fff; border: 1px solid rgba(255, 255, 255, .25);
     opacity: 0; transform: scale(.7); transition: opacity .14s, transform .14s; pointer-events: none;
   }
@@ -1713,6 +1713,27 @@
     font-size: 10.5px; font-weight: 700; line-height: 1.3; color: #f1f5f9; font-variant-numeric: tabular-nums;
   }
   .sm-slot-pill.is-empty { margin-top: var(--sm-s1); }
+  .sm-slot-pill { white-space: nowrap; }
+  /* 가격 표시 켜면 OVR은 칸 없이 숫자만, 둥근 사진 바깥 왼쪽 위 모서리에 (얼굴을 덜 가리게) */
+  .pp .sm-slot-ovr { position: absolute; right: calc(100% - 16px); top: -3px; z-index: 1; pointer-events: none;
+    font-size: 17px; font-weight: 900; line-height: 1; font-variant-numeric: tabular-nums; color: #fff;
+    text-shadow: 0 0 3px rgba(0, 0, 0, .9), 0 1px 2px rgba(0, 0, 0, .9); }
+  @media (max-width: 980px) { .pp .sm-slot-ovr { font-size: 13px; right: calc(100% - 9px); top: -2px; } }
+  /* 표시 설정 메뉴 (톱니) + Squish Switch (squish-switch.js) */
+  .dm-label:has(svg) { display: flex; }
+  .sm-tool-pair .dm-label svg { width: 16px; height: 16px; } /* 옆 되돌리기·삭제 아이콘과 같은 크기 */
+  .sm-save-menu .dm-label { align-items: center; gap: 6px; } /* ⤓ 저장 ≡ — 위 포메이션 칸과 같은 모양 */
+  .sm-save-menu .dm-label svg { flex: none; color: var(--muted); }
+  .sm-set-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 34px; padding: 0 4px 0 10px;
+    font-size: 13px; font-weight: 700; color: var(--text); cursor: pointer; opacity: 0; will-change: transform, opacity; }
+  .squish-switch { position: relative; flex: none; width: var(--ss-w); height: var(--ss-h); padding: 0; border: 0; border-radius: 999px;
+    background: #27272a; cursor: pointer; transition: background-color 320ms ease; }
+  .squish-switch::after { content: ""; position: absolute; inset: -8px; }
+  .squish-switch[data-on] { background: var(--sm-point); }
+  .squish-switch__thumb { position: absolute; left: 0; top: var(--ss-inset); width: var(--ss-thumb); height: var(--ss-thumb); border-radius: 50%;
+    background: #4e4e51; transition: background-color 320ms ease; will-change: transform; }
+  .squish-switch[data-on] .squish-switch__thumb { background: var(--sm-point-ink); }
+  @media (prefers-reduced-motion: reduce) { .squish-switch, .squish-switch__thumb { transition-duration: 1ms; } }
   /* 경기장 선수 카드: 사진·이름·배지를 조금 키운다 (다른 경기장은 그대로) */
   .sm-pitch .sm-slot .ph { width: 60px; height: 60px; }
   .sm-pitch .sm-slot .nm { font-size: 17px; margin-top: 4px; } .sm-pitch .sm-slot .nm img { height: 19px; }
@@ -2008,6 +2029,11 @@
   .sm-card-tr { width: 34px; height: 34px; flex: none; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .4)); }
   .sm-card-info { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
   .sm-card-top { display: flex; align-items: center; gap: var(--sm-s1); min-width: 0; }
+  /* 이름 옆 ⓘ: 누르면 상세정보 (행의 나머지는 누르면 배치) */
+  .sm-card-info-btn { position: relative; flex: none; display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%;
+    background: none; color: var(--muted); cursor: pointer; }
+  .sm-card-info-btn::after { content: ""; position: absolute; inset: -8px; } /* 누르기 쉬운 크기 */
+  .sm-card-info-btn:hover { color: var(--text); opacity: 1; }
   .sm-card-top strong { font-size: 16px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .sm-card-ovr { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; flex: none; }
   .sm-card-foot { font-size: 12.5px; color: var(--muted); flex: none; } .sm-card-foot b { color: var(--text); font-weight: 800; }
@@ -2042,7 +2068,9 @@
   .electric-border__canvas { position: absolute; z-index: 1; display: block; pointer-events: none; }
 
   @media (min-width: 981px) {
-    .sm-search-pane { --muted: #b5b7c1; padding: 4px 4px 80px; gap: 10px; }
+    /* 목록은 칸 끝까지 내려가고 봇 원이 그 위에 뜬다. 맨 아래 선수는 원 높이만큼 더 내려 볼 수 있게 */
+    .sm-search-pane { --muted: #b5b7c1; padding: 4px 4px 0; gap: 10px; }
+    .sm-results-list::after { content: ""; flex: none; height: 96px; }
     .sm-results-hl { background: var(--panel-strong); }
     .sm-card-row:focus-visible { outline: 2px solid var(--sm-point); outline-offset: -2px; }
     .sm-card-row .sm-card-top strong { color: var(--text); }
@@ -2052,16 +2080,6 @@
     .sm-card-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
     .sm-card-meta .sm-card-sal { width: 24px; height: 26px; font-size: 12px; }
     .sm-card-tr { width: 22px; height: 22px; }
-    .sm-card-add {
-      display: flex; align-items: center; justify-content: center; gap: 4px;
-      height: 38px; padding: 0 12px; font-size: 14px; font-weight: 700;
-      background: var(--panel-strong); color: var(--text);
-    }
-    .sm-card-add::before { content: "+"; font-size: 18px; }
-    @media (hover: hover) {
-      .sm-card-add:hover { background: var(--sm-point); color: var(--sm-point-ink); opacity: 1; }
-      .sm-card-add:hover:active { background: #33c76a; }
-    }
     .sm-slot.is-selected .sm-slot-pill { background: var(--sm-point); color: var(--sm-point-ink); }
     .sm-slot.is-selected .sm-slot-pill b { color: inherit; }
     .is-placed .pw { animation: sm-arrive .5s var(--sm-delay) ease-out; }
@@ -2125,11 +2143,12 @@
     grid-template-columns: 54px auto auto auto minmax(0, 1fr) 60px;
     grid-template-rows: auto 24px auto; gap: 4px 6px; padding: 14px 0;
   }
-  .sm-picker :is(.sm-card-info, .sm-card-top, .sm-card-acts, .sm-card-meta) { display: contents; }
+  .sm-picker :is(.sm-card-info, .sm-card-acts, .sm-card-meta) { display: contents; }
+  .sm-picker .sm-card-top { grid-area: 1 / 2 / 2 / 6; }
   .sm-picker .sm-card-thumb { grid-area: 1 / 1 / 4; }
   .sm-picker .sm-card-thumb .ph { width: 50px; height: 50px; }
-  .sm-picker .sm-card-top strong { grid-area: 1 / 2 / 2 / 6; padding-left: 26px; line-height: 22px; }
-  .sm-picker .sm-ss-img { grid-area: 1 / 2; max-width: 24px; object-fit: contain; }
+  .sm-picker .sm-card-top strong { line-height: 22px; }
+  .sm-picker .sm-ss-img { max-width: 24px; object-fit: contain; }
   .sm-picker .sm-card-pos { grid-area: 2 / 2; font-size: 13px; }
   .sm-picker .sm-card-ovr { grid-area: 2 / 3; color: var(--text); font-weight: 700; }
   .sm-picker .sm-card-sal { grid-area: 2 / 4; width: 22px; height: 24px; font-size: 11px; }
@@ -2138,7 +2157,6 @@
   .sm-picker .sm-card-trs { grid-area: 3 / 1; justify-content: center; }
   .sm-picker .sm-card-tr { width: 18px; height: 18px; }
   .sm-picker .sm-card-grade { grid-area: 1 / 6; justify-self: center; min-width: 40px; height: 30px; }
-  .sm-picker .sm-card-add { grid-area: 2 / 6 / 4; height: 44px; width: 100%; border-radius: 10px; background: var(--sm-point); color: var(--sm-point-ink); font-size: 14px; font-weight: 700; }
   .sm-notice:not([hidden]) {
     position: fixed; z-index: 100; top: calc(12px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);
     display: flex; align-items: center; justify-content: space-between; gap: 10px; width: min(440px, 92vw);
@@ -2153,7 +2171,12 @@
     .sm-left { gap: 10px; }
     .sm-toolbar { position: relative; }
     .sm-tool-stack { flex-direction: row-reverse; justify-content: space-between; width: 100%; }
-    .sm-tool-stack .sm-fm-menu { width: 132px; }
+    .sm-tool-stack .sm-fm-menu { width: 132px; margin-right: auto; }
+    .sm-tool-stack .sm-save-menu { width: 44px; flex: none; }
+    .sm-save-menu .dm-box { left: 0; right: auto; }
+    .sm-save-menu .dm-head { justify-content: center; padding: 0; }
+    .sm-save-menu:not(.is-open) :is(.dm-tog, .dm-label span) { display: none; } /* 폰: 닫혀 있을 땐 아이콘만 */
+    .sm-save-menu.is-open .dm-head { justify-content: space-between; padding: 0 8px 0 12px; }
     .sm-fm-menu .dm-box { left: 0; right: auto; max-width: calc(100vw - 48px); }
     .sm-fm-menu .dm-opt { padding: 0 5px; }
     .sm-tool-pair { grid-template-columns: repeat(2, 44px); }

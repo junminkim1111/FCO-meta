@@ -8,7 +8,7 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const reduce = matchMedia("(prefers-reduced-motion: reduce)");
 const ROW_H = 34, PAD = 6, MAX_H = 360;
 
-// options: [{ value, label, hint? }] — hint는 오른쪽에 흐리게. floating: 떠 있는 메뉴(열린 채 시작, 닫히면 스스로 사라짐) — 경기장 위 강화 배지용
+// options: [{ value, label, hint? } | { node }] — hint는 오른쪽에 흐리게. floating: 떠 있는 메뉴(열린 채 시작, 닫히면 스스로 사라짐) — 경기장 위 강화 배지용
 export function dynamicMenu({ label, options, value = null, onChange, ariaLabel, columns = 1, width = 240, floating = false, headH = 32, onRemove }) {
   const node = document.createElement("div");
   node.className = "dm" + (floating ? " dm-floating" : "");
@@ -44,6 +44,7 @@ export function dynamicMenu({ label, options, value = null, onChange, ariaLabel,
   function setLabel(t) { text.textContent = t; sizer.textContent = t; }
   function setOptions(opts) {
     items = opts.map((o) => {
+      if (o.node) return { el: o.node, s: S(0, 260, 22), o }; // 버튼 대신 넣는 줄 (예: 토글) — 눌러도 메뉴가 닫히지 않는다
       const b = document.createElement("button");
       b.type = "button";
       b.className = "dm-opt";
@@ -68,6 +69,7 @@ export function dynamicMenu({ label, options, value = null, onChange, ariaLabel,
   function mark(v) {
     value = v;
     for (const i of items) {
+      if (i.o.node) continue;
       const on = String(i.o.value) === String(v);
       i.el.classList.toggle("on", on);
       i.el.ariaSelected = String(on);
