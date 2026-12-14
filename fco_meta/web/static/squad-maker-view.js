@@ -1366,11 +1366,11 @@ export function mountSquadMakerView(container, deps) {
   resultsList.addEventListener("pointerleave", () => resultsHl.classList.remove("on"));
 
   // 챗봇을 내리면 왼쪽 아래에 아바타 원이 남고, 누르면 그 아바타가 챗봇 위쪽 가운데로 올라가며 칸이 열린다
-  const backToChatBtn = eyeTracker({ size: 50, shape: "Hex flat", eyeScale: 1.35, follow: 26, within: ".sm-right", label: "스쿼드 봇 열기" });
+  const backToChatBtn = eyeTracker({ size: 58, shape: "Hex flat", eyeScale: 1.35, follow: 26, within: ".sm-right", label: "스쿼드 봇 열기" });
   backToChatBtn.classList.add("sm-ai-fab");
   // 원 둘레에 번개 테두리 (React Bits Electric Border 기본값, 색만 우리 accent). 1배 해상도, 처음 보인 10초만
   const fabAccent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#a5b4fc";
-  const fabBolt = electricBorder(backToChatBtn, { color: fabAccent, borderRadius: 37, maxPixelRatio: 1, duration: 10 });
+  const fabBolt = electricBorder(backToChatBtn, { color: fabAccent, borderRadius: 42, maxPixelRatio: 1, duration: 10 });
   // 마우스를 올리면 노란 번개 (10초가 지나 꺼졌어도 올려 둔 동안은 다시 켠다)
   backToChatBtn.addEventListener("pointerenter", () => { fabBolt.setColor("#f2cc60"); fabBolt.setActive(true); });
   backToChatBtn.addEventListener("pointerleave", () => { fabBolt.setColor(fabAccent); fabBolt.setActive(false); });

@@ -2095,7 +2095,7 @@
 
   .sm-empty-search { padding: 24px 12px; text-align: center; font-size: 12.5px; color: var(--muted); }
   .sm-ai-fab.eyt {
-    position: absolute; right: 16px; bottom: 16px; z-index: 5; width: 74px; height: 74px; padding: 0; border-radius: 50%;
+    position: absolute; right: 16px; bottom: 16px; z-index: 5; width: 84px; height: 84px; padding: 0; border-radius: 50%;
     display: grid; place-items: center; background: rgba(255, 255, 255, .1); border: 1px solid rgba(255, 255, 255, .14);
     backdrop-filter: blur(6px); box-shadow: 0 10px 28px rgba(0, 0, 0, .45); cursor: pointer;
   }
