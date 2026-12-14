@@ -3037,6 +3037,10 @@ export function mountSquadMakerView(container, deps) {
     const seq = ++searchSeq;
     const qs = buildSearchParams();
     resultsStatus.textContent = "선수를 찾고 있어요…";
+    if (!resultsList.querySelector(".sm-card-row")) { // 처음엔 글 대신 빈 행 모양으로
+      resultsStatus.textContent = "";
+      resultsList.replaceChildren(...Array.from({ length: 6 }, () => el("i", { class: "sk sk-row", ariaHidden: "true" })));
+    }
     let localCards = [];
     try {
       const data = await api(`/api/squad-maker/cards?${qs}`);
@@ -3045,6 +3049,7 @@ export function mountSquadMakerView(container, deps) {
       searchResults = localCards;
     } catch (err) {
       if (seq !== searchSeq) return;
+      resultsList.replaceChildren();
       resultsStatus.textContent = err.message || "선수 검색에 실패했어요.";
       return;
     }

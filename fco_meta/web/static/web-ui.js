@@ -2456,6 +2456,7 @@ function setNavView(next, { skipOnShow = false } = {}) {
     ? document.querySelector("main .col")?.getBoundingClientRect().width || 0
     : 0;
   if (next !== prevNav) recordFeature(next);
+  if (next === "squad-maker") markSquadMakerSeen();
   activeNav = next;
   document.body.dataset.nav = next;
   sidebar?.setActive(next, { silent: true });
@@ -2535,7 +2536,7 @@ sidebar = mountSidebar({
   onChange: (id) => setNavView(id),
 });
 // 첫 화면: 분포·상세 데이터와 글꼴이 다 오면 스켈레톤을 걷고 한 번에 보여 준다 (늦어도 8초 뒤에는 걷는다)
-Promise.race([Promise.allSettled([loadChart("official"), document.fonts.ready]), new Promise((r) => setTimeout(r, 8000))])
+const firstPaint = Promise.race([Promise.allSettled([loadChart("official"), document.fonts.ready]), new Promise((r) => setTimeout(r, 8000))])
   .then(() => {
     document.documentElement.classList.remove("loading");
     if (!modeState.manager.loadedKey && !modeState.manager.chartRequest) loadChart("manager", { closePanels: false });
@@ -2559,6 +2560,62 @@ try {
   if (firstVisit) localStorage.setItem("fclm-guide-hint", "1");
   else $("chat-greeting").textContent = returningGreeting(new Date().getHours());
 } catch {}
+
+// 스쿼드메이커 소식: 이 기기에서 한 번만 말풍선을 띄우고, 스쿼드메이커에 들어가 볼 때까지 메뉴에 점을 남긴다.
+// 처음 온 사람은 이 소식이 먼저고, 가이드 말풍선은 다음 방문으로 미룬다 (한 화면에 말풍선 하나)
+const store = (k, v) => { try { return v === undefined ? localStorage.getItem(k) : v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { return "1"; } };
+function markSquadMakerSeen() {
+  store("fclm-sm-seen", "1");
+  document.querySelectorAll('[data-id="squad-maker"].has-new').forEach((b) => b.classList.remove("has-new"));
+}
+if (store("fclm-sm-seen") !== "1") document.querySelectorAll('.sb-it[data-id="squad-maker"], .mnav-btn[data-id="squad-maker"]').forEach((b) => b.classList.add("has-new"));
+const smNews = store("fclm-sm-news") !== "1";
+let guideLater = store("fclm-guide-later") === "1";
+if (smNews) {
+  store("fclm-sm-news", "1");
+  if (firstVisit) { store("fclm-guide-later", "1"); firstVisit = false; }
+  firstPaint.then(() => setTimeout(showSquadNews, 900));
+} else if (guideLater) { store("fclm-guide-later", null); firstVisit = true; }
+
+function showSquadNews() {
+  if (activeNav === "squad-maker") return;
+  const narrow = NARROW.matches;
+  const btn = document.querySelector(narrow ? '.mnav-btn[data-id="squad-maker"]' : '.sb-it[data-id="squad-maker"]');
+  if (!btn) return;
+  if (narrow) btn.scrollIntoView({ block: "nearest", inline: "nearest" }); else sidebar.open();
+  const bubble = el("div", { class: `sm-news${narrow ? " below" : ""}`, role: "status" });
+  const go = el("button", { type: "button", class: "sm-news-go" }, el("strong", {}, "스쿼드메이커가 업데이트되었어요."), el("span", {}, "AI와 함께 더욱 강력한 팀을 구성해 보세요."));
+  const x = el("button", { type: "button", class: "sm-news-x", ariaLabel: "닫기" }, "✕");
+  bubble.append(go, x);
+  document.body.append(bubble);
+  const place = () => {
+    const r = btn.getBoundingClientRect(), mid = r.left + r.width / 2;
+    if (!narrow) return Object.assign(bubble.style, { position: "fixed", top: `${r.top + r.height / 2}px`, left: `${r.right + 14}px` });
+    const left = Math.max(8, Math.min(mid - 24, innerWidth - bubble.offsetWidth - 8)); // 휴대폰: 버튼 아래, 꼬리는 버튼 가운데
+    Object.assign(bubble.style, { position: "absolute", top: `${r.bottom + scrollY + 10}px`, left: `${left}px` });
+    bubble.style.setProperty("--tail", `${mid - left}px`);
+  };
+  if (narrow) place(); else setTimeout(place, 450); // 넓은 화면: 메뉴가 다 펼쳐진 뒤 자리를 잡는다
+  bubble.hidden = !narrow; if (!narrow) setTimeout(() => (bubble.hidden = false), 450);
+  const close = (keepMenu) => {
+    bubble.remove(); clearTimeout(timer);
+    removeEventListener("keydown", onKey); removeEventListener("resize", onResize); document.removeEventListener("pointerdown", onDown, true);
+    if (!narrow && !keepMenu) sidebar.close();
+  };
+  const onKey = (e) => { if (e.key === "Escape") close(); };
+  const onResize = () => close();
+  const onDown = (e) => { if (!bubble.contains(e.target) && !btn.contains(e.target)) close(); };
+  const timer = setTimeout(() => { if (!bubble.matches(":hover")) close(); }, 10000);
+  addEventListener("keydown", onKey); addEventListener("resize", onResize); document.addEventListener("pointerdown", onDown, true);
+  go.addEventListener("click", () => { close(); sidebar.setActive("squad-maker", { silent: false }); });
+  x.addEventListener("click", () => close());
+  btn.addEventListener("click", () => close(true), { once: true });
+  if (narrow) return;
+  // 사용자가 메뉴를 스쳐 지나가 메뉴가 스스로 접히면 말풍선도 같이 닫는다 (말풍선 위에 있는 동안은 기다린다)
+  const rail = btn.closest(".sb-rail"), folded = () => rail.dataset.state === "peek" && !bubble.matches(":hover") && close(true);
+  new MutationObserver(folded).observe(rail, { attributes: true, attributeFilter: ["data-state"] });
+  bubble.addEventListener("pointerleave", folded);
+}
 
 const guideBubble = document.querySelector(".guide-bubble");
 if (guideBubble && firstVisit) {

@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>기타 (효율·계산기) | FCLM</title>
+<meta name="description" content="FCLM 효율·계산기: 강화·상점 효율, 이적시장 수수료 계산기, 집중훈련 계산기">
+<link rel="canonical" href="https://fclm.kr/guide/etc">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="FCLM">
+<meta property="og:title" content="기타 (효율·계산기) | FCLM">
+<meta property="og:description" content="FCLM 효율·계산기: 강화·상점 효율, 이적시장 수수료 계산기, 집중훈련 계산기">
+<meta property="og:url" content="https://fclm.kr/guide/etc">
+<meta property="og:image" content="https://fclm.kr/static/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/png" href="/static/favicon.png?v=2">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png?v=2">
+<meta name="theme-color" content="#101116">
+<script src="/static/theme.js"></script>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css"> <!-- 본문 글꼴 Pretendard (OFL) -->
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/wanteddev/wanted-sans@v1.0.3/packages/wanted-sans/fonts/webfonts/variable/split/WantedSansVariable.css"> <!-- 제목·큰 숫자 글꼴 Wanted Sans (OFL) -->
+<link rel="stylesheet" href="/static/guide.css">
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-1315876984941536"
+     crossorigin="anonymous"></script>
+<link rel="stylesheet" href="/static/light-theme.css">
+</head>
+<body>
+<div class="g-layout">
+  <aside class="g-side"><div class="g-side-in">
+    <a class="g-logo" href="/" aria-label="FCLM 홈으로"><img src="/static/fclm-logo.png" alt="" width="132" height="28"></a>
+  <nav class="g-ruler" aria-label="가이드 목차">
+    <div class="g-grp on">
+      <a class="g-head" href="/guide">가이드</a>
+      <a href="/guide/screen">화면 둘러보기</a>
+      <a href="/guide/ask">질문하기</a>
+      <a href="/guide/team">@구단주명</a>
+      <a href="/guide/feed">#스쿼드 피드 ID</a>
+      <a href="/guide/send">스쿼드메이커로 내보내기</a>
+      <a href="/guide/record">전적검색</a>
+      <a href="/guide/squad">스쿼드메이커</a>
+      <a href="/guide/etc" aria-current="page">기타 (효율·계산기)</a>
+    </div>
+    <div class="g-grp">
+      <a class="g-head" href="/changelog">업데이트 내역</a>
+      <a href="/changelog#2026-12-14">V2.1.0 <small>12-14</small></a>
+      <a href="/changelog#2026-12-11">V2.0.0 <small>12-11</small></a>
+      <a href="/changelog#2026-12-05">V1.4.0 <small>12-05</small></a>
+      <a href="/changelog#2026-12-03">V1.3.0 <small>12-03</small></a>
+      <a href="/changelog#2026-11-27">V1.2.5 <small>11-27</small></a>
+      <a href="/changelog#2026-11-25">V1.2.4 <small>11-25</small></a>
+      <a href="/changelog#2026-11-24">V1.2.1 <small>11-24</small></a>
+      <a href="/changelog#2026-11-23">V1.2.0 <small>11-23</small></a>
+      <a href="/changelog#2026-11-21">V1.1.0 <small>11-21</small></a>
+      <a href="/changelog#2026-11-19">V1.0.0 <small>11-19</small></a>
+    </div>
+    <div class="g-grp">
+      <a class="g-head" href="/guide/data">데이터 & 문의</a>
+      <a href="/guide/data#basis">데이터 기준</a>
+      <a href="/guide/data#contact">버그 / 개선 / 문의사항</a>
+    </div>
+  </nav></div></aside>
+<main>
+  <nav class="crumb" aria-label="현재 위치"><a href="/">홈</a> / <a href="/guide">가이드</a> / 기타 (효율·계산기)</nav>
+
+  <h1>기타 (효율·계산기)</h1>
+  <p class="lead">메뉴의 <b>효율</b>과 <b>편의 기능</b>에서 강화·상점의 기대값을 비교하고, 이적시장 수수료와 집중훈련 포인트를 계산해요.</p>
+  <div class="m-window hero" data-scene="etc" role="img" aria-label="판매 금액 10억에 PC방 할인과 쿠폰 30%를 켜자 최종 수령 금액이 계산되고, 이어서 강화 효율 순위가 나오는 모습"><div class="m-bar"><i></i><i></i><i></i><span>fclm.kr</span></div><div class="m-stage"></div></div>
+  <div class="g-sec solo">
+    <div class="g-copy">
+      <h2>강화 효율</h2>
+      <ul>
+        <li><b>단계별 효율 순위</b>: 강화 단계마다 1회 기대 손익과 <b>회수율</b>이 높은 선수를 보여 줘요. 회수율 높은순·기대 수익 높은순으로 정렬해요.</li>
+        <li><b>선수별 시뮬레이터</b>: 선수를 골라 성공·실패 시 기대값과 실패 시 복구 기대값을 봐요. 시세를 직접 고치거나 강화 부스트 게이지를 바꿔 볼 수 있어요.</li>
+        <li>판매 방식(<b>PC방 · 집 · 실사용</b>)과 TOP CLASS 할인에 따라 수수료가 반영돼요.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="g-sec solo">
+    <div class="g-copy">
+      <h2>상점 효율</h2>
+      <p><b>FC 아이템 · 마일리지 · 스페셜 상점</b> 상품을 재화 1당 평균 BP가 높은 순으로 보여 줘요. 막대로 중간값·상위 10%·하위 10% 분포를 비교하고, 넥슨 공식 확률표와 웹상점으로 바로 갈 수 있어요.</p>
+    </div>
+  </div>
+  <div class="g-sec solo">
+    <div class="g-copy">
+      <h2>수수료 계산기</h2>
+      <p>판매할 선수의 금액(예: <code>1억 2000만</code>)과 수량을 넣으면 기본 수수료 40%에서 PC방·TOP CLASS 할인과 쿠폰 할인을 빼 <b>최종 수령 금액</b>을 계산해요. 쿠폰은 선수마다 따로 넣을 수 있고, 최대 할인 한도도 반영해요. 여러 선수를 추가해 한 번에 계산할 수도 있어요.</p>
+    </div>
+  </div>
+  <div class="g-sec solo">
+    <div class="g-copy">
+      <h2>집중훈련 계산기</h2>
+      <p>선수를 검색해 강화·포지션·팀컬러를 고르면, 다음 OVR까지 필요한 <b>최소 훈련 포인트</b>를 찾아 줘요. <b>오버롤 +1 추천</b>, <b>오버롤 최대</b>, <b>체감 추천</b> 버튼으로 포인트를 자동으로 나눌 수 있어요.</p>
+    </div>
+  </div>
+  <p class="g-home"><a href="/guide">가이드 홈으로</a><a href="/">FCLM 메인으로</a></p>
+</main>
+</div>
+<script type="module" src="/static/guide.js"></script>
+</body>
+</html>

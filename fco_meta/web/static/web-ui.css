@@ -994,6 +994,18 @@
   html.loading section:not([hidden])::after { content: ""; position: absolute; inset: 20px; border-radius: 12px; pointer-events: none;
                                              background: rgba(255, 255, 255, .06); animation: skel-pulse 1.2s ease-in-out infinite alternate; }
   @keyframes skel-pulse { to { opacity: .5; } }
+  /* 스쿼드메이커 스켈레톤 (index.html, 검색 목록 첫 로딩): 실제 칸과 같은 자리에 회색 덩어리 */
+  .sk { display: block; flex: none; border-radius: 8px; background: color-mix(in srgb, var(--text) 7%, transparent); animation: skel-pulse 1.2s ease-in-out infinite alternate; }
+  .sm-skel .sm-right { gap: 10px; padding: var(--sm-s3); }
+  .sk-head { height: 40px; width: 45%; }
+  .sk-sum { height: 92px; }
+  .sk-pitch { flex: 1 1 0; min-height: 320px; width: min(100%, 600px); align-self: center; border-radius: 12px; }
+  .sk-title { height: 28px; width: 30%; }
+  .sk-input { height: 46px; margin-bottom: 8px; }
+  .sk-row { height: 76px; }
+  .sm-results-list .sk-row { margin-bottom: 8px; }
+  @media (max-width: 980px) { .sm-skel .sm-right { display: none; } } /* 폰: 검색은 창으로 열리니 칸이 없다 */
+  @media (prefers-reduced-motion: reduce) { .sk { animation: none; } }
   @media (prefers-reduced-motion: reduce) { html.loading section::after { animation: none; } }
 
   /* ══ Collapsible Spring Sidebar (static/sidebar.js) ═════════════════════════════════ */
@@ -1036,6 +1048,30 @@
   .sb-it svg { width: 21px; height: 21px; flex: none; }
   .sb-it .sb-lb { margin-left: 12px; }
   .sb-lb { display: inline-block; white-space: nowrap; will-change: transform, opacity; pointer-events: none; }
+
+  /* 스쿼드메이커 소식 (한 번만 — web-ui.js showSquadNews): 넓은 화면은 펼친 메뉴 칸 오른쪽, 좁은 화면은 메뉴 버튼 아래 */
+  [data-id="squad-maker"].has-new { position: relative; }
+  [data-id="squad-maker"].has-new::after { content: ""; position: absolute; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+  .sb-it.has-new::after { left: 27px; top: 9px; }
+  .mnav-btn.has-new::after { right: 2px; top: 3px; width: 6px; height: 6px; }
+  .sm-news { z-index: 60; transform: translateY(-50%); display: flex; align-items: flex-start; width: max-content; max-width: 300px;
+             border-radius: 10px; background: var(--bg-2); border: 1px solid var(--line-strong); color: var(--text);
+             box-shadow: 0 8px 24px rgba(0, 0, 0, .35); }
+  .sm-news[hidden] { display: none; }
+  .sm-news-go { display: grid; gap: 2px; padding: 9px 4px 9px 12px; background: none; color: inherit; text-align: left; font-size: 13px; line-height: 1.45; word-break: keep-all; text-wrap: pretty; }
+  .sm-news-go span { color: var(--muted); }
+  .sm-news-x { flex: none; width: 22px; height: 22px; margin: 4px; padding: 0; border-radius: 6px; background: none; color: var(--muted); font-size: 11px; }
+  @media (hover: hover) { .sm-news-go:hover strong { text-decoration: underline; } .sm-news-x:hover { color: var(--text); background: rgba(255, 255, 255, .06); } }
+  .sm-news::after, .sm-news::before { content: ""; position: absolute; top: 50%; right: 100%; border: 6px solid transparent; transform: translateY(-50%); }
+  .sm-news::after { border-right-color: var(--line-strong); }
+  .sm-news::before { right: calc(100% - 1px); border-width: 5px; border-right-color: var(--bg-2); z-index: 1; }
+  .sm-news.below { transform: none; max-width: min(290px, calc(100vw - 16px)); }
+  .sm-news.below::after, .sm-news.below::before { top: auto; right: auto; bottom: 100%; left: var(--tail, 24px); transform: translateX(-50%); }
+  .sm-news.below::after { border-color: transparent transparent var(--line-strong); }
+  .sm-news.below::before { bottom: calc(100% - 1px); border-width: 5px; border-color: transparent transparent var(--bg-2); }
+  @media (prefers-reduced-motion: no-preference) {
+    .sm-news:not([hidden]) { animation: bubble-in .35s cubic-bezier(.2, .8, .3, 1) backwards; }
+  }
 
   /* Mobile top navigation strip */
   .mobile-nav { gap: 6px; padding: 4px; border-radius: 12px; background: var(--field); border: 1px solid var(--line); overflow-x: auto; }

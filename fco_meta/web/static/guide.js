@@ -295,11 +295,113 @@ const SCENES = {
     for (const s of tab.querySelectorAll(".m-steps span")) { await t.wait(600); s.classList.add("on"); }
     await t.wait(1400);
   },
+
+  async record(t) { // 전적검색: 구단주명 검색 → 티어 · 최근 경기 요약 · 30일 추이 · 득점 경로
+    t.stage.innerHTML = `<div class="m-panel m-rec"><div class="m-search"><span class="m-field"><span class="ph">구단주명을 입력하세요</span><span class="txt"></span></span><b class="m-btn">검색</b></div><div class="m-recbody"></div></div>`;
+    const body = t.q(".m-recbody");
+    await t.wait(400);
+    await t.type(t.q(".m-search .txt"), "구단주명", 70);
+    t.q(".m-search .ph")?.remove();
+    await t.point(t.q(".m-btn")); await t.click(); t.hideCursor();
+    await t.wait(500);
+    t.put(body, `<div class="m-rechead"><div class="m-h">구단주명<small>4-2-2-2 · 레알 마드리드</small></div><span class="m-pill">@팀 불러오기</span><span class="m-pill">스쿼드메이커로 보내기</span></div>`);
+    await t.wait(350);
+    t.put(body, `<div class="m-stats m-tiers"><div><small>현재 티어 (공식경기)</small><b>슈퍼챔피언스 · 812위</b></div><div><small>역대 최고 티어</small><b>슈퍼챔피언스 · 96위</b></div></div>`);
+    await t.wait(350);
+    t.put(body, `<div class="m-stats"><div><small>최근 30경기 승률</small><b>63.3%</b></div><div><small>평균 득 / 실</small><b>2.4 / 1.3</b></div><div><small>평균 점유율</small><b>52%</b></div><div><small>패스 · 태클</small><b>86% · 41%</b></div></div>`);
+    await t.wait(350);
+    const spark = t.put(body, `<div class="m-spark"><small>30일 랭킹 추이</small><svg viewBox="0 0 300 50" preserveAspectRatio="none"><path d="M0 38 L30 35 L60 40 L90 30 L120 32 L150 24 L180 27 L210 18 L240 20 L270 12 L300 9"/></svg></div>`);
+    requestAnimationFrame(() => requestAnimationFrame(() => spark.classList.add("on"))); // 왼쪽에서 오른쪽으로 그려진다
+    await t.wait(900);
+    const routes = t.put(body, `<div class="m-routes"><small>득점 경로</small></div>`);
+    for (const [k, v] of [["박스 안", .78], ["박스 밖", .22], ["헤더", .35], ["필드골", .58]]) {
+      t.put(routes, `<div class="m-row"><em>${k}</em><span class="t"><i style="transform:scaleX(${v})"></i></span><small>${pct(v)}</small></div>`);
+      await t.wait(160);
+    }
+    await t.wait(1800);
+  },
+
+  async squad(t) { // 스쿼드메이커: 자리 고르기 → 목록에서 누르면 그 자리에 → 선수를 누르면 메뉴
+    const SLOTS = [["LS", 38, 14, "fw"], ["RS", 62, 14, "fw"], ["LM", 14, 38, "mf"], ["RM", 86, 38, "mf"], ["LDM", 38, 54, "mf"], ["RDM", 62, 54, "mf"],
+                   ["LB", 12, 72, "df"], ["LCB", 36, 78, "df"], ["RCB", 64, 78, "df"], ["RB", 88, 72, "df"], ["GK", 50, 93, "gk"]];
+    const PICKS = [["티에리 앙리", "ST", 147, "14억 2,000만", 34], ["이언 라이트", "ST", 141, "8억 100만", 33]];
+    t.stage.innerHTML = `<div class="m-split m-sm"><div class="m-col">
+        <div class="m-stats"><div><small>급여</small><b class="sal">0/315</b></div><div><small>OVR</small><b class="ovr">–</b></div><div><small>스쿼드 가치</small><b class="val">–</b></div></div>
+        <div class="m-pitch m-smpitch">${SLOTS.map(([n, x, y, l]) => `<div class="m-slot" style="left:${x}%;top:${y}%"><i>+</i><b class="pos-${l}">${n}</b></div>`).join("")}</div></div>
+      <div class="m-panel"><div class="m-h">선수 검색</div><div class="m-field m-sfield"><span class="ph">선수 이름을 검색하세요.</span></div>
+        <div class="m-cards">${PICKS.map(([n, pos, ovr, price]) => `<div class="m-card"><i></i><span><b>${n}</b> <span class="info">ⓘ</span><br><small><em class="pos-fw">${pos}</em> ${ovr} · ${price}</small></span></div>`).join("")}
+          <div class="m-card dim"><i></i><span><b>호나우두</b><br><small><em class="pos-fw">ST</em> 146</small></span></div></div></div></div>`;
+    const slots = t.stage.querySelectorAll(".m-slot"), cards = t.stage.querySelectorAll(".m-card"), ph = t.q(".m-sfield .ph");
+    let sal = 0;
+    for (const i of [0, 1]) {
+      await t.wait(500);
+      await t.point(slots[i]); await t.click();
+      slots.forEach((s) => s.classList.remove("on")); slots[i].classList.add("on");
+      ph.textContent = `${SLOTS[i][0]}에 넣을 선수 이름을 검색하세요.`;
+      await t.wait(500);
+      if (cards[i].offsetParent) { await t.point(cards[i], 0.4); await t.click(); } // 폰에선 목록이 숨어 있다
+      const [n, , ovr, price, s] = PICKS[i];
+      slots[i].classList.remove("on"); slots[i].classList.add("filled");
+      slots[i].innerHTML = `<span class="m-ovr">${ovr}</span><i class="ph-in"></i><span class="nm">${n.split(" ").pop()}</span><b class="pos-fw">${SLOTS[i][0]} ${price.split(" ")[0]}</b>`;
+      sal += s;
+      t.q(".sal").textContent = `${sal}/315`; t.q(".ovr").textContent = i ? "144" : "147"; t.q(".val").textContent = i ? "22억" : "14억";
+    }
+    ph.textContent = "선수 이름을 검색하세요.";
+    await t.wait(700);
+    await t.point(slots[0]); await t.click(); t.hideCursor();
+    const a = t.stage.getBoundingClientRect(), b = slots[0].getBoundingClientRect();
+    const menu = t.put(t.stage, `<div class="m-dmenu" style="left:${b.left - a.left + b.width / 2 - 8}px;top:${b.top - a.top + 4}px"><div class="m-dhead">앙리<span>✕</span></div><p>챗봇에게 물어보기</p><p>상세 스탯 보기</p><p>변경하기 <small>›</small></p></div>`, "m-pop");
+    await t.wait(1200);
+    await t.point(menu.querySelectorAll("p")[2], 0.3); await t.click();
+    menu.innerHTML = `<div class="m-dhead">변경하기<span>✕</span></div><p>다른 선수로 변경하기</p><p>강화 단계 변경하기 <small>+8</small></p><p>시즌 변경하기</p>`;
+    t.hideCursor();
+    await t.wait(2000);
+  },
+
+  async etc(t) { // 수수료 계산기 → 강화 효율 순위
+    t.stage.innerHTML = `<div class="m-panel m-etc"><div class="m-tabs"><b class="on">수수료 계산기</b><b>강화 효율</b></div><div class="m-etcbody"></div></div>`;
+    const body = t.q(".m-etcbody"), tabs = t.stage.querySelectorAll(".m-tabs b");
+    body.innerHTML = `<div class="m-fee"><div class="m-field"><span class="ph">예: 1억 2000만</span><span class="txt"></span></div>
+      <div class="m-chips"><span class="pc">PC방 30%</span><span>TOP CLASS 20%</span></div>
+      <div class="m-chips cp"><small>쿠폰</small>${[0, 10, 20, 30, 40, 50].map((c) => `<span data-c="${c}"${c ? "" : ' class="on"'}>${c}%</span>`).join("")}</div>
+      <div class="m-feeres"><small>최종 수령 금액</small><b>–</b><span>최종 수수료 <em>–</em></span></div></div>`;
+    await t.wait(400);
+    await t.type(t.q(".m-fee .txt"), "10억", 90); t.q(".m-fee .ph")?.remove();
+    const res = t.q(".m-feeres b"), fee = t.q(".m-feeres em");
+    res.textContent = "6억"; fee.textContent = "- 4억 (40%)";
+    await t.wait(500);
+    await t.point(t.q(".m-chips .pc")); await t.click(); t.q(".m-chips .pc").classList.add("on");
+    res.textContent = "7억 2,000만"; fee.textContent = "- 2억 8,000만 (28%)";
+    await t.wait(500);
+    const c30 = t.q('.cp [data-c="30"]');
+    await t.point(c30); await t.click();
+    t.stage.querySelectorAll(".cp span").forEach((n) => n.classList.toggle("on", n === c30));
+    res.textContent = "8억 4,000만"; fee.textContent = "- 1억 6,000만 (16%)";
+    await t.wait(1500);
+    await switchTab(t, tabs, 1); t.hideCursor();
+    body.innerHTML = `<div class="m-h">+5 → +6 강화 효율<small>회수율 높은순</small></div><div class="m-eff"></div>`;
+    const list = t.q(".m-eff");
+    for (const [n, r, p] of [["UC 앙리", .97, "+1,240만"], ["25 UCL 라이스", .94, "+820만"], ["SPT 라이트", .91, "+410만"], ["PTG 수비멘디", .88, "-90만"]]) {
+      t.put(list, `<div class="m-row"><em>${n}</em><span class="t"><i style="transform:scaleX(${r})"></i></span><small>${Math.round(r * 100)}% · ${p}</small></div>`);
+      await t.wait(220);
+    }
+    await t.wait(1800);
+  },
 };
 
 // 좁은 화면의 가로 목차: 지금 페이지 칸이 보이게
-const here = document.querySelector('.g-side [aria-current="page"]');
-if (here && matchMedia("(max-width: 860px)").matches) here.parentElement.scrollLeft = here.offsetLeft - here.parentElement.offsetLeft - 16;
+const ruler = document.querySelector(".g-ruler");
+const here = ruler?.querySelector('[aria-current="page"]');
+if (here && matchMedia("(max-width: 860px)").matches) ruler.scrollLeft = here.offsetLeft - ruler.offsetLeft - 16;
+// 넓은 화면의 눈금자 목차: 포인터에 가까운 줄일수록 --i가 1에 가깝다 (64px 밖은 0)
+if (ruler && !REDUCE && matchMedia("(hover: hover) and (min-width: 861px)").matches) {
+  const rows = [...ruler.querySelectorAll("a")];
+  ruler.addEventListener("pointermove", (e) => rows.forEach((a) => {
+    const r = a.getBoundingClientRect(), d = Math.min(1, Math.abs(e.clientY - (r.top + r.height / 2)) / 64);
+    a.style.setProperty("--i", ((1 - d) ** 2).toFixed(3));
+  }));
+  ruler.addEventListener("pointerleave", () => rows.forEach((a) => a.style.setProperty("--i", 0)));
+}
 // ---------- 데이터 & 문의: 수집 범위와 시각 ----------
 const scopeLine = document.getElementById("g-scope");
 if (scopeLine) json("/api/meta").then((m) => {

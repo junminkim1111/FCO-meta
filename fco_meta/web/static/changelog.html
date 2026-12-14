@@ -19,47 +19,9 @@
 <script src="/static/theme.js"></script>
 <link rel="stylesheet" href="/static/guide.css">
 <style>
-  .g-layout {
-    grid-template-columns: 200px minmax(0, 1fr) 200px;
-    grid-template-areas: "guide content updates" "home home home";
-    row-gap: 0;
-  }
-  .g-side { grid-area: guide; }
-  main { grid-area: content; }
-  .g-layout > .g-home { grid-area: home; margin: 64px 0 40px; }
-  .cl-nav {
-    grid-area: updates;
-    position: sticky;
-    top: 24px;
-    align-self: start;
-    margin-top: 164px; /* 본문 제목 아래 구분선과 여백 */
-    max-height: calc(100vh - 48px);
-    overflow: auto;
-  }
-  .cl-nav h2 { margin: 0 0 12px; font-size: 14px; }
-  .cl-nav a {
-    display: block;
-    padding: 6px 12px;
-    border-inline-start: 1px solid var(--line-strong);
-    color: var(--muted);
-    font-size: 14px;
-    text-decoration: none;
-  }
-  .cl-nav a:hover, .cl-nav a[aria-current="location"] { color: var(--text); }
-  .cl-nav a[aria-current="location"] { border-color: var(--accent); }
-  .cl-nav a:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-  .cl-nav-title { display: block; font-size: 12px; }
+  .g-layout > .g-home { grid-column: 2; margin: 64px 0 40px; }
   main section[id] { scroll-margin-top: 24px; }
-  @media (max-width: 1024px) {
-    .g-layout { grid-template-columns: 200px minmax(0, 1fr); grid-template-areas: "guide updates" "guide content" "home home"; }
-    .cl-nav { position: static; display: flex; align-items: center; gap: 8px; margin-top: 24px; }
-    .cl-nav h2 { flex: none; margin: 0 4px 0 0; }
-    .cl-nav a { flex: none; border: 1px solid var(--line); border-radius: 8px; }
-  }
-  @media (max-width: 860px) {
-    .g-layout { grid-template-columns: minmax(0, 1fr); grid-template-areas: "guide" "updates" "content" "home"; }
-    main section[id] { scroll-margin-top: 72px; }
-  }
+  @media (max-width: 860px) { .g-layout > .g-home { grid-column: 1; } main section[id] { scroll-margin-top: 72px; } }
   @media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
   .cl-meta { margin: 0 0 4px; color: var(--muted); font-size: 13px; }
   .cl-cat { color: var(--accent); } /* [기능추가] 같은 분류 */
@@ -101,28 +63,37 @@
 <div class="g-layout">
   <aside class="g-side"><div class="g-side-in">
     <a class="g-logo" href="/" aria-label="FCLM 홈으로"><img src="/static/fclm-logo.png" alt="" width="132" height="28"></a>
-  <nav aria-label="가이드 목차">
-      <a href="/guide">가이드 홈</a>
+  <nav class="g-ruler" aria-label="가이드 목차">
+    <div class="g-grp">
+      <a class="g-head" href="/guide">가이드</a>
       <a href="/guide/screen">화면 둘러보기</a>
       <a href="/guide/ask">질문하기</a>
       <a href="/guide/team">@구단주명</a>
       <a href="/guide/feed">#스쿼드 피드 ID</a>
       <a href="/guide/send">스쿼드메이커로 내보내기</a>
-      <a href="/changelog" aria-current="page">업데이트 내역</a>
-      <a href="/guide/data">데이터 & 문의</a>
+      <a href="/guide/record">전적검색</a>
+      <a href="/guide/squad">스쿼드메이커</a>
+      <a href="/guide/etc">기타 (효율·계산기)</a>
+    </div>
+    <div class="g-grp on">
+      <a class="g-head" href="/changelog" aria-current="page">업데이트 내역</a>
+      <a href="/changelog#2026-12-14">V2.1.0 <small>12-14</small></a>
+      <a href="/changelog#2026-12-11">V2.0.0 <small>12-11</small></a>
+      <a href="/changelog#2026-12-05">V1.4.0 <small>12-05</small></a>
+      <a href="/changelog#2026-12-03">V1.3.0 <small>12-03</small></a>
+      <a href="/changelog#2026-11-27">V1.2.5 <small>11-27</small></a>
+      <a href="/changelog#2026-11-25">V1.2.4 <small>11-25</small></a>
+      <a href="/changelog#2026-11-24">V1.2.1 <small>11-24</small></a>
+      <a href="/changelog#2026-11-23">V1.2.0 <small>11-23</small></a>
+      <a href="/changelog#2026-11-21">V1.1.0 <small>11-21</small></a>
+      <a href="/changelog#2026-11-19">V1.0.0 <small>11-19</small></a>
+    </div>
+    <div class="g-grp">
+      <a class="g-head" href="/guide/data">데이터 & 문의</a>
+      <a href="/guide/data#basis">데이터 기준</a>
+      <a href="/guide/data#contact">버그 / 개선 / 문의사항</a>
+    </div>
   </nav></div></aside>
-  <nav class="cl-nav" aria-labelledby="cl-nav-heading">
-    <h2 id="cl-nav-heading">Changelog</h2>
-      <a href="#2026-12-11">V2.0.0 (2026-12-11)</a>
-      <a href="#2026-12-05">V1.4.0 (2026-12-05)</a>
-      <a href="#2026-12-03">V1.3.0 (2026-12-03)</a>
-      <a href="#2026-11-27">V1.2.5 (2026-11-27)</a>
-      <a href="#2026-11-25">V1.2.4 (2026-11-25)</a>
-      <a href="#2026-11-24">V1.2.1 (2026-11-24)</a>
-      <a href="#2026-11-23">V1.2.0 (2026-11-23)</a>
-      <a href="#2026-11-21">V1.1.0 (2026-11-21)</a>
-      <a href="#2026-11-19">V1.0.0 (2026-11-19)</a>
-  </nav>
 <main>
   <nav class="crumb" aria-label="현재 위치"><a href="/">홈</a> / <a href="/guide">가이드</a> / 업데이트 내역</nav>
 
@@ -136,6 +107,13 @@
     </div>
     <div class="cl-item">…그날의 다음 변경 (최신이 위)</div>
   </section> -->
+  <section class="g-block" id="2026-12-14">
+    <p class="cl-meta"><time datetime="2026-12-14">2026-12-14</time> (V2.1.0)</p>
+    <div class="cl-item">
+      <button class="cl-row" type="button" aria-expanded="false" aria-controls="cl-2026-12-14-1"><span class="cl-cat">[기능추가]</span> 스쿼드메이커 추가</button>
+      <div class="cl-fold" id="cl-2026-12-14-1"><div><p>AI와 함께 나만의 스쿼드를 제작할 수 있어요.</p></div></div>
+    </div>
+  </section>
   <section class="g-block" id="2026-12-11">
     <p class="cl-meta"><time datetime="2026-12-11">2026-12-11</time> (V2.0.0)</p>
     <div class="cl-item">
@@ -240,8 +218,8 @@
 </div>
 <script type="module" src="/static/guide.js"></script>
 <script>
-  const mark = () => document.querySelectorAll(".cl-nav a").forEach((a) =>
-    a.getAttribute("href") === location.hash ? a.setAttribute("aria-current", "location") : a.removeAttribute("aria-current"));
+  const mark = () => document.querySelectorAll('.g-side a[href^="/changelog#"]').forEach((a) =>
+    a.hash === location.hash ? a.setAttribute("aria-current", "location") : a.removeAttribute("aria-current"));
   addEventListener("hashchange", mark);
   mark();
   // 변경 줄 접기·펼치기: 챗봇 생각 단계(trace.js disclosure)와 같은 방식

@@ -92,7 +92,13 @@
   <section id="view-record" class="nav-view" data-view="record" aria-label="전적검색" hidden></section>
   <section id="view-tools" class="nav-view" data-view="tools" aria-label="편의 기능" hidden></section>
   <section id="view-efficiency" class="nav-view" data-view="efficiency" aria-label="효율" hidden></section>
-  <section id="view-squad-maker" class="nav-view sm-view" data-view="squad-maker" aria-label="스쿼드메이커" hidden></section>
+  <section id="view-squad-maker" class="nav-view sm-view" data-view="squad-maker" aria-label="스쿼드메이커" hidden>
+    <!-- 스켈레톤: 스쿼드메이커 스크립트가 붙으면 통째로 바뀐다 -->
+    <div class="sm-layout sm-skel" aria-busy="true" aria-label="스쿼드메이커 불러오는 중">
+      <div class="sm-left sm-panel"><i class="sk sk-head"></i><i class="sk sk-sum"></i><i class="sk sk-pitch"></i></div>
+      <div class="sm-right sm-panel"><i class="sk sk-title"></i><i class="sk sk-input"></i><i class="sk sk-row"></i><i class="sk sk-row"></i><i class="sk sk-row"></i><i class="sk sk-row"></i><i class="sk sk-row"></i><i class="sk sk-row"></i></div>
+    </div>
+  </section>
   <!-- 챗봇이 짠 스쿼드: 떠 있는 동안 위 상세 칸을 가린다 -->
   <section id="squad-panel" aria-live="polite" hidden></section>
   <section id="comparison-panel" aria-labelledby="comparison-title" aria-live="polite" hidden></section>

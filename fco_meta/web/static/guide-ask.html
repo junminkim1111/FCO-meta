@@ -28,15 +28,36 @@
 <div class="g-layout">
   <aside class="g-side"><div class="g-side-in">
     <a class="g-logo" href="/" aria-label="FCLM 홈으로"><img src="/static/fclm-logo.png" alt="" width="132" height="28"></a>
-  <nav aria-label="가이드 목차">
-      <a href="/guide">가이드 홈</a>
+  <nav class="g-ruler" aria-label="가이드 목차">
+    <div class="g-grp on">
+      <a class="g-head" href="/guide">가이드</a>
       <a href="/guide/screen">화면 둘러보기</a>
       <a href="/guide/ask" aria-current="page">질문하기</a>
       <a href="/guide/team">@구단주명</a>
       <a href="/guide/feed">#스쿼드 피드 ID</a>
       <a href="/guide/send">스쿼드메이커로 내보내기</a>
-      <a href="/changelog">업데이트 내역</a>
-      <a href="/guide/data">데이터 & 문의</a>
+      <a href="/guide/record">전적검색</a>
+      <a href="/guide/squad">스쿼드메이커</a>
+      <a href="/guide/etc">기타 (효율·계산기)</a>
+    </div>
+    <div class="g-grp">
+      <a class="g-head" href="/changelog">업데이트 내역</a>
+      <a href="/changelog#2026-12-14">V2.1.0 <small>12-14</small></a>
+      <a href="/changelog#2026-12-11">V2.0.0 <small>12-11</small></a>
+      <a href="/changelog#2026-12-05">V1.4.0 <small>12-05</small></a>
+      <a href="/changelog#2026-12-03">V1.3.0 <small>12-03</small></a>
+      <a href="/changelog#2026-11-27">V1.2.5 <small>11-27</small></a>
+      <a href="/changelog#2026-11-25">V1.2.4 <small>11-25</small></a>
+      <a href="/changelog#2026-11-24">V1.2.1 <small>11-24</small></a>
+      <a href="/changelog#2026-11-23">V1.2.0 <small>11-23</small></a>
+      <a href="/changelog#2026-11-21">V1.1.0 <small>11-21</small></a>
+      <a href="/changelog#2026-11-19">V1.0.0 <small>11-19</small></a>
+    </div>
+    <div class="g-grp">
+      <a class="g-head" href="/guide/data">데이터 & 문의</a>
+      <a href="/guide/data#basis">데이터 기준</a>
+      <a href="/guide/data#contact">버그 / 개선 / 문의사항</a>
+    </div>
   </nav></div></aside>
 <main>
   <nav class="crumb" aria-label="현재 위치"><a href="/">홈</a> / <a href="/guide">가이드</a> / 질문하기</nav>
@@ -58,6 +79,23 @@
     </div>
     <div class="m-window" data-scene="examples" role="img" aria-label="입력창에 예시 질문이 차례로 입력되는 모습"><div class="m-bar"><i></i><i></i><i></i><span>fclm.kr</span></div><div class="m-stage"></div></div>
   </div>
+  </div>
+  <div class="g-sec solo">
+    <div class="g-copy">
+      <h2>선수 비교 패널</h2>
+      <p>"라이스랑 수비멘디를 비교해 줘."처럼 두 선수를 비교해 달라고 하면 답과 함께 <b>비교 패널</b>이 열려요. 시즌·강화·가격, 랭커 사용률·평점, 주요 능력치를 나란히 보여 주고, 예산이나 강화를 말하면 그 기준으로, 아니면 가격이 비슷한 8~11강으로 맞춰요.</p>
+    </div>
+  </div>
+  <div class="g-sec solo">
+    <div class="g-copy">
+      <h2>화면과 이어지는 챗봇</h2>
+      <ul>
+        <li>입력창의 <b>+ → &gt; 보고 있는 화면 연결</b>을 누르면 지금 보고 있는 왼쪽 화면을 챗봇이 읽고 답해요.</li>
+        <li>"OO 전적 열어 줘", "감독모드 팀컬러 분포 보여 줘"처럼 말하면 챗봇이 왼쪽 화면을 직접 열어 줘요.</li>
+        <li>선수를 챗봇 칸으로 끌어다 놓거나 <b>선수 첨부</b>를 누르면 그 선수가 질문에 붙어요.</li>
+        <li>필요하면 커뮤니티의 카드 후기도 참고해 답해요.</li>
+      </ul>
+    </div>
   </div>
   <p class="g-home"><a href="/guide">가이드 홈으로</a><a href="/">FCLM 메인으로</a></p>
 </main>

@@ -28,15 +28,36 @@
 <div class="g-layout">
   <aside class="g-side"><div class="g-side-in">
     <a class="g-logo" href="/" aria-label="FCLM 홈으로"><img src="/static/fclm-logo.png" alt="" width="132" height="28"></a>
-  <nav aria-label="가이드 목차">
-      <a href="/guide">가이드 홈</a>
+  <nav class="g-ruler" aria-label="가이드 목차">
+    <div class="g-grp on">
+      <a class="g-head" href="/guide">가이드</a>
       <a href="/guide/screen" aria-current="page">화면 둘러보기</a>
       <a href="/guide/ask">질문하기</a>
       <a href="/guide/team">@구단주명</a>
       <a href="/guide/feed">#스쿼드 피드 ID</a>
       <a href="/guide/send">스쿼드메이커로 내보내기</a>
-      <a href="/changelog">업데이트 내역</a>
-      <a href="/guide/data">데이터 & 문의</a>
+      <a href="/guide/record">전적검색</a>
+      <a href="/guide/squad">스쿼드메이커</a>
+      <a href="/guide/etc">기타 (효율·계산기)</a>
+    </div>
+    <div class="g-grp">
+      <a class="g-head" href="/changelog">업데이트 내역</a>
+      <a href="/changelog#2026-12-14">V2.1.0 <small>12-14</small></a>
+      <a href="/changelog#2026-12-11">V2.0.0 <small>12-11</small></a>
+      <a href="/changelog#2026-12-05">V1.4.0 <small>12-05</small></a>
+      <a href="/changelog#2026-12-03">V1.3.0 <small>12-03</small></a>
+      <a href="/changelog#2026-11-27">V1.2.5 <small>11-27</small></a>
+      <a href="/changelog#2026-11-25">V1.2.4 <small>11-25</small></a>
+      <a href="/changelog#2026-11-24">V1.2.1 <small>11-24</small></a>
+      <a href="/changelog#2026-11-23">V1.2.0 <small>11-23</small></a>
+      <a href="/changelog#2026-11-21">V1.1.0 <small>11-21</small></a>
+      <a href="/changelog#2026-11-19">V1.0.0 <small>11-19</small></a>
+    </div>
+    <div class="g-grp">
+      <a class="g-head" href="/guide/data">데이터 & 문의</a>
+      <a href="/guide/data#basis">데이터 기준</a>
+      <a href="/guide/data#contact">버그 / 개선 / 문의사항</a>
+    </div>
   </nav></div></aside>
 <main>
   <nav class="crumb" aria-label="현재 위치"><a href="/">홈</a> / <a href="/guide">가이드</a> / 화면 둘러보기</nav>
@@ -63,6 +84,24 @@
       </ul>
     </div>
     <div class="m-window" data-scene="detail" role="img" aria-label="포메이션 상세를 아래로 내려 상대 포메이션별 전적 막대에 커서를 올리면 경기 수와 승·무·패가 뜨는 모습"><div class="m-bar"><i></i><i></i><i></i><span>fclm.kr</span></div><div class="m-stage"></div></div>
+  </div>
+  <div class="g-sec solo">
+    <div class="g-copy">
+      <h2>공식경기 · 감독모드</h2>
+      <p>맨 위 <b>공식경기 · 감독모드</b> 버튼으로 두 모드의 랭커 TOP 10,000 통계를 따로 볼 수 있어요. 분포·상세·스쿼드가 모두 고른 모드 기준으로 바뀌어요.</p>
+    </div>
+  </div>
+  <div class="g-sec solo">
+    <div class="g-copy">
+      <h2>구단가치 필터</h2>
+      <p>분포 막대 위의 <b>구단가치</b> 범위(예: 100억~200억)를 고르면 그 구단가치대 랭커만으로 포메이션·팀컬러 분포와 상세를 다시 계산해요. 내 구단가치와 비슷한 랭커들이 뭘 쓰는지 볼 때 좋아요.</p>
+    </div>
+  </div>
+  <div class="g-sec solo">
+    <div class="g-copy">
+      <h2>랭커 이름과 선수 누르기</h2>
+      <p>상세의 랭커 이름을 누르면 <b>전적검색 · 스쿼드 첨부 · 스쿼드메이커로 보내기 · 구단주명 복사</b> 메뉴가 열려요. 경기장의 선수를 누르면 <b>선수 첨부</b>(챗봇 질문에 붙이기)와 <b>선수명 복사</b>가 나오고, PC에서는 선수를 챗봇 칸으로 끌어다 놓아도 질문에 붙어요.</p>
+    </div>
   </div>
   <p class="g-home"><a href="/guide">가이드 홈으로</a><a href="/">FCLM 메인으로</a></p>
 </main>
