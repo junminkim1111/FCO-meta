@@ -1350,9 +1350,14 @@ def create_app(
             chat_log.record(outcome="beta_check", ok=True)
         return {"ok": True}
 
+    def from_admin(request: Request) -> bool:
+        """관리자 기기(관리자 비밀번호를 기억한 브라우저)의 요청인지 — 틀린 값은 그냥 일반 방문으로 센다 (막거나 횟수를 세지 않는다)."""
+        given = request.headers.get("x-admin-key") or ""
+        return bool(admin_key and given) and hmac.compare_digest(given.encode(), admin_key.encode())
+
     @app.post("/api/feature-usage", status_code=204, include_in_schema=False)
     def feature_usage(req: FeatureUsage, request: Request) -> Response:
-        if feature_limit.check(_visitor(request)):
+        if not from_admin(request) and feature_limit.check(_visitor(request)):
             chat_log.record_feature(req.event, req.visit_id, req.step)
         return Response(status_code=204)
 
@@ -1362,10 +1367,12 @@ def create_app(
         path = req.path.split("?")[0].split("#")[0].rstrip("/") or "/"
         ua = request.headers.get("user-agent", "")
         v = visits.visitor_id(_visitor(request), ua)
+        kid = beta.peek(request.headers.get("x-beta-key")) if beta.enabled else None
+        if from_admin(request) or kid == "admin":
+            return Response(status_code=204)
         if path in VISIT_PATHS and visits.first(v, path) and visit_limit.check(_visitor(request)):
             ref = (urlsplit(req.ref).hostname or "").removeprefix("www.")
             own = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(":")[0].removeprefix("www.")
-            kid = beta.peek(request.headers.get("x-beta-key")) if beta.enabled else None
             chat_log.record(outcome="visit", path=path, ref="" if ref == own else ref, device="mobile" if MOBILE_UA.search(ua) else "desktop",
                             v=v, **({"key": kid} if kid else {}))  # fmt: skip
         return Response(status_code=204)

@@ -1,4 +1,4 @@
-import { recordFeature } from "/static/feature-usage.js";
+import { recordFeature, adminHeader } from "/static/feature-usage.js";
 // 가이드 페이지 공통: 실제 화면을 HTML로 다시 그린 모형(.m-window[data-scene])을 화면에 보일 때만 반복 재생한다.
 // 움직임 줄이기를 켠 사용자에게는 마지막 장면을 멈춘 채로 보여 준다. 꼬리말도 여기서 붙인다.
 recordFeature(location.pathname === "/changelog" ? "changelog" : "guide");
@@ -412,7 +412,7 @@ if (scopeLine) json("/api/meta").then((m) => {
 // 방문 통계 (IP·UA는 서버가 해시로만)
 {
   let key = ""; try { key = localStorage.getItem("fclm-beta-key") || ""; } catch {}
-  fetch("/api/visit", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json", ...(key && { "X-Beta-Key": key }) }, body: JSON.stringify({ path: location.pathname, ref: document.referrer }) }).catch(() => {});
+  fetch("/api/visit", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json", ...(key && { "X-Beta-Key": key }), ...adminHeader() }, body: JSON.stringify({ path: location.pathname, ref: document.referrer }) }).catch(() => {});
 }
 
 // ---------- 꼬리말 ----------

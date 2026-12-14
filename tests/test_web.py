@@ -1355,6 +1355,16 @@ def test_visit_is_logged_without_ip_or_user_agent_and_the_id_changes_daily(db, t
     assert log.pending[-1]["ref"] == ""  # 같은 사이트에서 온 것은 빈값
 
 
+def test_admin_device_stays_out_of_visit_and_journey_stats(db, tmp_path):  # noqa: F811
+    c, log = visit_app(tmp_path, [1_800_000_000.0], admin_key="secret")
+    visit(c, **{"X-Admin-Key": "secret"})
+    c.post("/api/feature-usage", json={"event": "fc_open", "visit_id": "a" * 32, "step": 1}, headers={"X-Admin-Key": "secret"})
+    assert not log.pending and not log.journey_pending and not log.feature_pending
+    visit(c, **{"X-Admin-Key": "wrong"})  # 틀린 값은 일반 방문으로 센다
+    c.post("/api/feature-usage", json={"event": "fc_open", "visit_id": "b" * 32, "step": 1}, headers={"X-Admin-Key": "wrong"})
+    assert len(log.pending) == 1 and len(log.journey_pending) == 1
+
+
 def test_same_visitor_and_page_is_logged_once_per_30_minutes(db, tmp_path):  # noqa: F811
     clock = [1_800_000_000.0]
     c, log = visit_app(tmp_path, clock)

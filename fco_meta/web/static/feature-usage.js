@@ -1,4 +1,6 @@
 const storageKey = "fclm-usage-visit";
+// 이 기기에 관리자 비밀번호가 기억돼 있으면(/admin) 같이 보내 방문·이용 흐름 통계에서 빠진다
+export const adminHeader = () => { try { const k = localStorage.getItem("fclm-admin"); return k ? { "X-Admin-Key": k } : {}; } catch { return {}; } };
 let visit;
 
 
@@ -15,7 +17,7 @@ export function recordFeature(event) {
   try { sessionStorage.setItem(storageKey, JSON.stringify(visit)); } catch {}
   fetch("/api/feature-usage", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...adminHeader() },
     body: JSON.stringify({ event, visit_id: visit.id, step: visit.step }),
     keepalive: true,
   }).catch(() => {});
