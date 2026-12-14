@@ -7,10 +7,10 @@ import { stepProgress } from "/static/step-progress.js";
 // 스쿼드 이미지 저장: 시안 고르기 → 꾸미기. 미리보기와 저장 PNG는 같은 1080×1350 캔버스.
 const PAPER = "#f5eddc";
 const INK = "#261f1c";
-const asset = (kind, key) => "/api/squad-maker/poster-image/" + kind + "/" + encodeURIComponent(key);
+const asset = (kind, key) => "/api/squad-maker/poster-image/" + kind + "/" + encodeURIComponent(key) + ".png"; // .png: Cloudflare가 엣지에 캐시
 // 화면에만 보이는 사진(갤러리·시즌 버튼)은 넥슨 CDN에서 바로 받는다. 캔버스에 그릴 때만 위 프록시를 거친다
 const NEXON = "https://fco.dn.nexoncdn.co.kr/live/externalAssets/common/";
-const direct = (url) => url.replace(/^\/api\/squad-maker\/poster-image\/(\w+)\/([\w-]+)$/, (_, kind, key) =>
+const direct = (url) => url.replace(/^\/api\/squad-maker\/poster-image\/(\w+)\/([\w-]+)\.png$/, (_, kind, key) =>
   kind === "season" ? `https://ssl.nexon.com/s2/game/fc/online/obt/externalAssets/new/season/${key}.png` : `${NEXON}${kind}/p${key}.png`);
 const seasonKey = (img) => img?.match(/\/([\w-]+)\.png(?:\?.*)?$/i)?.[1];
 const normal = '900 150px PosterBlock, "Arial Black", sans-serif';
@@ -747,13 +747,27 @@ export function openSquadPoster({snapshot, el, traitIcons, lineOf, evaluate, sea
     const img = el("img", {alt: "", onload: settle, onerror() { if (this.dataset.fb) return settle.call(this); this.dataset.fb = 1; this.src = direct(asset("players", s.player.pid || s.player.sp_id % 1000000)); }});
     const card = el("button", {type: "button", class: "sp-fc", style: `left:${6 + x * 0.88}%;top:${gk ? 90 : 76 - y * 0.67}%`, ariaLabel: `${s.slot} ${s.player?.name || "빈 자리"}`, disabled: !s.player},
       el("span", {class: "sp-fc-ph"}, s.player ? img : null), el("b", {text: s.player?.name || ""}), el("small", {text: s.slot}));
+    if (s.player) for (const ev of ["pointerenter", "pointerdown", "focus"]) card.addEventListener(ev, () => prepGallery(s.player), {once: true});
     if (s.player) card.onclick = () => {
       for (const c of pitchEl.querySelectorAll(".sp-fc")) c.ariaPressed = String(c === card);
       renderFaceGallery(facePanel, {player: s.player, chosen: faceUrl(s), seasons, el,
-        onPick: (url) => { picks.set(s.index, url); setFace(img, url); }});
+        onPick: (url) => { picks.set(s.index, url); setFace(img, url); prepPortrait(url); }});
     };
     slotCards.set(s.index, img);
     pitchEl.append(card);
+  }
+  // 경기장 사진 11장과 시즌 목록: 창을 열자마자 받기 시작해, 시안을 고르는 동안 끝나게 한다
+  function prepFaces() { for (const s of snapshot.slots) if (s.player) { setFace(slotCards.get(s.index), faceUrl(s)); seasons(s.player.sp_id); } }
+  // 사진을 바꾸면 캔버스용(프록시)도 바로 받아 오려 둔다 — "다음"을 누를 때쯤 끝나 있게
+  function prepPortrait(url) { load(url).then((img) => { if (img && !cutouts.has(img)) cutouts.set(img, cutout(img)); }); }
+  // 선수에 올리거나 누르려는 순간 그 선수의 사진 목록(다른 시즌·기본 얼굴·시즌 배지)을 미리 받는다
+  const warmed = [];
+  function prepGallery(p) {
+    seasons(p.sp_id).then((list) => {
+      const urls = list.flatMap((sc) => [asset("playersAction", sc.sp_id), seasonKey(sc.season_img) && asset("season", seasonKey(sc.season_img))]);
+      urls.push(asset("players", p.pid || p.sp_id % 1000000));
+      for (const u of urls) if (u) { const i = new Image(); i.src = direct(u); warmed.push(i); } // 갤러리 칸과 같은 주소라 캐시를 그대로 쓴다
+    });
   }
   function setFace(img, url) {
     const src = direct(url);
@@ -765,7 +779,7 @@ export function openSquadPoster({snapshot, el, traitIcons, lineOf, evaluate, sea
   // 고른 시안 그림이 경기장 자리로 커지며 바뀐다
   function faces(t, from) {
     chosen = t; pick.hidden = true; editView.hidden = true; facesView.hidden = false; show(1);
-    for (const s of snapshot.slots) if (s.player) { setFace(slotCards.get(s.index), faceUrl(s)); seasons(s.player.sp_id); }
+    prepFaces();
     if (!from) return;
     emptyPanel();
     const a = from.getBoundingClientRect(), b = pitchEl.getBoundingClientRect();
@@ -837,6 +851,7 @@ export function openSquadPoster({snapshot, el, traitIcons, lineOf, evaluate, sea
     a.click(); recordFeature("poster_download"); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   }, "image/png");
   if (!snapshot.slots.some(s => s.player)) { pick.replaceChildren(el("p", {class: "sp-empty", text: "선발 선수를 먼저 배치해 주세요"})); return; }
+  prepFaces();
   Promise.all([evaluate(), load("/static/poster/ink-field.png"), load("/static/fclm-logo.png"), load("/static/poster/grades.png"),
     load("/static/poster/print-grain.png"), load("/static/poster/starting-xi.webp"),
     load("/static/poster/pixel-field.webp"), load("/static/poster/pixel-characters.png"), document.fonts.load("700 12px Galmuri11","선수"),

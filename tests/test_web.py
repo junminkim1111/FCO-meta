@@ -1,6 +1,7 @@
 import json
 
 import pytest
+import httpx
 from test_analytics import db  # noqa: F401  (아스널 4명 랭커, usage_stats 빌드 완료)
 
 pytest.importorskip("fastapi")
@@ -3229,3 +3230,24 @@ def test_stored_journeys_merge_with_new_steps_after_restart():
     _, counts, journeys = second._features("2020-01-01")
     assert counts == {"main_chat": 1, "fc_open": 1}
     assert journeys == [{"events": [["main_chat", 1_800_000_000], ["fc_open", 1_800_000_010]], "ended": False}]
+
+
+def test_poster_image_proxy_caches_and_serves_png_urls(client, monkeypatch):
+    # .png 주소(Cloudflare 엣지 캐시용)와 옛 주소 모두 되고, 같은 사진·없는 사진은 넥슨에 다시 묻지 않는다
+    calls = []
+    png = b"\x89PNG\r\n\x1a\n" + b"x" * 10
+
+    def fake_get(self, url, **kw):
+        calls.append(url.rsplit("/", 1)[1])
+        found = url.endswith("/p1.png")
+        return httpx.Response(200 if found else 403, content=png if found else b"no", request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx.Client, "get", fake_get)
+    first = client.get("/api/squad-maker/poster-image/playersAction/1.png")
+    assert first.status_code == 200 and first.content == png
+    assert "s-maxage" in first.headers["cache-control"]
+    assert client.get("/api/squad-maker/poster-image/playersAction/1").content == png
+    assert client.get("/api/squad-maker/poster-image/playersAction/2.png").status_code == 404
+    assert client.get("/api/squad-maker/poster-image/playersAction/2.png").status_code == 404
+    assert client.get("/api/squad-maker/poster-image/bad/2.png").status_code == 404
+    assert calls == ["p1.png", "p2.png"]

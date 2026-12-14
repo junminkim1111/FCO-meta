@@ -2336,7 +2336,15 @@ def create_app(
         session.team = session.attached = None
         return {"ok": True}
 
-    @app.get("/api/squad-maker/poster-image/{kind}/{key}")
+    # 포스터 사진 프록시: 넥슨과의 연결은 계속 열어 두고, 받은 사진(없는 사진도)은 메모리에 들고 있는다.
+    # 주소 끝의 .png 덕에 Cloudflare가 엣지에 캐시해, 두 번째 요청부터는 서버까지 오지 않는다.
+    poster_http = httpx.Client(timeout=8)
+    poster_cache: OrderedDict[str, bytes | None] = OrderedDict()  # url → PNG (None = 넥슨에 없음)
+    poster_lock = threading.Lock()
+    POSTER_CACHE_MAX = 600  # ponytail: 약 30KB × 600 = 18MB 고정 상한, 서버 메모리가 빠듯하면 줄인다
+
+    @app.get("/api/squad-maker/poster-image/{kind}/{key}")  # 예전 주소 (캐시된 옛 스크립트용)
+    @app.get("/api/squad-maker/poster-image/{kind}/{key}.png")  # 아래 데코레이터가 먼저 등록돼야 .png가 key에 섞이지 않는다
     def squad_poster_image(kind: str, key: str) -> Response:
         # Fixed CDN paths keep the exported canvas same-origin.
         common = "https://fco.dn.nexoncdn.co.kr/live/externalAssets/common"
@@ -2347,13 +2355,30 @@ def create_app(
             url = f"{common}/{kind}/{prefix}{key}.png"
         else:
             raise HTTPException(404)
-        try:
-            img = httpx.get(url, timeout=8)
-        except httpx.HTTPError:
-            raise HTTPException(502, "이미지를 불러올 수 없어요.") from None
-        if img.status_code != 200 or not img.content.startswith(b"\x89PNG\r\n\x1a\n"):
+        with poster_lock:
+            hit = url in poster_cache
+            if hit:
+                poster_cache.move_to_end(url)
+                body = poster_cache[url]
+        if not hit:
+            try:
+                img = poster_http.get(url)
+            except httpx.HTTPError:
+                raise HTTPException(502, "이미지를 불러올 수 없어요.") from None
+            ok = img.status_code == 200 and img.content.startswith(b"\x89PNG\r\n\x1a\n")
+            if not ok and img.status_code < 500:  # 넥슨 쪽 일시 오류(5xx)는 기억하지 않는다
+                body = None
+            elif ok:
+                body = img.content
+            else:
+                raise HTTPException(404)
+            with poster_lock:
+                poster_cache[url] = body
+                while len(poster_cache) > POSTER_CACHE_MAX:
+                    poster_cache.popitem(last=False)
+        if body is None:
             raise HTTPException(404)
-        return Response(img.content, media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
+        return Response(body, media_type="image/png", headers={"Cache-Control": "public, max-age=86400, s-maxage=604800"})
 
     @app.get("/api/squad-maker/meta")
     def api_squad_maker_meta() -> dict[str, Any]:
