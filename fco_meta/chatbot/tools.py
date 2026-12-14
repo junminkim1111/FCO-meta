@@ -1335,6 +1335,21 @@ TOOLS: list[dict[str, Any]] = [
             [],
         ),
     },
+    {
+        "name": "show_team_import",
+        "description": (
+            "채팅에 '팀 가져오기' 입력 카드를 띄운다. 사용자가 카드에서 확인하고 '가져오기'를 눌러야 그 팀이 캔버스에 올라간다(직접 불러오지 않는다). "
+            "사용자가 구단주 닉네임이나 #피드ID만 적었거나, 자기 팀을 불러와야 하는 요청인데 [사용자 팀: …] 블록이 없을 때 호출한다."
+        ),
+        "input_schema": _schema(
+            {
+                "mark": {"type": "string", "enum": ["@", "#"], "description": "@ 구단주 닉네임, # 스쿼드 피드 ID (기본 @)"},
+                "value": {"type": "string", "description": "메시지에서 짐작한 닉네임 또는 피드 ID (@·# 없이). 모르면 비운다"},
+                "mode": {"type": "string", "enum": ["official", "manager"], "description": "사용자가 모드를 말했을 때만"},
+            },
+            [],
+        ),
+    },
 ]
 
 
@@ -1442,11 +1457,12 @@ def question_mode(question: str) -> str | None:
 
 JUDGE_TOOLS = ("squad_candidates", "check_squad")  # 큰 모델: 도구의 초안을 사용자 요청에 맞게 고친다
 WEB_ONLY_TOOLS = ("show_squad", "compare_players", "get_current_view", "control_panel")
-SQUAD_MAKER_ONLY_TOOLS = frozenset({"edit_squad_maker", "get_previous_squad_context"})
+SQUAD_MAKER_ONLY_TOOLS = frozenset({"edit_squad_maker", "get_previous_squad_context", "show_team_import"})
 SQUAD_MAKER_LINEUP_TOOLS = {"recommend_squad", "check_squad", "get_ranker_squad"}
 SQUAD_MAKER_TOOLS = frozenset({
     "edit_squad_maker",
     "get_previous_squad_context",
+    "show_team_import",
     "recommend_squad",
     "check_squad",
     "squad_candidates",

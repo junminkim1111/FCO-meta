@@ -613,6 +613,10 @@ def _relay(
                 for upd in squad_maker_tools.turn_updates:
                     yield _event(type="squad_update", squad=upd["squad"], summary=upd["summary"], **extra)
                 squad_maker_tools.turn_updates.clear()
+            if imports := getattr(squad_maker_tools, "turn_imports", None):
+                for card in imports:
+                    yield _event(type="team_import", **card, **extra)
+                imports.clear()
         else:
             if not started:
                 started = True
@@ -3342,6 +3346,7 @@ class _SquadMakerTools(_LockedTools):
         self.session = session
         self.live_cache = live_cache
         self.turn_updates: list[dict[str, Any]] = []
+        self.turn_imports: list[dict[str, Any]] = []  # show_team_import가 띄울 가져오기 카드
         self.last_db_wait_ms: float | None = None
 
     _db_lock = _SessionTools._db_lock
@@ -3363,6 +3368,14 @@ class _SquadMakerTools(_LockedTools):
                 "before_lineup": sess.before_lineup,
                 "recent_turns": sess.sm_turns[-turns:],
             }, ensure_ascii=False), False
+
+        if name == "show_team_import":
+            mark = "#" if tool_input.get("mark") == "#" else "@"
+            value = str(tool_input.get("value") or "").strip().lstrip("@#")[:30]
+            mode = tool_input.get("mode") if tool_input.get("mode") in ("official", "manager") else None
+            self.turn_imports.append({"mark": mark, "value": value, "mode": mode})
+            return json.dumps({"ok": True, "note": "입력 카드를 띄웠어요. 사용자가 확인하고 '가져오기'를 누르면 캔버스에 올라가요. "
+                                                   "시스템 프롬프트의 show_team_import 안내 문장으로 답을 끝내세요."}, ensure_ascii=False), False
 
         if name == "edit_squad_maker":
             ensure_edit_cards_cached(

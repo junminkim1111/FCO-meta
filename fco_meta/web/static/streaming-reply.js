@@ -13,6 +13,7 @@ const step = (s, dt) => {
 };
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const settled = (s) => Math.abs(s.x - s.t) < 0.04 && Math.abs(s.v) < 0.12;
+export { S, step, settled }; // 스쿼드메이커의 가져오기 카드도 교체 카드와 같은 스프링으로 접힌다
 
 export function mountStreamingChat(logEl, { onScroll } = {}) {
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
@@ -52,7 +53,7 @@ export function mountStreamingChat(logEl, { onScroll } = {}) {
     }
   }
 
-  function addStaticTurn({ userText = null, aiText = "", chips = [], snapshot = null, onUndo = null, changes = [] } = {}) {
+  function addStaticTurn({ userText = null, aiText = "", chips = [], snapshot = null, onUndo = null, changes = [], fullTitle = "" } = {}) {
     if (userText) {
       const me = document.createElement("div");
       me.className = "sm-msg me";
@@ -70,7 +71,7 @@ export function mountStreamingChat(logEl, { onScroll } = {}) {
       logEl.append(ai);
     }
     if (chips.length || changes.length) {
-      const card = buildSquadCardNode(chips, snapshot, onUndo, changes, { kick });
+      const card = buildSquadCardNode(chips, snapshot, onUndo, changes, { kick }, fullTitle);
       squadCards.add(card);
       logEl.append(card);
       card.renderNow(); // 지난 대화는 접힌 채로
@@ -184,7 +185,9 @@ export function mountStreamingChat(logEl, { onScroll } = {}) {
       const lastWord = words[words.length - 1];
       let targetH = textEl.offsetTop + textEl.offsetHeight + PAD_Y;
       if (lastWord) {
-        targetH = Math.max(MIN_H, textEl.offsetTop + lastWord.el.offsetTop + lastWord.el.offsetHeight + PAD_Y);
+        // 글이 나오면 .sm-text가 static이 되어 단어의 offsetParent가 말풍선이 된다 → 그땐 textEl.offsetTop을 또 더하면 11px 크게 잡혔다가 끝날 때 툭 줄어든다
+        const top = lastWord.el.offsetParent === textEl ? textEl.offsetTop + lastWord.el.offsetTop : lastWord.el.offsetTop;
+        targetH = Math.max(MIN_H, top + lastWord.el.offsetHeight + PAD_Y);
       }
       if (chipsHost) {
         targetH = Math.max(targetH, textEl.offsetTop + textEl.offsetHeight + PAD_Y);
@@ -407,7 +410,8 @@ export function mountStreamingChat(logEl, { onScroll } = {}) {
     };
   }
 
-  return { addStaticTurn, addUserBubble, beginAiReply };
+  const refreshCards = () => squadCards.forEach((c) => c.refresh?.());
+  return { addStaticTurn, addUserBubble, beginAiReply, refreshCards };
 }
 
 function buildChipsNode(summaryList, onUndo) {
@@ -509,24 +513,21 @@ function buildSquadCardNode(summaryList, snapshot, onUndo, changes = [], motion 
   }
   if (rows.length) more.append(list);
   if (onUndo) {
-    // 되돌리기 ↔ 적용하기: onUndo()가 다시 적용하는 함수를 돌려준다
-    const undo = mk("button", "sm-art-undo", "되돌리기");
-    undo.type = "button";
-    let redo = null;
-    undo.addEventListener("click", (ev) => {
+    // onUndo = { isApplied, undo, apply }: 캔버스가 이 카드의 결과와 같으면 되돌리기(카드의 적용 전으로), 다르면 적용하기(카드의 결과로)
+    const btn = mk("button", "sm-art-undo");
+    btn.type = "button";
+    btn.addEventListener("click", (ev) => {
       ev.stopPropagation();
-      if (redo) {
-        redo();
-        redo = null;
-      } else {
-        redo = onUndo();
-        if (typeof redo !== "function") { redo = null; undo.disabled = true; return; }
-      }
-      undo.textContent = redo ? "적용하기" : "되돌리기";
-      card.classList.toggle("is-undone", !!redo);
+      if (onUndo.isApplied()) onUndo.undo(); else onUndo.apply(); // 캔버스가 바뀌면 refreshCards가 모든 카드의 버튼을 다시 맞춘다
     });
+    card.refresh = () => {
+      const on = onUndo.isApplied();
+      btn.textContent = on ? "되돌리기" : "적용하기";
+      card.classList.toggle("is-undone", !on);
+    };
+    card.refresh();
     const foot = mk("div", "sm-xc-foot");
-    foot.append(undo);
+    foot.append(btn);
     more.append(foot);
   }
   card.append(vis, head, chev, more);

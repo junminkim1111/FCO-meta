@@ -6,7 +6,7 @@ import { recordFeature } from "/static/feature-usage.js";
 // - Team tactics, player detail modal (stats/profile, season switch, personal tactics/traits/coaches), localStorage vault
 
 import { warmTooltip } from "/static/warm-tooltip.js";
-import { mountStreamingChat } from "/static/streaming-reply.js";
+import { mountStreamingChat, S as spring, step as springStep, settled as springSettled } from "/static/streaming-reply.js";
 import { dynamicMenu } from "/static/dynamic-menu.js";
 import { squishSwitch } from "/static/squish-switch.js";
 import { glideSelect } from "/static/glide-select.js";
@@ -244,6 +244,7 @@ export function mountSquadMakerView(container, deps) {
   let activeLeftTab = "squad"; // squad | teamcolor | vault
   let tcHighlightIndices = new Set();
   const undoStack = [];
+  let refreshSquadCards = () => {}; // 캔버스가 바뀔 때마다 채팅 카드들의 되돌리기/적용하기를 다시 맞춘다 (streamer가 생긴 뒤 연결)
   let aiUpdatedIndices = new Set();
   let evalTimer = 0;
   let evalSeq = 0;
@@ -671,13 +672,25 @@ export function mountSquadMakerView(container, deps) {
     const starterChanged = changes.filter((c) => !c.slot.startsWith("후보")).length;
     const fullBuild = starters.length && starterChanged === starters.length && starters.every((s) => s.player);
     const fullTitle = fullBuild ? `${after.selected_aff ? after.selected_aff + " " : ""}스쿼드 구성` : "";
-    reply.addSquadCard(summaries, after || state, undoAvailable ? undoWithRedo : null, changes, fullTitle);
+    reply.addSquadCard(summaries, after || state, undoAvailable ? cardSync(state) : null, changes, fullTitle);
   }
 
-  function undoWithRedo() {
-    const applied = state;
-    if (!undoLast()) return null;
-    return () => { pushUndo(); showState(applied); };
+  // 캔버스가 카드의 결과와 같으면 되돌리기(상단 되돌리기와 같이 바로 이전 상태로), 다르면 적용하기(→ 카드의 결과).
+  // 같은지는 포메이션·선발·후보(선수+강화)·적응도·팀 전술로 본다 (제목 제외). 적용하기도 상단 되돌리기에 남는다.
+  const squadKey = (s) => JSON.stringify([
+    s.formation, Number(s.adap ?? 5),
+    Object.entries(s.team_tactics || {}).sort(([a], [b]) => (a < b ? -1 : 1)),
+    (s.slots || []).map((x) => (x?.player ? `${x.player.sp_id}:${x.player.grade || 8}` : "")),
+    (s.subs || []).map((x) => (x?.player ? `${x.player.sp_id}:${x.player.grade || 8}` : "")),
+  ]);
+  function cardSync(after) {
+    const a = JSON.parse(JSON.stringify(after));
+    const afterKey = squadKey(a);
+    return {
+      isApplied: () => squadKey(state) === afterKey,
+      undo: () => undoLast(),
+      apply: () => { pushUndo(); showState(JSON.parse(JSON.stringify(a))); },
+    };
   }
 
   function showState(next) {
@@ -832,6 +845,7 @@ export function mountSquadMakerView(container, deps) {
   const actions = [
     { value: "grade", label: "일괄 강화", hint: "+1~13", icon: ICON('<path d="M7 11l5-5 5 5"/><path d="M7 18l5-5 5 5"/>') },
     { value: "import", label: "팀 가져오기", icon: ICON('<circle cx="12" cy="12" r="3.5"/><path d="M15.5 12v1.5a2.5 2.5 0 0 0 5 0V12a8.5 8.5 0 1 0-3.4 6.8"/>') },
+    { value: "feed", label: "피드 ID로 가져오기", icon: ICON('<path d="M10 3 8 21M16 3l-2 18M4 8.5h16M3.5 15.5h16"/>') },
     { node: priceRow },
   ];
   // 포메이션 아래 저장 메뉴 (다운로드 아이콘): 보관함·이미지 저장
@@ -858,10 +872,8 @@ export function mountSquadMakerView(container, deps) {
           document.body.append(sub);
         }, 120);
       }
-      else if (key === "import") { // 챗봇을 열고 + 메뉴를 펼쳐 @ 구단주명 / # 피드 ID 중에 고르게 한다
-        setChatOpen(true);
-        setTimeout(() => gooMenu.open(), 400);
-      }
+      else if (key === "import") askImport("@");
+      else if (key === "feed") askImport("#");
       else if (key === "reset") resetBtn.click();
     },
   });
@@ -1411,6 +1423,7 @@ export function mountSquadMakerView(container, deps) {
     if (force || gap < 110) chatLogBox.scrollTop = chatLogBox.scrollHeight;
   };
   const streamer = mountStreamingChat(chatLogBox, { onScroll: scrollChatLog });
+  refreshSquadCards = streamer.refreshCards;
 
   const gooRoot = el("div", { class: "goo" });
   const chatInput = el("input", {
@@ -1613,6 +1626,10 @@ export function mountSquadMakerView(container, deps) {
   const rightPane = el("section", { class: "sm-right sm-panel", ariaLabel: "선수 검색 및 스쿼드 AI" },
     searchPane, toastStack, chatOverlay, backToChatBtn,
   );
+  // 챗봇이 닫혀 있는 동안 아바타 원 위에 말풍선으로 챗봇 위치를 알려준다 (챗봇을 한 번 열면 setChatOpen이 지운다)
+  const chatHint = el("button", { type: "button", class: "sm-chat-hint", text: "AI에게 스쿼드 도움을 받아보세요" });
+  chatHint.addEventListener("click", () => setChatOpen(true, { greet: true }));
+  rightPane.append(chatHint);
   const layout = el("div", { class: "sm-layout" }, leftPane, rightPane);
   const picker = el("dialog", { class: "sm-picker", ariaLabel: "선수 선택" });
   const closePicker = el("button", { type: "button", class: "sm-modal-close", text: "✕", ariaLabel: "선수 검색 닫기" });
@@ -1671,9 +1688,11 @@ export function mountSquadMakerView(container, deps) {
   }
 
   // 오른쪽 칸은 챗봇이 기본, 돋보기를 누르면 이름 직접 검색으로 바뀐다
-  function setChatOpen(open) {
+  // 인사는 사용자가 챗봇을 직접 열 때만 (팀 가져오기·선수 첨부 등 다른 동작으로 열리면 그 대화로 바로 시작한다)
+  function setChatOpen(open, { greet: sayHi = false } = {}) {
     if (chatOpen === open) return;
     chatOpen = open;
+    if (open) chatHint.remove(); // 한 번 열면 새로고침·재방문 전까지 다시 안 띄운다
     recordFeature(open ? "squad_chat_panel" : "squad_search_panel");
     if (open) toastStack.replaceChildren();
     closeCompPop();
@@ -1684,7 +1703,7 @@ export function mountSquadMakerView(container, deps) {
     if (open) {
       backToChatBtn.hidden = true;
       chatOverlay.hidden = false;
-      if (!greeted) greet(); // 처음 열 때 인사
+      if (!greeted) { if (sayHi) greet(); else greeted = true; } // 처음 열 때 인사 (다른 동작으로 먼저 열렸으면 나중에도 끼어들지 않는다)
       scrollChatLog({ force: true });
       if (mobile.matches) rightPane.scrollIntoView({ block: "nearest" });
       else if (fabR.width) animateChatFlip(true, fabR);
@@ -1731,7 +1750,7 @@ export function mountSquadMakerView(container, deps) {
   }
 
   chatCloseBtn.addEventListener("click", () => setChatOpen(false));
-  backToChatBtn.addEventListener("click", () => setChatOpen(true));
+  backToChatBtn.addEventListener("click", () => setChatOpen(true, { greet: true }));
 
   // --- Unified Pointer Drag: Free Pitch Move (Auto-Formation), Bench Swap, & Drag-to-Chat ---
   let smDragGhost = null;
@@ -2645,6 +2664,7 @@ export function mountSquadMakerView(container, deps) {
     updateTargetBadge();
     if (activeLeftTab === "teamcolor") renderTeamColorsView();
     undoBtn.disabled = undoStack.length === 0;
+    refreshSquadCards();
     const filled = state.totals?.filled || 0;
     exportBtn.disabled = filled !== 11;
     exportBtn.title = filled === 11 ? "넥슨 스쿼드메이커로 내보내기" : `11명을 모두 배치해야 내보낼 수 있어요 (${filled}/11)`;
@@ -2804,6 +2824,123 @@ export function mountSquadMakerView(container, deps) {
       if (hintEl) { hintEl.className = "sm-pop-hint error"; hintEl.textContent = err.message || "팀을 찾지 못했어요."; }
       return err.message || "팀을 찾지 못했어요."; // 성공이면 "", 실패면 이유
     }
+  }
+
+  // 채팅 안의 팀 가져오기 카드 (설정 메뉴·모델의 show_team_import가 띄운다). 누르기 전엔 캔버스를 건드리지 않는다
+  const IMPORT_KIND = {
+    "@": { title: "스쿼드 불러오기", label: "구단주 닉네임", placeholder: "닉네임을 입력해 주세요" },
+    "#": { title: "피드 스쿼드 불러오기", label: "스쿼드 피드 ID", placeholder: "피드 ID를 입력해 주세요" },
+  };
+  // 규칙 기반 답도 AI처럼: 점 세 개를 0.5초 띄운 뒤 말이 풀려나온다
+  function botSay(text, wait = 500) {
+    const reply = streamer.beginAiReply({ statusLabel: "생각 중" });
+    return new Promise((done) => setTimeout(() => { reply.pushDelta(text); reply.finish(); done(); }, wait));
+  }
+  function addImportCard(mark = "@", { value = "", mode = null } = {}) {
+    const kind = IMPORT_KIND[mark] || IMPORT_KIND["@"];
+    let importMode = mode || state.mode;
+    const input = el("input", { type: "text", class: "sm-ic-input", placeholder: kind.placeholder, maxLength: 30, value, id: `sm-ic-${Date.now()}` });
+    const go = el("button", { type: "submit", class: "sm-ic-go", text: "스쿼드 불러오기", disabled: !value.trim() });
+    const hint = el("span", { class: "sm-ic-error", role: "alert" });
+    const title = el("strong", { text: kind.title });
+    const icon = el("span", { class: "sm-ic-icon", ariaHidden: "true" }); // 접었을 때만 그라데이션 칸 안에
+    icon.innerHTML = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><g transform="translate(0 -0.38)"><path d="M4.75 18.72C4.75 16.49 7.65 15 12 15C16.35 15 19.25 16.49 19.25 18.72V19.8C19.25 20.46 18.71 21 18.05 21H5.95C5.29 21 4.75 20.46 4.75 19.8Z"/><circle cx="12" cy="7.75" r="4"/></g></svg>';
+    const chev = el("span", { class: "sm-xc-chev sm-ic-chev", ariaHidden: "true" });
+    chev.style.transform = "rotate(180deg)"; // 펼친 채로 시작 (교체 카드처럼 펼치면 위를 향한다)
+    chev.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+    const head = el("div", { class: "sm-ic-head", role: "button", tabIndex: 0, ariaExpanded: "true", ariaLabel: `${kind.title} 접기` },
+      icon, title, chev);
+    // 공식경기/감독모드: 늘 쓰는 rubberSegment (피드 ID는 모드가 없다)
+    const tabs = mark === "@" ? rubberSegment({
+      items: [{ value: "official", label: "공식경기" }, { value: "manager", label: "감독모드" }],
+      value: importMode, ariaLabel: "불러올 팀 모드", onChange: (v) => { importMode = v; },
+    }) : null;
+    const body = el("div", { class: "sm-ic-body" }, tabs,
+      el("label", { class: "sm-ic-label", htmlFor: input.id, text: kind.label }), input, hint, go);
+    const card = el("form", { class: "sm-import-card" }, head, body);
+
+    // 접기·펼치기: 교체 카드와 같은 스프링 (높이 p, 내용 등장 a는 펼칠 때 0.16초 늦게)
+    const p = spring(1, 240, 21), a = spring(1, 260, 28);
+    let raf = 0, last = 0, aTimer = 0;
+    const closedH = () => head.offsetHeight + 24; // 위아래 여백 11 + 테두리 1 (접히면 머리 34px → 교체 카드 줄 높이)
+    const render = () => {
+      const q = Math.max(0, Math.min(1, p.x));
+      head.style.setProperty("--g", (1 - q).toFixed(3)); // 접을수록 아이콘 칸이 자라난다 (높이를 재기 전에)
+      card.style.height = `${(closedH() + p.x * (body.offsetHeight + 4)).toFixed(2)}px`;
+      chev.style.transform = `rotate(${(180 * q).toFixed(1)}deg)`;
+      body.style.opacity = Math.max(0, Math.min(1, a.x)).toFixed(3);
+      body.style.transform = `translateY(${((1 - a.x) * 10).toFixed(2)}px)`;
+    };
+    const tick = (now) => {
+      const dt = Math.min((now - (last || now)) / 1000, 1 / 30);
+      last = now;
+      for (let k = 0; k < 4; k++) { springStep(p, dt / 4); springStep(a, dt / 4); }
+      render();
+      if (springSettled(p) && springSettled(a)) { raf = 0; last = 0; if (p.t === 1) card.style.height = ""; } // 펼친 뒤엔 오류 문구만큼 자라게
+      else raf = requestAnimationFrame(tick);
+    };
+    const setOpen = (open) => {
+      clearTimeout(aTimer);
+      p.t = open ? 1 : 0;
+      if (open) aTimer = setTimeout(() => { a.t = 1; if (!raf) raf = requestAnimationFrame(tick); }, 160);
+      else a.t = 0;
+      body.inert = !open;
+      card.classList.toggle("is-closed", !open);
+      head.ariaExpanded = String(open);
+      head.ariaLabel = `${title.textContent} ${open ? "접기" : "펼치기"}`;
+      if (matchMedia("(prefers-reduced-motion: reduce)").matches) { p.x = p.t; a.x = a.t = p.t; render(); if (open) card.style.height = ""; return; }
+      if (!raf) raf = requestAnimationFrame(tick);
+    };
+    head.addEventListener("click", () => setOpen(p.t < .5));
+    head.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); setOpen(p.t < .5); } });
+    input.addEventListener("input", () => { go.disabled = !input.value.trim(); });
+    card.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const val = input.value.trim().replace(/^[@#]/, "");
+      if (!val || go.classList.contains("is-busy") || card.classList.contains("is-done")) return;
+      recordFeature("squad_import_card");
+      const before = state;
+      go.classList.add("is-busy");
+      go.textContent = "불러오는 중…";
+      hint.textContent = "";
+      let res = null;
+      const err = await loadTeamIntoSquadMaker(mark + val, importMode, { onDone: (r) => { res = r; } });
+      go.classList.remove("is-busy");
+      go.textContent = "스쿼드 불러오기";
+      if (err) { hint.textContent = err; input.focus(); return; }
+      // 사라지지 않고 "완료"로 접혀 남는다 (펼치면 불러온 닉네임이 그대로, 다시 보낼 수는 없다)
+      card.classList.add("is-done");
+      title.textContent = `${kind.title} 완료`;
+      go.textContent = "불러오기 완료";
+      go.disabled = input.readOnly = true;
+      if (tabs) tabs.inert = true;
+      setOpen(false);
+      const who = res?.mention || mark + val;
+      const after = state;
+      await botSay(`${who} 스쿼드를 캔버스에 올렸어요. 바꿀 자리나 조건을 말씀해 주세요.`);
+      streamer.addStaticTurn({ changes: squadChanges(before, after), snapshot: after, onUndo: cardSync(after), fullTitle: `${who} 스쿼드` });
+    });
+    chatLogBox.append(card);
+    scrollChatLog({ force: true });
+    if (!mobile.matches) input.focus({ preventScroll: true });
+  }
+
+  // 설정의 가져오기: 사용자 말 → 봇 안내 → 카드 → 봇 설명 (모델을 부르지 않는 규칙 기반 대화)
+  let askingImport = false;
+  async function askImport(mark) {
+    setChatOpen(true);
+    if (askingImport) return;
+    askingImport = true;
+    const feed = mark === "#";
+    const what = feed ? "피드 ID" : "구단주명";
+    streamer.addUserBubble(feed ? "피드 ID로 스쿼드를 가져오고 싶어요" : "내 팀을 가져오고 싶어요");
+    await botSay(`${what} 입력창 바로 열어드릴게요!`);
+    const think = streamer.beginAiReply({ statusLabel: "생각 중" }); // 카드도 점 세 개 뒤에 (1.5초)
+    await new Promise((r) => setTimeout(r, 1500));
+    think.el.remove();
+    addImportCard(mark);
+    await botSay(`${what} 입력창 열어드렸어요. 입력해 주시면 ${feed ? "피드에 올라온" : "최근 경기에서 쓴"} 스쿼드를 캔버스에 올려요. 지금 캔버스는 바뀌지만 되돌릴 수 있어요.`, 1500);
+    askingImport = false;
   }
 
   importBtn.addEventListener("click", (ev) => {
@@ -3156,7 +3293,8 @@ export function mountSquadMakerView(container, deps) {
     renderAttachedChips();
     updateSessionTeamBadge();
     chatLogBox.replaceChildren();
-    greet();
+    if (chatOpen) greet(); // 열린 채팅을 비우면 바로 인사, 닫혀 있으면 다음에 직접 열 때 인사한다
+    else greeted = false;
   }
 
   async function submitAiMessage(textOverride = null) {
@@ -3179,6 +3317,7 @@ export function mountSquadMakerView(container, deps) {
     streamerAbort = new AbortController();
 
     const appliedSummaries = [];
+    const importCards = []; // show_team_import: 답이 끝난 뒤 말풍선 아래에 띄운다
     const beforeState = state;
     let undoAvailable = false;
     let latestSquadSnap = null;
@@ -3248,6 +3387,7 @@ export function mountSquadMakerView(container, deps) {
               get_team_color_info: "팀컬러 확인 중",
               get_ranker_squad: "랭커 스쿼드 확인 중",
               resolve_terms: "용어 확인 중",
+              show_team_import: "가져오기 준비 중",
             };
             reply.setStatus(labelMap[ev.name] || "처리 중");
           } else if (ev.type === "squad_update" && ev.squad) {
@@ -3258,6 +3398,8 @@ export function mountSquadMakerView(container, deps) {
             if (Array.isArray(ev.summary)) appliedSummaries.push(...ev.summary);
             attachedTeam = null;
             updateSessionTeamBadge();
+          } else if (ev.type === "team_import") {
+            importCards.push(ev);
           } else if (ev.type === "bubble_end") {
             reply.finish();
             reply = streamer.beginAiReply({ statusLabel: "진행 중" });
@@ -3295,6 +3437,7 @@ export function mountSquadMakerView(container, deps) {
     } finally {
       streamerAbort = null;
       setChatBusy(false);
+      for (const c of importCards) addImportCard(c.mark, { value: c.value, mode: c.mode });
     }
   }
 
@@ -3343,6 +3486,7 @@ export function mountSquadMakerView(container, deps) {
     // 랭킹·전적검색에서 "스쿼드메이커로 보내기": @구단주 불러오기와 같은 길. 성공이면 "", 실패면 이유
     async importTeam(nickname, mode) {
       await ensureMeta();
+      greeted = true; // 불러온 안내가 첫 대화가 된다 (나중에 챗봇을 열어도 인사가 그 뒤에 붙지 않게)
       return loadTeamIntoSquadMaker(`@${nickname}`, mode, {
         onDone: (res) => {
           if (!res.squad_state) throw new Error("불러올 스쿼드 데이터가 없어요.");
