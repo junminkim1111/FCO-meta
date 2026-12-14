@@ -433,6 +433,8 @@ export function mountSquadMakerView(container, deps) {
           body: JSON.stringify(snap),
         });
         if (seq !== evalSeq || !evaluated || !Array.isArray(evaluated.slots)) return;
+        // 보낸 뒤 캔버스가 바뀌었으면(팀 불러오기처럼 평가를 다시 예약하지 않는 변경 포함) 늦게 온 평가로 덮지 않는다
+        if (squadKey(state) !== squadKey(snap)) return;
         state = {
           ...state,
           formation: evaluated.formation || state.formation,
