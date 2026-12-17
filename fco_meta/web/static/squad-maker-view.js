@@ -2284,6 +2284,7 @@ export function mountSquadMakerView(container, deps) {
     if (isGkTarget() !== searchGk) runSearch(); // GK 자리로 오가면 목록을 다시
     if (player) openSlotMenu(clicked, player);
     else if (mobile.matches) openPicker();
+    else { setChatOpen(false); searchInput.focus({ preventScroll: true }); } // 빈 자리 +: 챗봇을 내리고 선수 검색으로
   }
 
   // 선수를 누르면 그 자리에서 Dynamic Menu: 챗봇에게 물어보기 · 상세 스탯 보기 · 변경하기
