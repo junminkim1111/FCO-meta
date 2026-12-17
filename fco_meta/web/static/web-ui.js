@@ -6,7 +6,7 @@ import { rubberSegment } from "/static/rubber-segment.js"; // 분포 전환 (Rea
 import { mountSpringInput } from "/static/spring-input.js";
 import { traceBox } from "/static/trace.js";
 import { mountOrb } from "/static/orb.js"; // 생각 중 오브
-import { eyeTracker } from "/static/eye-tracker.js"; // 챗봇 칸 제목의 봇 아바타 (Bencho, MIT)
+import { botAvatar as eyeTracker } from "/static/bot-avatar.js"; // 챗봇 칸 제목·스쿼드메이커의 봇 아바타 (bot-avatars, MIT)
 import { renderMarkdown } from "/static/md.js"; // 답의 마크다운 표시
 import { mountGooMenu } from "/static/goo-menu.js"; // 입력창 + → @ 내 팀 · # 스쿼드 피드 · > 보고 있는 화면
 import { mountWordRoll } from "/static/word-roll.js";
