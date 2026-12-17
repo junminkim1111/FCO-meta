@@ -1,5 +1,5 @@
-// Collapsible spring sidebar navbar + synced mobile bar.
-// Inspired by DesignBookmark "Sidebar Collapse" (W: 260/24, R: 300/22, Y: 380/28, staggered labels 300/26).
+// Always-visible floating spring sidebar rail with fast hover expand + optional auto-hide toggle, plus synced mobile bar.
+// Inspired by DesignBookmark "Sidebar Collapse" (W: 260/24, X: 260/24, Y: 380/28, H: 320/26, staggered labels 300/26).
 
 const step = (s, dt) => {
   const a = -s.k * (s.x - s.t) - s.c * s.v;
@@ -15,7 +15,11 @@ const ICONS = {
   tools: '<rect x="5" y="3.5" width="14" height="17" rx="2.5"/><path d="M8.5 8h7M8.5 12.5h2M13.5 12.5h2M8.5 16.5h2M13.5 16.5h2"/>',
   efficiency: '<path d="M4 17 9.5 11.5l4 4L20 9"/><path d="M15 9h5v5"/>',
   "squad-maker": '<rect x="4" y="3.5" width="16" height="17" rx="2"/><path d="M4 12h16M8.5 3.5v3h7v-3M8.5 20.5v-3h7v3"/><circle cx="12" cy="12" r="2.2"/>',
+  hide: '<rect x="3.5" y="4" width="17" height="16" rx="2.5"/><path d="M9.5 4v16"/><path d="m16 9.5-2.5 2.5 2.5 2.5"/>',
+  show: '<rect x="3.5" y="4" width="17" height="16" rx="2.5"/><path d="M9.5 4v16"/><path d="m13.5 9.5 2.5 2.5-2.5 2.5"/>',
 };
+
+const HIDE_KEY = "fclm-sb-autohide";
 
 const svgIcon = (pathMarkup) => {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -44,9 +48,16 @@ export function mountSidebar({
   onChange,
 } = {}) {
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  let autoHide = false;
+  try { autoHide = localStorage.getItem(HIDE_KEY) === "1"; } catch {}
+
+  const restState = () => (autoHide ? "peek" : "rail");
+
   let activeId = value;
-  let state = "peek"; // "peek" | "rail" | "expanded"
+  let state = restState(); // "peek" | "rail" | "expanded"
   let leaveTimer = 0;
+  let dwellTimer = 0;
+  let hideCooldownUntil = 0;
   const labelTimers = [];
 
   // Build floating edge hotzone + edge handle + panel
@@ -95,7 +106,7 @@ export function mountSidebar({
     btn.type = "button";
     btn.className = "sb-it";
     btn.dataset.id = item.id;
-    btn.title = item.label;
+    btn.setAttribute("aria-label", item.label);
     const lb = document.createElement("span");
     lb.className = "sb-lb";
     lb.textContent = item.label;
@@ -109,24 +120,22 @@ export function mountSidebar({
   });
   list.prepend(hl);
 
-  aside.append(top, list);
-  wrap.append(hotzone, handle, aside);
+  const foot = document.createElement("div");
+  foot.className = "sb-foot";
 
-  // 손잡이를 맨 위 패널(#dist-stage)의 세로 중앙에 맞춘다 (스크롤돼도 화면 안에 머물게 clamp)
-  const stage = document.getElementById("dist-stage");
-  const placeHandle = () => {
-    if (!stage) return;
-    const r = stage.getBoundingClientRect();
-    if (!r.height) return;
-    const y = Math.min(Math.max(r.top + r.height / 2, 70), innerHeight - 70);
-    wrap.style.setProperty("--sb-y", y + "px");
-  };
-  if (stage) {
-    addEventListener("scroll", placeHandle, { passive: true });
-    addEventListener("resize", placeHandle);
-    new ResizeObserver(placeHandle).observe(stage);
-    placeHandle();
-  }
+  const hideBtn = document.createElement("button");
+  hideBtn.type = "button";
+  hideBtn.className = "sb-hide";
+
+  const hideIconSvg = svgIcon(ICONS.hide);
+  const hideLabel = document.createElement("span");
+  hideLabel.className = "sb-lb";
+
+  hideBtn.append(hideIconSvg, hideLabel);
+  foot.append(hideBtn);
+
+  aside.append(top, list, foot);
+  wrap.append(hotzone, handle, aside);
   root.replaceChildren(wrap);
 
   // Mobile sync tabs
@@ -144,14 +153,13 @@ export function mountSidebar({
     mobileRoot.replaceChildren(...mobileBtns);
   }
 
-  // Spring states (exact stiffness/damping from DesignBookmark sidebar-collapse)
+  // Spring states (width, X position, active highlight Y, edge handle visibility, staggered labels)
   const makeS = (x, k, c) => ({ x, v: 0, t: x, k, c });
   const W = makeS(64, 260, 24);
-  const X = makeS(-80, 260, 24);
-  const R = makeS(1, 300, 22);
+  const X = makeS(autoHide ? -80 : 10, 260, 24);
   const Y = makeS(0, 380, 28);
-  const H = makeS(1, 320, 26); // handle visibility
-  const labels = [brand, ...navBtns.map((b) => b.querySelector(".sb-lb"))].map((el) => ({
+  const H = makeS(autoHide ? 1 : 0, 320, 26);
+  const labels = [brand, ...navBtns.map((b) => b.querySelector(".sb-lb")), hideLabel].map((el) => ({
     el,
     s: makeS(0, 300, 26),
   }));
@@ -162,11 +170,11 @@ export function mountSidebar({
   function render() {
     aside.style.width = `${W.x.toFixed(2)}px`;
     aside.style.transform = `translate3d(${X.x.toFixed(2)}px, -50%, 0)`;
-    const vis = clamp((X.x + 80) / 80, 0, 1);
+    const vis = clamp((X.x + 80) / 90, 0, 1);
     aside.style.opacity = vis.toFixed(3);
     aside.style.pointerEvents = vis > 0.15 ? "auto" : "none";
 
-    const hVis = clamp(H.x, 0, 1);
+    const hVis = autoHide ? clamp(H.x, 0, 1) : 0;
     handle.style.opacity = hVis.toFixed(3);
     handle.style.transform = `translate3d(${((hVis - 1) * 14).toFixed(2)}px, -50%, 0)`;
     handle.style.pointerEvents = hVis > 0.2 ? "auto" : "none";
@@ -185,7 +193,6 @@ export function mountSidebar({
   function snapAll() {
     W.x = W.t; W.v = 0;
     X.x = X.t; X.v = 0;
-    R.x = R.t; R.v = 0;
     Y.x = Y.t; Y.v = 0;
     H.x = H.t; H.v = 0;
     labels.forEach((l) => { l.s.x = l.s.t; l.s.v = 0; });
@@ -206,7 +213,7 @@ export function mountSidebar({
       return;
     }
 
-    const springs = [W, X, R, Y, H, ...labels.map((l) => l.s)];
+    const springs = [W, X, Y, H, ...labels.map((l) => l.s)];
     for (let k = 0; k < 4; k++) {
       springs.forEach((s) => step(s, dt / 4));
     }
@@ -235,9 +242,12 @@ export function mountSidebar({
   }
 
   function setState(next) {
+    if (next !== "peek" && next !== "rail" && next !== "expanded") return;
+    if (next === "peek" && !autoHide) next = "rail";
     if (state === next) return;
     state = next;
     clearTimeout(leaveTimer);
+    clearTimeout(dwellTimer);
     clearLabelTimers();
 
     const isExpanded = next === "expanded";
@@ -246,10 +256,9 @@ export function mountSidebar({
     wrap.classList.toggle("is-expanded", isExpanded);
     handle.setAttribute("aria-expanded", String(isExpanded));
 
-    X.t = isVisible ? 8 : -80;
+    X.t = isVisible ? 10 : -80;
     W.t = isExpanded ? 212 : 64;
-    R.t = isExpanded ? 0 : 1;
-    H.t = isVisible ? 0 : 1;
+    H.t = autoHide && !isVisible ? 1 : 0;
 
     if (isExpanded) {
       labels.forEach((l, i) => {
@@ -261,13 +270,37 @@ export function mountSidebar({
               l.s.t = 1;
               kick();
             }
-          }, 60 + i * 40));
+          }, 35 + i * 28));
         }
       });
     } else {
       labels.forEach((l) => { l.s.t = 0; });
     }
     kick();
+  }
+
+  function syncHideUI() {
+    hideBtn.setAttribute("aria-pressed", String(autoHide));
+    hideBtn.setAttribute("aria-label", autoHide ? "사이드바 숨기기 해제" : "사이드바 숨기기");
+    hideLabel.textContent = autoHide ? "숨기기 해제" : "사이드바 숨기기";
+    hideIconSvg.innerHTML = autoHide ? ICONS.show : ICONS.hide;
+    wrap.classList.toggle("is-autohide", autoHide);
+    document.body.classList.toggle("sb-autohide", autoHide);
+    document.body.classList.remove("sb-pinned");
+  }
+
+  function setAutoHide(next) {
+    autoHide = Boolean(next);
+    try { localStorage.setItem(HIDE_KEY, autoHide ? "1" : "0"); } catch {}
+    syncHideUI();
+    if (autoHide) {
+      hideCooldownUntil = performance.now() + 600;
+      setState("peek");
+    } else {
+      H.t = 0;
+      if (state === "peek") setState("rail");
+      else kick();
+    }
   }
 
   function syncActiveUI() {
@@ -294,81 +327,112 @@ export function mountSidebar({
     if (changed && !silent) onChange?.(id, { user });
   }
 
-  function schedulePeek() {
+  function revealRail() {
+    if (!autoHide || state !== "peek" || performance.now() < hideCooldownUntil) return;
     clearTimeout(leaveTimer);
+    setState("rail");
+  }
+
+  function scheduleRest() {
+    clearTimeout(leaveTimer);
+    if (!autoHide) {
+      if (state === "expanded") {
+        leaveTimer = setTimeout(() => {
+          if (!aside.matches(":hover")) setState("rail");
+        }, 220);
+      }
+      return;
+    }
+
     if (state === "expanded") {
-      // 완전히 펼친 상태에서 0.4초 벗어나면 rail로, 다시 0.5초 뒤 접는다
       leaveTimer = setTimeout(() => {
         if (aside.matches(":hover")) return;
         setState("rail");
         leaveTimer = setTimeout(() => {
-          if (state === "rail" && !aside.matches(":hover")) setState("peek");
-        }, 500);
-      }, 400);
-      return;
+          if (autoHide && state === "rail" && !aside.matches(":hover") && !handle.matches(":hover") && !hotzone.matches(":hover")) {
+            setState("peek");
+          }
+        }, 350);
+      }, 320);
+    } else if (state === "rail") {
+      leaveTimer = setTimeout(() => {
+        if (autoHide && !aside.matches(":hover") && !handle.matches(":hover") && !hotzone.matches(":hover")) {
+          setState("peek");
+        }
+      }, 180);
     }
-    leaveTimer = setTimeout(() => {
-      if (!aside.matches(":hover") && !handle.matches(":hover") && !hotzone.matches(":hover")) {
-        setState("peek");
-      }
-    }, 180);
   }
 
-  const revealRail = () => {
-    clearTimeout(leaveTimer);
-    if (state === "peek") setState("rail");
-  };
-
   hotzone.addEventListener("pointerenter", revealRail);
-  // 가장자리에 딱 붙지 않아도 조금만 가까이 가면(왼쪽 60px, 손잡이 높이 위아래) 열린다. 가로막는 칸은 만들지 않고 포인터 위치로만 본다
-  document.addEventListener("pointermove", (e) => {
-    if (state !== "peek" || e.pointerType !== "mouse" || e.clientX > 60) return;
-    const r = hotzone.getBoundingClientRect();
-    if (Math.abs(e.clientY - (r.top + r.height / 2)) < 200) revealRail();
-  }, { passive: true });
+  hotzone.addEventListener("pointerleave", scheduleRest);
   handle.addEventListener("pointerenter", revealRail);
-  // 반쯤 열린(rail) 상태에서 0.5초 이상 머물면 버튼 없이 완전히 펼친다
-  let dwellTimer = 0;
-  aside.addEventListener("pointerenter", () => {
-    clearTimeout(leaveTimer);
-    clearTimeout(dwellTimer);
-    dwellTimer = setTimeout(() => { if (state === "rail") setState("expanded"); }, 500);
-  });
-  aside.addEventListener("pointerleave", () => clearTimeout(dwellTimer));
-  hotzone.addEventListener("pointerleave", schedulePeek);
-  handle.addEventListener("pointerleave", schedulePeek);
-  aside.addEventListener("pointerleave", schedulePeek);
-
+  handle.addEventListener("pointerleave", scheduleRest);
   handle.addEventListener("click", (ev) => {
     ev.stopPropagation();
     setState("expanded");
   });
+
+  document.addEventListener("pointermove", (e) => {
+    if (!autoHide || state !== "peek" || e.pointerType !== "mouse" || e.clientX > 60 || performance.now() < hideCooldownUntil) return;
+    const r = hotzone.getBoundingClientRect();
+    if (Math.abs(e.clientY - (r.top + r.height / 2)) < 200) revealRail();
+  }, { passive: true });
+
+  aside.addEventListener("pointerenter", () => {
+    clearTimeout(leaveTimer);
+    clearTimeout(dwellTimer);
+    if (state === "rail") {
+      dwellTimer = setTimeout(() => {
+        if (state === "rail") setState("expanded");
+      }, 120);
+    }
+  });
+
+  aside.addEventListener("pointerleave", () => {
+    clearTimeout(dwellTimer);
+    scheduleRest();
+  });
+
   aside.addEventListener("click", (ev) => {
-    if (state === "rail" && !ev.target.closest(".sb-it")) {
+    if (state === "rail" && !ev.target.closest(".sb-it, .sb-hide")) {
       setState("expanded");
     }
   });
 
+  hideBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    setAutoHide(!autoHide);
+  });
+
   document.addEventListener("pointerdown", (ev) => {
-    if (state === "expanded" && !wrap.contains(ev.target)) {
-      setState("peek");
-    }
-  });
-  document.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape" && state !== "peek") {
-      setState("peek");
-    }
-  });
-  wrap.addEventListener("focusin", () => {
-    clearTimeout(leaveTimer);
-    if (state === "peek") setState("rail");
-  });
-  wrap.addEventListener("focusout", (ev) => {
-    if (!wrap.contains(ev.relatedTarget) && state !== "expanded") {
-      schedulePeek();
+    if (state !== restState() && !wrap.contains(ev.target)) {
+      setState(restState());
     }
   });
 
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && state !== restState()) {
+      setState(restState());
+    }
+  });
+
+  wrap.addEventListener("focusin", () => {
+    clearTimeout(leaveTimer);
+    if (state !== "expanded") setState("expanded");
+  });
+
+  wrap.addEventListener("focusout", (ev) => {
+    if (!wrap.contains(ev.relatedTarget) && state !== restState()) {
+      clearTimeout(leaveTimer);
+      leaveTimer = setTimeout(() => {
+        if (!wrap.contains(document.activeElement)) setState(restState());
+      }, 150);
+    }
+  });
+
+  aside.dataset.state = state;
+  wrap.classList.toggle("is-expanded", state === "expanded");
+  syncHideUI();
   syncActiveUI();
   Y.x = Y.t;
   snapAll();
@@ -380,6 +444,6 @@ export function mountSidebar({
       pick(id, { silent });
     },
     open() { setState("expanded"); },
-    close() { setState("peek"); },
+    close() { setState(restState()); },
   };
 }

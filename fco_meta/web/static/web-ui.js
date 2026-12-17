@@ -2193,6 +2193,28 @@ const stopWordRoll = mountWordRoll($("chat-word-roll"), [
   { text: "경기력", color: "#86efac" },
   { text: "모든 FC온라인", color: "#fdba74" },
 ]);
+// 12~1월에만 메인 챗봇 칸(#chat) 안에서 눈이 내리고 쌓이며, 마우스로 쓸어 치울 수 있다
+const snowMonth = new Date().getMonth();
+if (snowMonth === 11 || snowMonth === 0) {
+  import("/static/vendor/falling-snow/index.js").then(({ createFallingSnow }) => {
+    const chatEl = $("chat");
+    if (!chatEl) return;
+    createFallingSnow({
+      root: chatEl,
+      surfaces: "#msg-beam",
+      amount: 0.45,
+      size: 0.82,
+      speed: 0.85,
+      wind: 0.12,
+      style: "mixed",
+      depth: 8,
+      ground: true,
+      melt: 90,
+      interactive: true,
+      zIndex: 4,
+    });
+  }).catch(() => {});
+}
 $("msg").addEventListener("input", () => chatAvatar.peek($("msg"))); // 질문을 입력하는 동안 입력창을 내려다본다
 for (const button of $("chat-examples").querySelectorAll("button")) {
   button.addEventListener("click", () => {
@@ -2612,7 +2634,7 @@ function showSquadNews() {
   btn.addEventListener("click", () => close(true), { once: true });
   if (narrow) return;
   // 사용자가 메뉴를 스쳐 지나가 메뉴가 스스로 접히면 말풍선도 같이 닫는다 (말풍선 위에 있는 동안은 기다린다)
-  const rail = btn.closest(".sb-rail"), folded = () => rail.dataset.state === "peek" && !bubble.matches(":hover") && close(true);
+  const rail = btn.closest(".sb-rail"), folded = () => rail.dataset.state !== "expanded" && !bubble.matches(":hover") && close(true);
   new MutationObserver(folded).observe(rail, { attributes: true, attributeFilter: ["data-state"] });
   bubble.addEventListener("pointerleave", folded);
 }

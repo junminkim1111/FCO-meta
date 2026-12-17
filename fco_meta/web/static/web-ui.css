@@ -18,6 +18,7 @@
     --pitch-name: var(--text); --ph-bg: #1a1d24; --name-shadow: 0 1px 3px rgba(0, 0, 0, .9); --logo-a: #c7d2fe; --logo-b: #7dd3fc;
     --radius: 16px; --pick: #4ade80; /* 선택창 적용 버튼 */
     --sm-point: #4ade80; --sm-point-ink: #06210f; /* 스쿼드메이커 포인트: 경기장 초록 */
+    --page-max: 1880px;
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; } /* 모바일 회색 탭 상자 대신 :active 반응 */
   body { margin: 0; color: var(--text); min-height: 100vh; background: var(--bg);
@@ -40,7 +41,7 @@
   header h1 a { display: inline-block; border-radius: 8px; } header h1 a:hover { opacity: .85; }
   header h1 a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   main { --head-h: 60px; display: grid; grid-template-columns: var(--left, max((100% - 16px) * .45, min(536px, (100% - 16px) / 2))) minmax(0, 1fr); /* --left: 가운데 손잡이로 끈 왼쪽 폭 */ gap: 16px; /* 기본 통계 45 : 챗봇 55. 왼쪽은 스쿼드 경기장 폭(536px)까지는 반반 안에서 넓힌다 */
-         max-width: 1640px; margin: 0 auto; padding: 16px; position: relative; } /* 위아래 16px = 챗봇 칸 sticky 여백 */
+         max-width: var(--page-max); margin: 0 auto; padding: 16px; position: relative; } /* 위아래 16px = 챗봇 칸 sticky 여백 */
   .col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
   /* 좁은 화면(모바일): 한 줄로 쌓고 로고 → 네비 → 챗봇/활성뷰 순서 (왼쪽 칸을 풀어 순서를 다시 정한다. .col 규칙 뒤에 와야 함) */
   #mobile-nav { display: none; }
@@ -65,7 +66,7 @@
   .foot { color: var(--muted); font-size: 12px; margin-top: 12px; }
   footer.foot p { margin: 0 0 4px; line-height: 1.5; }
   /* 저작권·안내: 두 칸 아래에 구분선을 긋고 그 밑에, 칸들과 같은 폭으로 */
-  footer.foot { width: min(1608px, 100% - 32px); margin: 24px auto 0; padding: 16px 4px 32px; border-top: 1px solid var(--line);
+  footer.foot { width: min(calc(var(--page-max) - 32px), 100% - 32px); margin: 24px auto 0; padding: 16px 4px 32px; border-top: 1px solid var(--line);
                 word-break: keep-all; overflow-wrap: break-word; } /* 한국어는 낱말 중간에서 줄을 바꾸지 않는다 */
   /* 가이드 링크는 오른쪽 칸(.side) 안에 있다. 좁은 화면: main 기준으로 로고 줄 오른쪽 끝 */
   .guide-link { position: absolute; z-index: 2; right: 16px; top: calc(16px + var(--head-h) / 2); transform: translateY(-50%);
@@ -495,6 +496,7 @@
   #chat.drop-over { border-color: #f2cc60; } /* 빛 없이 실선 테두리만 진하게 */
   #chat::after { content: ""; position: absolute; inset: 0; border-radius: inherit; background: rgba(0, 0, 0, .32); opacity: 0; pointer-events: none; z-index: 24; transition: opacity .18s ease-out; }
   #chat.drop-ready::after { opacity: 1; } /* 드래그 시작부터 놓을 때까지 챗봇 칸을 살짝 어둡게 */
+  #chat > canvas[data-fluri="overlay"] { border-radius: inherit; }
   /* 드래그 중 화면 한가운데 맨 앞에 뜨는 + 원: 점선 → 챗봇 위에 오면 실선 */
   .chat-drop-hint { position: fixed; left: 50%; top: 50%; z-index: 70; pointer-events: none; display: grid; place-items: center;
                     width: 44px; height: 44px; border-radius: 50%; color: #f2cc60; background: rgba(24, 25, 31, .86);
@@ -1008,35 +1010,38 @@
   @media (prefers-reduced-motion: reduce) { .sk { animation: none; } }
   @media (prefers-reduced-motion: reduce) { html.loading section::after { animation: none; } }
 
-  /* ══ Collapsible Spring Sidebar (static/sidebar.js) ═════════════════════════════════ */
+  /* ══ Always-Visible Floating Spring Sidebar (static/sidebar.js) ═════════════════════ */
   .sb-wrap { position: fixed; left: 0; top: 0; bottom: 0; z-index: 40; pointer-events: none; }
   @media (max-width: 860px) { .sb-wrap { display: none; } }
-  /* 손잡이(22px, 마우스를 올리면 27px)가 왼쪽 칸 테두리를 덮지 않게 왼쪽 여백만 30px. 아래 글도 칸과 같은 폭으로 */
+  /* 기본 상시 레일(left 10px + width 64px + 여백 12px = 86px), 숨기기 시 기존 손잡이 여백 30px */
   @media (min-width: 861px) {
-    main { padding-left: 30px; }
-    footer.foot { width: calc(min(100%, 1640px) - 46px); margin-left: calc(max(0px, (100% - 1640px) / 2) + 30px); }
+    :root { --sb-gutter: 86px; }
+    body.sb-autohide { --sb-gutter: 30px; }
+    main, footer.foot { --sb-pad: max(16px, calc(var(--sb-gutter) - (100% - min(100%, var(--page-max))) / 2)); }
+    main { padding-left: var(--sb-pad); transition: padding-left .26s cubic-bezier(.22, 1, .36, 1); }
+    footer.foot { width: calc(min(100%, var(--page-max)) - var(--sb-pad) - 16px); margin-left: calc(max(0px, (100% - var(--page-max)) / 2) + var(--sb-pad));
+                  transition: margin-left .26s cubic-bezier(.22, 1, .36, 1), width .26s cubic-bezier(.22, 1, .36, 1); }
   }
-  .sb-hotzone { position: fixed; left: 0; top: var(--sb-y, 50%); transform: translateY(-50%); width: 28px; height: 180px; pointer-events: auto; }
-  .sb-handle { position: fixed; left: 0; top: var(--sb-y, 50%); width: 22px; height: 120px; padding: 0; border-radius: 0 12px 12px 0;
+  .sb-hotzone { position: fixed; left: 0; top: 50%; transform: translateY(-50%); width: 28px; height: 180px; pointer-events: auto; }
+  .sb-handle { position: fixed; left: 0; top: 50%; width: 22px; height: 120px; padding: 0; border-radius: 0 12px 12px 0;
                display: grid; place-items: center; background: rgba(28, 30, 39, .86); color: var(--muted);
                border: 1px solid var(--line-strong); border-left: 0; backdrop-filter: blur(12px);
                box-shadow: 4px 0 18px rgba(0, 0, 0, .38); will-change: transform, opacity; }
   .sb-handle svg { width: 13px; height: 13px; }
   @media (hover: hover) { .sb-handle:hover { opacity: 1; color: var(--text); width: 27px; } }
-  .sb-rail { position: fixed; left: 0; top: var(--sb-y, 50%); width: 64px; padding: 10px; border-radius: 22px; overflow: hidden;
+  body:not(.sb-autohide) .sb-hotzone,
+  body:not(.sb-autohide) .sb-handle { display: none; }
+  .sb-rail { position: fixed; left: 0; top: 50%; width: 64px; max-height: calc(100vh - 32px);
+             padding: 10px; border-radius: 20px; overflow: hidden; pointer-events: auto;
              background: rgba(24, 26, 35, .94); border: 1px solid var(--line-strong);
              backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
-             box-shadow: 0 20px 50px rgba(0, 0, 0, .55), inset 0 1px 0 rgba(255, 255, 255, .06);
+             box-shadow: 0 14px 36px rgba(0, 0, 0, .45), inset 0 1px 0 rgba(255, 255, 255, .06);
              will-change: transform, width, opacity; }
   .sb-top { position: relative; display: flex; align-items: center; height: 42px; padding: 0 6px; margin-bottom: 6px; }
   .sb-logo { width: 28px; height: 28px; border-radius: 9px; flex: none; display: grid; place-items: center;
              background: linear-gradient(135deg, var(--accent), var(--bar)); color: var(--on-text);
              font-family: var(--font-display); font-weight: 800; font-size: 14px; will-change: opacity; }
   .sb-brand { position: absolute; left: 6px; top: 50%; margin-top: -14px; height: 28px; width: auto; }
-  .sb-col { position: absolute; right: 0; top: 3px; width: 36px; height: 36px; padding: 0; border-radius: 11px;
-            background: var(--panel-strong); color: var(--text); border: 1px solid var(--line); display: grid; place-items: center; }
-  @media (hover: hover) { .sb-col:hover { opacity: 1; border-color: var(--line-strong); } }
-  .sb-col svg { width: 18px; height: 18px; will-change: transform; }
   .sb-list { position: relative; display: flex; flex-direction: column; gap: 2px; }
   .sb-hl { position: absolute; left: 0; right: 0; top: 0; height: 42px; border-radius: 13px;
            background: var(--panel-strong); border: 1px solid var(--line-strong); will-change: transform; pointer-events: none; }
@@ -1048,10 +1053,20 @@
   .sb-it svg { width: 21px; height: 21px; flex: none; }
   .sb-it .sb-lb { margin-left: 12px; }
   .sb-lb { display: inline-block; white-space: nowrap; will-change: transform, opacity; pointer-events: none; }
+  .sb-it:focus-visible, .sb-hide:focus-visible, .sb-handle:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .sb-foot { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+  .sb-hide { display: flex; align-items: center; width: 100%; height: 40px; padding: 0 11px; border-radius: 12px;
+             background: none; border: 1px solid transparent; color: var(--muted); font-size: 13px; font-weight: 600;
+             white-space: nowrap; text-align: left; transition: color .2s, background-color .2s, border-color .2s; }
+  .sb-hide svg { width: 19px; height: 19px; flex: none; }
+  .sb-hide .sb-lb { margin-left: 13px; }
+  .sb-hide[aria-pressed="true"] { background: var(--panel-strong); border-color: var(--line-strong); color: var(--text); }
+  @media (hover: hover) { .sb-hide:hover { opacity: 1; color: var(--text); background: var(--panel); } }
+  @media (prefers-reduced-motion: reduce) { main, footer.foot { transition: none; } }
 
   /* 스쿼드메이커 소식 (한 번만 — web-ui.js showSquadNews): 넓은 화면은 펼친 메뉴 칸 오른쪽, 좁은 화면은 메뉴 버튼 아래 */
   [data-id="squad-maker"].has-new { position: relative; }
-  [data-id="squad-maker"].has-new::after { content: ""; position: absolute; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+  [data-id="squad-maker"].has-new::after { content: ""; position: absolute; width: 7px; height: 7px; border-radius: 50%; background: var(--sm-point); }
   .sb-it.has-new::after { left: 27px; top: 9px; }
   .mnav-btn.has-new::after { right: 2px; top: 3px; width: 6px; height: 6px; }
   .sm-news { z-index: 60; transform: translateY(-50%); display: flex; align-items: flex-start; width: max-content; max-width: 300px;
