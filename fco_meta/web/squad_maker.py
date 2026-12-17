@@ -17,7 +17,7 @@ from typing import Any
 from ..analytics.query import card_name as _card_name
 from ..analytics.training import OVR_INCREASE_VALUE, POSITION_ALIASES
 from ..chatbot import player_search
-from ..chatbot.tools import NEW_TRAITS, PREFER_FAMILIES, SALARY_CAP, normalize_formation
+from ..chatbot.tools import NEW_TRAITS, PREFER_FAMILIES, SALARY_CAP, _name_hit, _typo_close, normalize_formation
 from ..crawler import teamcolor_info
 from ..crawler.teamcolors import season_matches
 from ..market.money import format_bp
@@ -491,30 +491,65 @@ def _team_color_filter_clause(tc_clean: str) -> tuple[str, list[Any]]:
     return f"({' OR '.join(clauses)})", params
 
 
+def _norm_season(value: str | None) -> str:
+    return re.sub(r"[\s\-_]+", "", (value or "").strip()).lower()
+
+
+def _expand_season_keys(season_q: str) -> set[str]:
+    raw = _norm_season(season_q)
+    if not raw:
+        return set()
+    keys = {raw}
+    if m := re.fullmatch(r"(\d{2})ts", raw):
+        keys.add(f"{m[1]}tots")
+    elif m := re.fullmatch(r"(\d{2})ty", raw):
+        keys.add(f"{m[1]}toty")
+    elif m := re.fullmatch(r"(\d{2})(?:tyn|totyn|totn|tn)", raw):
+        keys.update({f"{m[1]}totyn", f"{m[1]}totn"})
+    elif raw in ("tm", "icontm", "모먼트", "더모먼트"):
+        keys.update({"icontm", "tm"})
+    elif raw in ("아이콘", "icon"):
+        keys.add("icon")
+    return keys
+
+
+def _canonical_season_for_live(season_q: str) -> str:
+    raw = _norm_season(season_q)
+    if m := re.fullmatch(r"(\d{2})ts", raw):
+        return f"{m[1]}TOTS"
+    if m := re.fullmatch(r"(\d{2})ty", raw):
+        return f"{m[1]}TOTY"
+    if m := re.fullmatch(r"(\d{2})(?:tyn|totyn|totn|tn)", raw):
+        return f"{m[1]}TOTY-N"
+    return season_q.strip()
+
+
 def _resolve_season_ids(conn: sqlite3.Connection | None, season_clean: str) -> list[int]:
     if conn is None or not season_clean:
         return []
     if season_clean.isdigit():
         return [int(season_clean)]
-    low = season_clean.lower()
+    want_keys = _expand_season_keys(season_clean)
     sids: set[int] = set()
     try:
-        for (sid,) in conn.execute(
-            "SELECT season_id FROM meta_season WHERE LOWER(COALESCE(class_name, '')) LIKE ?",
-            (f"{low}%",),
-        ):
-            sids.add(int(sid))
-    except sqlite3.OperationalError:
-        pass
-    try:
-        for (sid,) in conn.execute(
-            "SELECT DISTINCT season_id FROM card WHERE LOWER(COALESCE(season_code, '')) = ?",
-            (low,),
-        ):
-            if sid is not None:
+        for sid, cls in conn.execute("SELECT season_id, class_name FROM meta_season"):
+            short = _norm_season((cls or "").partition(" (")[0])
+            if short in want_keys or any(short.startswith(k) for k in want_keys):
                 sids.add(int(sid))
     except sqlite3.OperationalError:
         pass
+    low_terms = sorted(want_keys | {season_clean.lower()})
+    if low_terms:
+        marks = ",".join("?" * len(low_terms))
+        try:
+            for (sid,) in conn.execute(
+                f"SELECT DISTINCT season_id FROM card WHERE LOWER(COALESCE(season_code, '')) IN ({marks})",
+                low_terms,
+            ):
+                if sid is not None:
+                    sids.add(int(sid))
+        except sqlite3.OperationalError:
+            pass
     return sorted(sids)
 
 
@@ -2178,30 +2213,102 @@ def _find_card_for_edit(
         return None, "선수 이름 또는 sp_id가 필요해요."
     season_q = (season or "").strip()
 
-    where = ["LOWER(c.name) LIKE ?"]
-    params: list[Any] = [f"%{name_q.lower()}%"]
-    if season_q:
-        where.append("(LOWER(COALESCE(c.season_code, '')) = ? OR LOWER(COALESCE(s.class_name, '')) LIKE ?)")
-        params.extend([season_q.lower(), f"{season_q.lower()}%"])
+    def _query_candidates(pattern: str) -> list[tuple[int, str, int | None, str | None, str | None, int | None, int | None]]:
+        try:
+            raw = conn.execute(
+                "SELECT c.spid, c.name, c.season_id, c.season_code, s.class_name, c.ovr, c.rating_count"
+                " FROM card c LEFT JOIN meta_season s ON s.season_id = c.season_id"
+                " WHERE REPLACE(LOWER(c.name), ' ', '') LIKE ?",
+                (f"%{pattern}%",),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return []
+        return [(int(r[0]), str(r[1]), r[2], r[3], r[4], r[5], r[6]) for r in raw]
 
-    try:
-        rows = conn.execute(
-            f"SELECT c.spid FROM card c LEFT JOIN meta_season s ON s.season_id = c.season_id"
-            f" WHERE {' AND '.join(where)}"
-            f" ORDER BY CASE WHEN LOWER(c.name) = ? THEN 0 WHEN LOWER(c.name) LIKE ? THEN 1 ELSE 2 END,"
-            f" COALESCE(c.ovr, 0) DESC, COALESCE(c.rating_count, 0) DESC LIMIT 1",
-            [*params, name_q.lower(), f"{name_q.lower()}%"],
-        ).fetchall()
-    except sqlite3.OperationalError:
-        rows = []
+    compact_name = re.sub(r"\s+", "", name_q).lower()
+    rows = _query_candidates(compact_name)
+    hit_rows = [r for r in rows if _name_hit(name_q, r[1])]
+    if hit_rows:
+        rows = hit_rows
+
+    if not rows and len(compact_name) >= 3:
+        try:
+            name_scores = conn.execute(
+                "SELECT name, MAX(COALESCE(ovr, 0)), MAX(COALESCE(rating_count, 0))"
+                " FROM card WHERE name IS NOT NULL GROUP BY name"
+            ).fetchall()
+        except sqlite3.OperationalError:
+            name_scores = []
+        typo_hits = sorted(
+            (
+                (int(r[1] or 0), int(r[2] or 0), str(r[0]))
+                for r in name_scores
+                if r[0] and any(_typo_close(compact_name, w) for w in (str(r[0]), *str(r[0]).split()))
+            ),
+            reverse=True,
+        )
+        if typo_hits and (len(typo_hits) == 1 or typo_hits[0][1] >= 3 * max(1, typo_hits[1][1])):
+            fixed = typo_hits[0][2]
+            fixed_compact = re.sub(r"\s+", "", fixed).lower()
+            rows = _query_candidates(fixed_compact)
+            fixed_hits = [r for r in rows if _name_hit(fixed, r[1])]
+            if fixed_hits:
+                rows = fixed_hits
+            name_q = fixed
+
+    def _row_tags(r: tuple[int, str, int | None, str | None, str | None, int | None, int | None]) -> tuple[str, str, str]:
+        sc = _norm_season(r[3])
+        cn = _norm_season((r[4] or "").partition(" (")[0])
+        sid = str(r[2]) if r[2] is not None else ""
+        return sc, cn, sid
+
+    def _season_label(r: tuple[int, str, int | None, str | None, str | None, int | None, int | None]) -> str:
+        cn_short = (r[4] or "").partition(" (")[0].strip()
+        return cn_short or str(r[3] or r[2] or "").strip()
+
+    if rows and season_q:
+        want_keys = _expand_season_keys(season_q)
+        exact_rows = [r for r in rows if want_keys & {t for t in _row_tags(r) if t}]
+        if exact_rows:
+            rows = exact_rows
+        else:
+            prefix_rows = [
+                r for r in rows
+                if any(tag.startswith(k) for tag in _row_tags(r)[:2] if tag for k in want_keys)
+            ]
+            if prefix_rows:
+                distinct_seasons = list(dict.fromkeys((r[2], _season_label(r)) for r in prefix_rows))
+                if len(distinct_seasons) == 1:
+                    rows = prefix_rows
+                else:
+                    labels = [lbl for _, lbl in distinct_seasons if lbl]
+                    return None, f"'{name_q}'의 '{season_q}' 시즌이 여러 개 있어요: {', '.join(labels)}. 정확한 시즌을 지정해 주세요."
+            else:
+                rows = []
 
     if rows:
-        sp = int(rows[0][0])
-        return enrich_cards(conn, [sp], live_cache=live_cache).get(sp), None
+        low_name = name_q.lower()
+        rank_compact = re.sub(r"\s+", "", low_name)
+
+        def _rank(r: tuple[int, str, int | None, str | None, str | None, int | None, int | None]) -> tuple[int, int, int, int]:
+            nm = r[1].lower()
+            nm_compact = re.sub(r"\s+", "", nm)
+            tier = (
+                0 if (nm == low_name or nm_compact == rank_compact)
+                else (1 if (nm.startswith(low_name) or nm_compact.startswith(rank_compact)) else 2)
+            )
+            return (tier, -(r[5] or 0), -(r[6] or 0), -r[0])
+
+        best_sp = min(rows, key=_rank)[0]
+        return enrich_cards(conn, [best_sp], live_cache=live_cache).get(best_sp), None
 
     if live_cache is not None:
         season_ids = _resolve_season_ids(conn, season_q) if (season_q and not season_q.isdigit()) else None
-        cached_sp = live_cache.find_best_spid(name_q, season_q, season_ids=season_ids)
+        cached_sp = None
+        for cand_season in ([_canonical_season_for_live(season_q), season_q] if season_q else [""]):
+            cached_sp = live_cache.find_best_spid(name_q, cand_season, season_ids=season_ids)
+            if cached_sp is not None:
+                break
         if cached_sp is not None:
             card = enrich_cards(conn, [cached_sp], live_cache=live_cache).get(cached_sp)
             if card:
@@ -2240,13 +2347,15 @@ def ensure_edit_cards_cached(
         player_name = item.get("player_name") or item.get("player")
         season = item.get("season")
         with (db_lock or nullcontext()):
-            card_info, _ = _find_card_for_edit(
+            card_info, find_err = _find_card_for_edit(
                 conn,
                 sp_id=sp_raw,
                 player_name=player_name,
                 season=season,
                 live_cache=live_cache,
             )
+        if card_info is None and find_err and "여러 개" in find_err:
+            continue
         target_sp = (
             int(card_info["sp_id"])
             if card_info is not None
@@ -2258,7 +2367,7 @@ def ensure_edit_cards_cached(
                 fetched = search_datacenter_live(
                     conn,
                     q=str(player_name),
-                    season=str(season or ""),
+                    season=_canonical_season_for_live(str(season or "")),
                     limit=5,
                     db_lock=db_lock,
                     live_cache=live_cache,

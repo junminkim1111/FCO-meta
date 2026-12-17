@@ -1583,3 +1583,35 @@ def test_search_season_catalog_refreshes_on_next_day(monkeypatch):
     seasons.append("BB")
     assert "bb" not in player_search._form(-2)[1]["strSeason"]
     assert player_search._form(-1)[1]["strSeason"]["bb"] == "102"
+
+
+def test_slot_aliases_rcb_ls_and_seasons_skip_usage(toolbox):  # noqa: F811
+    toolbox.conn.execute(
+        "INSERT OR REPLACE INTO card (spid, pid, season_id, season_code, name, main_position, ovr, salary, rating, rating_count, updated_at)"
+        " VALUES (250000009, 9, 250, 'S250', '볼란치R', 'CDM', 110, 24, 4.5, 10, '2026-12-01T00:00:00+00:00')"
+    )
+    toolbox.conn.commit()
+    rec_cb = run(toolbox, "recommend_players", {"team_color": "아스널", "role": "RCB"})
+    assert rec_cb["role"] == "CB" and rec_cb["players"]
+
+    diag = run(toolbox, "diagnose_team", {
+        "team_color": "아스널",
+        "picks": [{"role": "RCB", "player": "센터백R", "season": "S250", "grade": 5}],
+    })
+    assert diag["team_color"] == "아스널" and diag["slots"][0]["role"] == "CB"
+
+    sq = run(toolbox, "recommend_squad", {
+        "team_color": "아스널",
+        "formation": "4-2-3-1",
+        "include": [{"player": "볼란치R", "role": "LDM"}],
+    })
+    assert sq["team_color"] == "아스널" and sq["lineup"]
+
+    sql_log: list[str] = []
+    toolbox.conn.set_trace_callback(sql_log.append)
+    try:
+        detail = run(toolbox, "get_player_detail", {"name": "볼란치R", "fields": ["seasons"]})
+    finally:
+        toolbox.conn.set_trace_callback(None)
+    assert detail["players"][0]["season_cards"]
+    assert not any("usage_stats" in q for q in sql_log)

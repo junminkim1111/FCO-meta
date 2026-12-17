@@ -58,6 +58,9 @@ CREATE INDEX IF NOT EXISTS idx_usage_lookup
 CREATE INDEX IF NOT EXISTS idx_usage_popular
     ON usage_stats (team_color_id, formation, strict, sp_id, ranker_count)
     WHERE team_color_id = 0 AND formation = '*' AND strict = 0;
+CREATE INDEX IF NOT EXISTS idx_usage_pid
+    ON usage_stats (pid, mode, team_color_id, formation, data_as_of)
+    WHERE strict = 0;
 """
 
 # 팀컬러 조건: 0이면 필터 없는 수집이 덮은 순위(1..:covered) 전체, 아니면 소속(ranker_team_color)
@@ -107,8 +110,12 @@ def _mean(values: list[float]) -> float | None:
 class UsageStore:
     def __init__(self, conn: sqlite3.Connection):
         self.conn = conn
-        PipelineStore(conn)  # 입력 테이블(ranker_squad, match_player …)이 없을 때도 쿼리가 돌도록
-        self.conn.executescript(SCHEMA)
+        try:
+            PipelineStore(conn)  # 입력 테이블(ranker_squad, match_player …)이 없을 때도 쿼리가 돌도록
+            self.conn.executescript(SCHEMA)
+        except sqlite3.OperationalError as exc:
+            if "readonly" not in str(exc).lower():
+                raise
 
     def rebuild_if_roles_changed(self) -> bool:
         """Rebuild every snapshot's usage once after market.roles.ROLES changes (e.g. RAM·LAM split from CAM), so older
@@ -224,6 +231,7 @@ class SeasonUsage:
     season: str | None
     ranker_count: int
     avg_grade: float | None
+    grade_dist: dict[int, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -258,6 +266,14 @@ class UsageResult:
         return self.formation != self.requested_formation
 
 
+def _with_usage_store(conn: sqlite3.Connection, fn):
+    try:
+        return fn()
+    except sqlite3.OperationalError:
+        UsageStore(conn)
+        return fn()
+
+
 def top_players(
     conn: sqlite3.Connection,
     team_color_id: int,
@@ -282,13 +298,15 @@ def top_players(
         raise ValueError(f"unknown role: {role}")
     if by not in ("sp_id", "pid"):
         raise ValueError("by must be 'sp_id' or 'pid'")
-    UsageStore(conn)
-    result = _query(conn, team_color_id, formation, roles, top, by, strict, mode, data_as_of)
-    if result.sample_size < min_sample and formation != ALL_FORMATIONS:
-        fallback = _query(conn, team_color_id, ALL_FORMATIONS, roles, top, by, strict, mode, data_as_of)
-        if fallback.sample_size > result.sample_size:
-            return UsageResult(**{**fallback.__dict__, "requested_formation": formation})
-    return result
+    def _run() -> UsageResult:
+        result = _query(conn, team_color_id, formation, roles, top, by, strict, mode, data_as_of)
+        if result.sample_size < min_sample and formation != ALL_FORMATIONS:
+            fallback = _query(conn, team_color_id, ALL_FORMATIONS, roles, top, by, strict, mode, data_as_of)
+            if fallback.sample_size > result.sample_size:
+                return UsageResult(**{**fallback.__dict__, "requested_formation": formation})
+        return result
+
+    return _with_usage_store(conn, _run)
 
 
 def _query(conn, team_color_id, formation, roles, top, by, strict, mode, data_as_of) -> UsageResult:
@@ -333,18 +351,25 @@ def _merge(key: int, rows: list[sqlite3.Row], squads: int) -> PlayerUsage:
             return None
         return round(sum(v * w for v, w in pairs) / sum(w for _, w in pairs), 4)
 
+    parsed_dists = [{int(g): c for g, c in json.loads(r["grade_dist"]).items()} for r in rows]
     dist: Counter[int] = Counter()
-    for r in rows:
-        dist.update({int(g): c for g, c in json.loads(r["grade_dist"]).items()})
-    by_card: dict[int, list[sqlite3.Row]] = defaultdict(list)  # 여러 역할을 합치면 같은 카드가 역할마다 한 행
-    for r in rows:
-        by_card[r["sp_id"]].append(r)
+    for d in parsed_dists:
+        dist.update(d)
+    by_card: dict[int, list[tuple[sqlite3.Row, dict[int, int]]]] = defaultdict(list)  # 여러 역할을 합치면 같은 카드가 역할마다 한 행
+    for r, d in zip(rows, parsed_dists):
+        by_card[r["sp_id"]].append((r, d))
     seasons = []
-    for sp_id, rs in by_card.items():
+    for sp_id, pairs in by_card.items():
+        rs = [r for r, _ in pairs]
+        card_dist: Counter[int] = Counter()
+        for _, d in pairs:
+            card_dist.update(d)
         count = sum(r["ranker_count"] for r in rs)
         grades = [(r["avg_grade"], r["ranker_count"]) for r in rs if r["avg_grade"] is not None]
         avg_grade = round(sum(g * w for g, w in grades) / sum(w for _, w in grades), 4) if grades else None
-        seasons.append(SeasonUsage(sp_id, rs[0]["season_id"], rs[0]["class_name"], count, avg_grade))
+        seasons.append(
+            SeasonUsage(sp_id, rs[0]["season_id"], rs[0]["class_name"], count, avg_grade, dict(sorted(card_dist.items())))
+        )
     seasons.sort(key=lambda s: -s.ranker_count)
     return PlayerUsage(
         key=key,
@@ -379,59 +404,63 @@ def player_roles(
     mode: str = "1vs1",
 ) -> tuple[str | None, int, list[RoleUsage]]:
     """(data_as_of, sample size, roles the player started in, most used first) for the latest snapshot."""
-    UsageStore(conn)
-    where = "team_color_id = ? AND formation = ? AND strict = ? AND mode = ?"
-    args = [team_color_id, formation, int(strict), mode]
-    row = conn.execute(f"SELECT MAX(data_as_of) FROM usage_sample WHERE {where}", args).fetchone()
-    data_as_of = row[0]
-    if data_as_of is None:
-        return None, 0, []
-    squads = conn.execute(f"SELECT squads FROM usage_sample WHERE {where} AND data_as_of = ?", [*args, data_as_of]).fetchone()[0]
-    rows = conn.execute(
-        "SELECT u.*, sp.name, ss.class_name FROM usage_stats u"
-        " LEFT JOIN meta_spid sp ON sp.sp_id = u.sp_id"
-        " LEFT JOIN meta_season ss ON ss.season_id = u.season_id"
-        f" WHERE u.{where.replace(' AND ', ' AND u.')} AND u.data_as_of = ? AND u.pid = ?",
-        [*args, data_as_of, pid],
-    ).fetchall()
-    by_role: dict[str, list[sqlite3.Row]] = defaultdict(list)
-    for r in rows:
-        by_role[r["role"]].append(r)
-    out = []
-    for role, rs in by_role.items():
-        usage = _merge(pid, rs, squads)
-        counts = [
-            n for (n,) in conn.execute(
-                f"SELECT SUM(ranker_count) FROM usage_stats WHERE {where} AND data_as_of = ? AND role = ? GROUP BY pid",
-                [*args, data_as_of, role],
-            )
-        ]  # fmt: skip
-        out.append(RoleUsage(role, 1 + sum(n > usage.ranker_count for n in counts), len(counts), usage))
-    out.sort(key=lambda r: -r.usage.ranker_count)
-    return data_as_of, squads, out
+    def _run() -> tuple[str | None, int, list[RoleUsage]]:
+        where = "team_color_id = ? AND formation = ? AND strict = ? AND mode = ?"
+        args = [team_color_id, formation, int(strict), mode]
+        row = conn.execute(f"SELECT MAX(data_as_of) FROM usage_sample WHERE {where}", args).fetchone()
+        data_as_of = row[0]
+        if data_as_of is None:
+            return None, 0, []
+        squads = conn.execute(f"SELECT squads FROM usage_sample WHERE {where} AND data_as_of = ?", [*args, data_as_of]).fetchone()[0]
+        rows = conn.execute(
+            "SELECT u.*, sp.name, ss.class_name FROM usage_stats u"
+            " LEFT JOIN meta_spid sp ON sp.sp_id = u.sp_id"
+            " LEFT JOIN meta_season ss ON ss.season_id = u.season_id"
+            f" WHERE u.{where.replace(' AND ', ' AND u.')} AND u.data_as_of = ? AND u.pid = ?",
+            [*args, data_as_of, pid],
+        ).fetchall()
+        by_role: dict[str, list[sqlite3.Row]] = defaultdict(list)
+        for r in rows:
+            by_role[r["role"]].append(r)
+        out = []
+        for role, rs in by_role.items():
+            usage = _merge(pid, rs, squads)
+            counts = [
+                n for (n,) in conn.execute(
+                    f"SELECT SUM(ranker_count) FROM usage_stats WHERE {where} AND data_as_of = ? AND role = ? GROUP BY pid",
+                    [*args, data_as_of, role],
+                )
+            ]  # fmt: skip
+            out.append(RoleUsage(role, 1 + sum(n > usage.ranker_count for n in counts), len(counts), usage))
+        out.sort(key=lambda r: -r.usage.ranker_count)
+        return data_as_of, squads, out
+
+    return _with_usage_store(conn, _run)
 
 
 def usage_history(
     conn: sqlite3.Connection, team_color_id: int, formation: str, pid: int, *, limit: int = 14, mode: str = "1vs1"
 ) -> list[dict]:
     """Per snapshot (oldest first): how many sampled rankers started the player in any role."""
-    UsageStore(conn)
-    samples = conn.execute(
-        "SELECT data_as_of, squads FROM usage_sample WHERE team_color_id = ? AND formation = ? AND strict = 0 AND mode = ?"
-        " ORDER BY data_as_of DESC LIMIT ?",
-        (team_color_id, formation, mode, limit),
-    ).fetchall()
-    used = dict(
-        conn.execute(
-            "SELECT data_as_of, SUM(ranker_count) FROM usage_stats WHERE team_color_id = ? AND formation = ? AND strict = 0"
-            " AND mode = ? AND pid = ? GROUP BY data_as_of",
-            (team_color_id, formation, mode, pid),
+    def _run() -> list[dict]:
+        samples = conn.execute(
+            "SELECT data_as_of, squads FROM usage_sample WHERE team_color_id = ? AND formation = ? AND strict = 0 AND mode = ?"
+            " ORDER BY data_as_of DESC LIMIT ?",
+            (team_color_id, formation, mode, limit),
         ).fetchall()
-    )
-    return [
-        {"data_as_of": as_of, "rankers": used.get(as_of, 0), "sample_size": n, "usage_rate": round(used.get(as_of, 0) / n, 4)}
-        for as_of, n in reversed(samples)
-    ]
+        used = dict(
+            conn.execute(
+                "SELECT data_as_of, SUM(ranker_count) FROM usage_stats WHERE team_color_id = ? AND formation = ? AND strict = 0"
+                " AND mode = ? AND pid = ? GROUP BY data_as_of",
+                (team_color_id, formation, mode, pid),
+            ).fetchall()
+        )
+        return [
+            {"data_as_of": as_of, "rankers": used.get(as_of, 0), "sample_size": n, "usage_rate": round(used.get(as_of, 0) / n, 4)}
+            for as_of, n in reversed(samples)
+        ]
+
+    return _with_usage_store(conn, _run)
 
 
 def squad_range(conn: sqlite3.Connection, data_as_of: str, mode: str = "1vs1") -> int:
@@ -441,17 +470,19 @@ def squad_range(conn: sqlite3.Connection, data_as_of: str, mode: str = "1vs1") -
     team-color collections add scattered deeper ranks — those don't extend the range. Ranks the
     ranking skips (ties: 5956위가 둘이면 다음은 5958위) are not gaps.
     """
-    UsageStore(conn)
-    processed = {
-        rank for (rank,) in conn.execute(
-            "SELECT DISTINCT rank FROM ranker_squad_status WHERE data_as_of = ? AND mode = ?", (data_as_of, mode)
-        )
-    }  # fmt: skip
-    k = 0
-    for (rank,) in conn.execute(
-        "SELECT rank FROM ranker_snapshot WHERE data_as_of = ? AND mode = ? ORDER BY rank", (data_as_of, mode)
-    ):
-        if rank not in processed:
-            break
-        k = rank
-    return k
+    def _run() -> int:
+        processed = {
+            rank for (rank,) in conn.execute(
+                "SELECT DISTINCT rank FROM ranker_squad_status WHERE data_as_of = ? AND mode = ?", (data_as_of, mode)
+            )
+        }  # fmt: skip
+        k = 0
+        for (rank,) in conn.execute(
+            "SELECT rank FROM ranker_snapshot WHERE data_as_of = ? AND mode = ? ORDER BY rank", (data_as_of, mode)
+        ):
+            if rank not in processed:
+                break
+            k = rank
+        return k
+
+    return _with_usage_store(conn, _run)

@@ -2036,6 +2036,15 @@ def create_app(
                 while len(squads) > MAX_SESSIONS:
                     squads.popitem(last=False)
 
+    def settle_cost(record: dict[str, Any], lookup_cost: Callable[[str], float | None]) -> None:
+        calls = [dict(call) for call in record["cost_calls"]]
+        try:
+            for call in calls:
+                if generation_id := call.get("id"):
+                    call["cost"] = lookup_cost(generation_id)
+        finally:
+            chat_log.finish_cost(record, calls)
+
     @app.post("/api/chat")
     def chat(req: ChatRequest, request: Request) -> StreamingResponse:
         """답을 한 줄에 하나씩 JSON 이벤트로 흘려보낸다: start(session_id) → delta(text)… → done.
@@ -2113,15 +2122,6 @@ def create_app(
         research_enabled = research_available and session.labs and (is_admin or labs_count(ident) < LABS_PER_DAY)
 
         cancel = threading.Event()  # 연결이 끊기면 _close_on_disconnect가 켠다 → 모델 요청·도구가 다음 줄에서 멈춘다
-
-        def settle_cost(record: dict[str, Any], lookup_cost: Callable[[str], float | None]) -> None:
-            calls = [dict(call) for call in record["cost_calls"]]
-            try:
-                for call in calls:
-                    if generation_id := call.get("id"):
-                        call["cost"] = lookup_cost(generation_id)
-            finally:
-                chat_log.finish_cost(record, calls)
 
         def events():
             # 관리자 페이지용 기록: 끝까지 가지 못하고 닫히면(사용자가 정지·연결 끊김) cancelled로 남는다
@@ -2628,7 +2628,9 @@ def create_app(
                         initial_state = normalize_squad_state(conn, {**req.squad, "mode": req.mode}, live_cache=live_cache)
                     state_block = format_squad_state_for_model(initial_state, req.mode)
                     attached_block = format_attached_for_squad_maker(req.selected_players)
-                    ask = "\n\n".join(b for b in (team.for_model() if team else "", state_block, attached_block, req.message) if b)
+                    team_block = team.for_model() if team else ""
+                    ask = "\n\n".join(b for b in (team_block, state_block, attached_block, req.message) if b)
+                    hist_q = "\n\n".join(b for b in (team_block, attached_block, req.message) if b)
                     if backend != "llm":
                         with lock:
                             answer = rules.ask(req.message)
@@ -2649,7 +2651,10 @@ def create_app(
                         lambda: (_deepseek_chat(sm_tools, reasoning=True) if deep else _luna_chat(sm_tools, reasoning=True)),
                     )
                     bot.toolbox = sm_tools
-                    stream = bot.ask_stream(ask, deadline=LONG_DEADLINE, wrap_after=WRAP_UP_AFTER, cancel=cancel)
+                    tokens_before = sum(sum(used.values()) for used in getattr(bot, "billed", {}).values())
+                    stream = bot.ask_stream(
+                        ask, thoughts=True, deadline=LONG_DEADLINE, wrap_after=WRAP_UP_AFTER, cancel=cancel, history_question=hist_q
+                    )
                     try:
                         turn = yield from _relay(stream, False, keep, session, squad_maker_tools=sm_tools)
                     except Cancelled:
@@ -2664,7 +2669,13 @@ def create_app(
                         return
                     finally:
                         stream.close()
-                    session.answered("sm", ask, turn.text, req.message, turn.tool_calls)
+                        tokens = sum(sum(used.values()) for used in getattr(bot, "billed", {}).values()) - tokens_before
+                        if tokens:
+                            entry["tokens"] = tokens
+                        if cost_calls := getattr(bot, "cost_calls", None):
+                            entry["cost_calls"] = [{**call, "cost": None} for call in cost_calls]
+                            entry["_lookup_cost"] = getattr(bot, "lookup_cost", None)
+                    session.answered("sm", hist_q, turn.text, req.message, turn.tool_calls)
                     session.sm_turns.append({
                         "user": req.message,
                         "assistant": turn.text,
@@ -2681,6 +2692,7 @@ def create_app(
                         finish=turn.finish_reason,
                         chars=len(turn.text),
                     )
+                    keep.add("done", text=f"모델 {bot.last_model}" + (f" · 제공사 {p}" if (p := getattr(bot, "last_provider", None)) else ""))
                     keep.answer = turn.text
                     yield _event(type="done", tool_calls=[n for n, _ in turn.tool_calls], model=bot.last_model, id=entry["id"])
             except _SessionBusy:
@@ -2691,7 +2703,13 @@ def create_app(
                 if entry["outcome"] == "cancelled":
                     entry["sent_chars"] = len(keep.sent)
                     keep.answer = keep.answer or (keep.sent + " …(여기서 끊김)" if keep.sent else None)
-                chat_log.record(**entry, ms=round((time.monotonic() - started) * 1000), detail=keep.detail())
+                lookup_cost = entry.pop("_lookup_cost", None)
+                pending_cost = bool(lookup_cost and any(call.get("id") for call in entry.get("cost_calls", [])))
+                if pending_cost:
+                    entry["cost_pending"] = True
+                record = chat_log.record(**entry, ms=round((time.monotonic() - started) * 1000), detail=keep.detail())
+                if pending_cost:
+                    cost_workers.submit(settle_cost, record, lookup_cost)
 
         return StreamingResponse(_close_on_disconnect(sm_events(), cancel), media_type="application/x-ndjson")
 
@@ -2901,8 +2919,25 @@ def create_app(
 class _LockedTools:
     """The toolbox as the model sees it: the DB lock is held only while a tool runs."""
 
+    thread_safe = True
+
     def __init__(self, toolbox: Toolbox, lock: threading.Lock):
         self.toolbox, self.lock = toolbox, lock
+        self._local = threading.local()
+        self._last_db_wait_ms: float | None = None
+
+    @property
+    def last_db_wait_ms(self) -> float | None:
+        return self._last_db_wait_ms
+
+    @last_db_wait_ms.setter
+    def last_db_wait_ms(self, value: float | None) -> None:
+        self._last_db_wait_ms = value
+        self._local.last_db_wait_ms = value
+
+    @property
+    def thread_db_wait_ms(self) -> float | None:
+        return getattr(self._local, "last_db_wait_ms", None)
 
     def _db_lock(self):
         return self.lock
@@ -2939,7 +2974,6 @@ class _SessionTools(_LockedTools):
         self.fetch_coach = fetch_coach
         self.fetch_distribution = fetch_distribution
         self.fetch_rankers = fetch_rankers
-        self.last_db_wait_ms: float | None = None
 
     @contextmanager
     def _db_lock(self):
@@ -3347,7 +3381,6 @@ class _SquadMakerTools(_LockedTools):
         self.live_cache = live_cache
         self.turn_updates: list[dict[str, Any]] = []
         self.turn_imports: list[dict[str, Any]] = []  # show_team_import가 띄울 가져오기 카드
-        self.last_db_wait_ms: float | None = None
 
     _db_lock = _SessionTools._db_lock
 
@@ -3374,8 +3407,19 @@ class _SquadMakerTools(_LockedTools):
             value = str(tool_input.get("value") or "").strip().lstrip("@#")[:30]
             mode = tool_input.get("mode") if tool_input.get("mode") in ("official", "manager") else None
             self.turn_imports.append({"mark": mark, "value": value, "mode": mode})
-            return json.dumps({"ok": True, "note": "입력 카드를 띄웠어요. 사용자가 확인하고 '가져오기'를 누르면 캔버스에 올라가요. "
-                                                   "시스템 프롬프트의 show_team_import 안내 문장으로 답을 끝내세요."}, ensure_ascii=False), False
+            if value:
+                terminal_reply = (
+                    "혹시 스쿼드 피드 ID를 말씀하신 거라면 아래 카드에서 ID를 확인하고 가져오기를 눌러 주세요. 그 스쿼드를 캔버스에 띄워 드릴게요!"
+                    if mark == "#"
+                    else "혹시 구단주명을 말씀하신 거라면 아래 카드에서 닉네임을 확인하고 가져오기를 눌러 주세요. 구단주님의 팀을 캔버스에 띄워 드릴게요!"
+                )
+            else:
+                terminal_reply = "아래 카드에 구단주 닉네임을 입력하고 가져오기를 눌러 주세요."
+            return json.dumps({
+                "ok": True,
+                "note": "입력 카드를 띄웠어요. 사용자가 확인하고 '가져오기'를 누르면 캔버스에 올라가요.",
+                "terminal_reply": terminal_reply,
+            }, ensure_ascii=False), False
 
         if name == "edit_squad_maker":
             ensure_edit_cards_cached(

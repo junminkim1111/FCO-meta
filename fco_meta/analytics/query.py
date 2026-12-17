@@ -17,7 +17,7 @@ from typing import Any
 from ..openapi import MATCH_TYPES, OFFICIAL_MATCH
 from ..storage import unfiltered_coverage
 from .rankers import SQUAD_VALUE_BAND_ORDER, squad_value_band_of
-from .usage import _POSITION_ROLE, ALL_RANKERS, UsageStore
+from .usage import _POSITION_ROLE, ALL_RANKERS, _with_usage_store
 
 GROUP_BY = ("player", "card", "season", "grade", "team_color", "formation", "role", "controller", "squad_value_band")
 SORT_BY = (
@@ -119,12 +119,14 @@ class SquadQuery:
 
 def squad_snapshot(conn: sqlite3.Connection, date: str | None = None, mode: str = "1vs1") -> str | None:
     """Latest snapshot with collected squads (optionally on a KST date 'YYYY-MM-DD')."""
-    UsageStore(conn)
-    row = conn.execute(
-        "SELECT MAX(data_as_of) FROM ranker_squad WHERE match_order = 0 AND mode = ? AND (? IS NULL OR data_as_of LIKE ? || '%')",
-        (mode, date, date),
-    ).fetchone()
-    return row[0]
+    def _run() -> str | None:
+        row = conn.execute(
+            "SELECT MAX(data_as_of) FROM ranker_squad WHERE match_order = 0 AND mode = ? AND (? IS NULL OR data_as_of LIKE ? || '%')",
+            (mode, date, date),
+        ).fetchone()
+        return row[0]
+
+    return _with_usage_store(conn, _run)
 
 
 def _mean(values: list[float | None]) -> float | None:
@@ -312,26 +314,28 @@ def _top10000(conn: sqlite3.Connection, sp_ids: set[int], match_type: int = OFFI
     """(spid, 포지션) → (TOP 10,000 랭커 경기 수, 경기당 평균 status)."""
     if not sp_ids:
         return {}
-    try:
-        cols = {r[1] for r in conn.execute("PRAGMA table_info(ranker_stats)")}
-    except sqlite3.OperationalError:  # 랭커 스탯 수집 전
-        return {}
-    if not cols:
-        return {}
     marks = ",".join("?" * len(sp_ids))
-    if "match_type" in cols:
+    sorted_ids = sorted(sp_ids)
+    try:
         rows = conn.execute(
             f"SELECT sp_id, sp_position, match_count, stats FROM ranker_stats"
             f" WHERE match_type = ? AND sp_id IN ({marks}) AND match_count > 0",
-            [match_type, *sorted(sp_ids)],
+            [match_type, *sorted_ids],
         ).fetchall()
-    elif match_type == OFFICIAL_MATCH:
-        rows = conn.execute(
-            f"SELECT sp_id, sp_position, match_count, stats FROM ranker_stats WHERE sp_id IN ({marks}) AND match_count > 0",
-            sorted(sp_ids),
-        ).fetchall()
-    else:
-        return {}
+    except sqlite3.OperationalError:
+        try:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(ranker_stats)")}
+        except sqlite3.OperationalError:  # 랭커 스탯 수집 전
+            return {}
+        if not cols:
+            return {}
+        if "match_type" not in cols and match_type == OFFICIAL_MATCH:
+            rows = conn.execute(
+                f"SELECT sp_id, sp_position, match_count, stats FROM ranker_stats WHERE sp_id IN ({marks}) AND match_count > 0",
+                sorted_ids,
+            ).fetchall()
+        else:
+            return {}
     return {(sp, po): (count, json.loads(stats)) for sp, po, count, stats in rows}
 
 

@@ -38,6 +38,7 @@ MAX_HISTORY_TURNS = 10  # 이전 질문·답은 최근 이만큼만 모델에 �
 MAX_TOOL_ROUNDS = 10  # 이만큼 도구를 부른 뒤에는 도구를 끄고 지금까지의 결과로 답하게 한다
 MAX_TOOL_CALLS = 30  # 한 질문에서 실행하는 도구 호출 상한 (한 번에 여러 개를 부르면 ROUNDS로는 못 막는다. 2026-11-22 운영 최대 23번)
 MAX_EVIDENCE = 4  # Turn.evidence 줄 수
+_SEQUENTIAL_TOOLS = frozenset({"escalate", "edit_squad_maker", "show_team_import", "control_panel"})
 # 한 질문의 전체 대기 상한(초): 도구 단계를 모두 합쳐. 넘으면 그 질문은 실패(화면에는 혼잡 안내).
 # 요청마다 남은 시간을 타임아웃으로 걸어, 응답이 늦은 요청도 이 안에서 끊는다
 ANSWER_DEADLINE = 120.0
@@ -241,7 +242,7 @@ class ToolChat:
 
     def ask_stream(
         self, question: str, *, thoughts: bool = False, deadline: float | None = None, wrap_after: float | None = None,
-        cancel: Any = None, unlimited: bool = False, research_enabled: bool = False,
+        cancel: Any = None, unlimited: bool = False, research_enabled: bool = False, history_question: str | None = None,
     ) -> Generator[str | Reset | BubbleEnd | ToolCall | Recheck, None, Turn]:
         self.unlimited = unlimited
         self.research_enabled = research_enabled
@@ -259,7 +260,7 @@ class ToolChat:
             self.research_enabled = False
             self.thoughts = False
             self.unlimited = False
-        self.history.append((question, turn.text))
+        self.history.append((question if history_question is None else history_question, turn.text))
         return turn
 
     def _check_cancel(self) -> None:
@@ -324,53 +325,114 @@ class ToolChat:
                 return Turn(text, calls, "STOP" if reply.stop == "end" else reply.stop, evidence[:MAX_EVIDENCE])
             if reply.text.strip():
                 yield BUBBLE_END if self.squad_maker else RESET
-            out: list[tuple[str, str, bool]] = []
-            for call_id, name, args in reply.uses:
+            out_by_idx: dict[int, tuple[str, str, bool]] = {}
+            runnable: list[tuple[int, str, str, dict[str, Any]]] = []
+            for idx, (call_id, name, args) in enumerate(reply.uses):
                 key = json.dumps([name, args], sort_keys=True, ensure_ascii=False)
                 if not self.unlimited and key in seen:  # 같은 호출 반복 → 실행하지 않는다
-                    out.append((call_id, "같은 도구를 같은 인자로 이미 호출했습니다. 앞서 받은 결과로 답하세요.", False))
+                    out_by_idx[idx] = (call_id, "같은 도구를 같은 인자로 이미 호출했습니다. 앞서 받은 결과로 답하세요.", False)
                     continue
                 if not self.unlimited and len(calls) >= MAX_TOOL_CALLS:  # 거의 끝없이 부르는 경우만 막는다 → 지금까지의 결과로 답하게
-                    out.append((call_id, f"도구 호출 한도({MAX_TOOL_CALLS}번)에 닿았습니다. 더 부르지 말고 지금까지 받은 결과로 답하세요"
-                                         " (확인하지 못한 범위는 답에 밝힐 것).", True))
+                    out_by_idx[idx] = (
+                        call_id,
+                        f"도구 호출 한도({MAX_TOOL_CALLS}번)에 닿았습니다. 더 부르지 말고 지금까지 받은 결과로 답하세요"
+                        " (확인하지 못한 범위는 답에 밝힐 것).",
+                        True,
+                    )
                     continue
                 self._check_cancel()
                 if name == "escalate" and (not self.research_enabled or any(n == name for n, _ in calls)):
-                    out.append((call_id, "이 질문에서 추가 조사를 실행할 수 없습니다.", True))
+                    out_by_idx[idx] = (call_id, "이 질문에서 추가 조사를 실행할 수 없습니다.", True)
                     continue
                 seen.add(key)
                 calls.append((name, args))
-                yield ToolCall(name, args)
-                started = time.perf_counter()
-                if name == "escalate":
-                    timeout = min(90.0, (self._wrap_at or self._ends_at) - self.now() - MIN_REQUEST_TIMEOUT)
-                    result = ((yield from _research(args.get("plan"), args.get("kind"), timeout, self._check_cancel))
-                              if timeout > 0 else {"error": "조사 시간이 부족합니다."})
-                    self._check_cancel()
-                    is_error = "error" in result
-                else:
-                    if forced_mode and name in MODE_TOOLS:  # 감독모드 질문: 모델이 mode를 빠뜨려도 감독모드 데이터로
-                        args = {**args, "mode": forced_mode}
-                    content, is_error = self.toolbox.run(name, args)
-                    result = json.loads(content)
-                finished = time.perf_counter()
+                runnable.append((idx, call_id, name, args))
+
+            def _finish_outcome(
+                idx: int, call_id: str, name: str, result: Any, is_error: bool,
+                started: float, finished: float, db_wait_ms: float | None,
+            ) -> ToolResult:
+                nonlocal pending_squad
                 pending_squad = unchecked_squad(pending_squad, name, result, is_error)
+                fmt_started = time.perf_counter()
                 formatted = json.dumps(result.get("error") if is_error else for_model(name, result), ensure_ascii=False)
                 preview = formatted if len(formatted) <= TRACE_PREVIEW else formatted[:TRACE_PREVIEW] + "…"
-                yield ToolResult(
+                ev = ToolResult(
                     name, not is_error, preview, result,
                     run_ms=round((finished - started) * 1000, 2),
-                    db_wait_ms=getattr(self.toolbox, "last_db_wait_ms", None),
-                    format_ms=round((time.perf_counter() - finished) * 1000, 2),
+                    db_wait_ms=db_wait_ms,
+                    format_ms=round((time.perf_counter() - fmt_started) * 1000, 2),
                 )
                 if is_error:
-                    out.append((call_id, result["error"], True))
-                    continue
-                results.append(result)
-                out.append((call_id, formatted, False))
-                line = self.toolbox.evidence(name, result)
-                if line and line not in evidence:
-                    evidence.append(line)
+                    out_by_idx[idx] = (call_id, result["error"], True)
+                else:
+                    results.append(result)
+                    out_by_idx[idx] = (call_id, formatted, False)
+                    line = self.toolbox.evidence(name, result)
+                    if line and line not in evidence:
+                        evidence.append(line)
+                return ev
+
+            def _run_tool(name: str, args: dict[str, Any]) -> tuple[Any, bool, float, float, float | None]:
+                run_args = {**args, "mode": forced_mode} if forced_mode and name in MODE_TOOLS else args
+                try:
+                    self.toolbox.last_db_wait_ms = None
+                except AttributeError:
+                    pass
+                started = time.perf_counter()
+                content, is_error = self.toolbox.run(name, run_args)
+                finished = time.perf_counter()
+                wait_ms = getattr(self.toolbox, "thread_db_wait_ms", getattr(self.toolbox, "last_db_wait_ms", None))
+                return json.loads(content), is_error, started, finished, wait_ms
+
+            parallel = (
+                len(runnable) >= 2
+                and getattr(self.toolbox, "thread_safe", False)
+                and not any(name in _SEQUENTIAL_TOOLS for _, _, name, _ in runnable)
+            )
+            if parallel:
+                for _, _, name, args in runnable:
+                    yield ToolCall(name, args)
+                with ThreadPoolExecutor(max_workers=min(4, len(runnable))) as pool:
+                    futs = [(idx, call_id, name, pool.submit(_run_tool, name, args)) for idx, call_id, name, args in runnable]
+                    for idx, call_id, name, fut in futs:
+                        self._check_cancel()
+                        result, is_error, started, finished, db_wait_ms = fut.result()
+                        self._check_cancel()
+                        yield _finish_outcome(idx, call_id, name, result, is_error, started, finished, db_wait_ms)
+            else:
+                for idx, call_id, name, args in runnable:
+                    self._check_cancel()
+                    yield ToolCall(name, args)
+                    if name == "escalate":
+                        started = time.perf_counter()
+                        timeout = min(90.0, (self._wrap_at or self._ends_at) - self.now() - MIN_REQUEST_TIMEOUT)
+                        result = ((yield from _research(args.get("plan"), args.get("kind"), timeout, self._check_cancel))
+                                  if timeout > 0 else {"error": "조사 시간이 부족합니다."})
+                        self._check_cancel()
+                        is_error = "error" in result
+                        finished = time.perf_counter()
+                        db_wait_ms = None
+                    else:
+                        result, is_error, started, finished, db_wait_ms = _run_tool(name, args)
+                    yield _finish_outcome(idx, call_id, name, result, is_error, started, finished, db_wait_ms)
+
+            out = [out_by_idx[i] for i in range(len(reply.uses))]
+            if (
+                self.squad_maker
+                and runnable
+                and len(runnable) == len(reply.uses)
+                and all(not out_by_idx[i][2] for i in range(len(reply.uses)))
+                and all(
+                    isinstance(r, dict) and isinstance(r.get("terminal_reply"), str) and r["terminal_reply"].strip()
+                    for r in results[-len(runnable):]
+                )
+            ):
+                if reply.text and not reply.text.strip():
+                    yield RESET
+                text = str(results[-1]["terminal_reply"])
+                yield text
+                return Turn(text, calls, "STOP", evidence[:MAX_EVIDENCE])
             capped = not self.unlimited and len(calls) >= MAX_TOOL_CALLS
             messages += self._tool_results(out)  # 병렬 호출 결과는 한 번에
 

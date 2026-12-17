@@ -14,11 +14,11 @@ import threading
 import xml.etree.ElementTree as ET
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
-from functools import lru_cache
+from functools import lru_cache, wraps
 from pathlib import Path
 from typing import Any
 
@@ -1464,8 +1464,6 @@ SQUAD_MAKER_TOOLS = frozenset({
     "get_previous_squad_context",
     "show_team_import",
     "recommend_squad",
-    "check_squad",
-    "squad_candidates",
     "recommend_players",
     "diagnose_team",
     "get_card_reviews",
@@ -1615,6 +1613,17 @@ def _squad_value_label(sv_min: int | None, sv_max: int | None) -> str | None:
     return f"구단가치 {format_bp(sv_max)} 미만"
 
 
+def _cached_tool(fn):
+    """Ensure a direct or dispatcher Toolbox call checks PRAGMA data_version at most once."""
+
+    @wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        with self._cached_call():
+            return fn(self, *args, **kwargs)
+
+    return wrapper
+
+
 class Toolbox:
     def __init__(
         self,
@@ -1628,6 +1637,16 @@ class Toolbox:
         self._local = threading.local()  # 도구 호출 하나의 랭킹 모드 (웹은 Toolbox 하나를 여러 스레드가 나눠 쓴다)
         self._matchups_cache: dict[int, tuple[tuple[Any, ...], dict[str, dict[str, Any]]]] = {}
         self._latest_usage_cache: dict[str, tuple[tuple[Any, ...], list[tuple[int, str]]]] = {}
+        self._cache_ver: tuple[int, int] | None = None
+        self._role_slots_cache: dict[tuple[str, str], tuple[dict[str, int], int]] = {}
+        self._tc_cards_cache: dict[int, Callable[[int], bool] | None] = {}
+        self._card_salary_cache: dict[int, int | None] = {}
+        self._card_ovr_cache: dict[int, int | None] = {}
+        self._card_traits_cache: dict[int, list[str] | None] = {}
+        self._card_positions_cache: dict[int, dict[str, int] | None] = {}
+        self._price_cache: dict[tuple[int, int], dict[str, Any] | None] = {}
+        self._price_loaded_spids: set[int] = set()
+        self._season_names_cache: dict[int, str | None] | None = None
         self.min_sample = min_sample  # 이보다 표본이 적으면 팀컬러 전체 포메이션으로 폴백
         self.rng = random.Random()  # 팀컬러·포메이션을 말하지 않은 스쿼드: 사용률 비례로 뽑는다 (테스트는 시드를 고정)
         self.conn.row_factory = sqlite3.Row
@@ -1715,7 +1734,8 @@ class Toolbox:
             if name == "get_player_detail":
                 result = self._get_detail(detail_db_lock, **tool_input)
             else:
-                result = handler(**tool_input)
+                with self._cached_call():
+                    result = handler(**tool_input)
             return json.dumps(result, ensure_ascii=False), False
         except (ToolError, TypeError, ValueError) as exc:  # 잘못된 인자·조합 → 모델이 고쳐 다시 부른다
             return json.dumps({"error": str(exc)}, ensure_ascii=False), True
@@ -1830,9 +1850,128 @@ class Toolbox:
         tc = self._team_color(value)
         return tc.id, self._scope_name(tc.id)
 
+    @contextmanager
+    def _cached_call(self):
+        already = getattr(self._local, "cache_synced", False)
+        if not already:
+            self._sync_caches()
+            self._local.cache_synced = True
+        try:
+            yield
+        finally:
+            if not already:
+                self._local.cache_synced = False
+
+    def _db_version(self) -> tuple[int, int]:
+        return (self.conn.total_changes, self.conn.execute("PRAGMA data_version").fetchone()[0])
+
+    def _sync_caches(self) -> tuple[int, int]:
+        if getattr(self._local, "cache_synced", False) and self._cache_ver is not None:
+            return self._cache_ver
+        ver = self._db_version()
+        if self._cache_ver != ver:
+            self._cache_ver = ver
+            self._latest_usage_cache.clear()
+            self._role_slots_cache.clear()
+            self._tc_cards_cache.clear()
+            self._card_salary_cache.clear()
+            self._card_ovr_cache.clear()
+            self._card_traits_cache.clear()
+            self._card_positions_cache.clear()
+            self._price_cache.clear()
+            self._price_loaded_spids.clear()
+            self._season_names_cache = None
+            if hasattr(self, "_season_imgs"):
+                delattr(self, "_season_imgs")
+            if hasattr(self, "_season_keys"):
+                delattr(self, "_season_keys")
+        return ver
+
+    def _season_names(self) -> dict[int, str | None]:
+        self._sync_caches()
+        if self._season_names_cache is None:
+            try:
+                self._season_names_cache = dict(self.conn.execute("SELECT season_id, class_name FROM meta_season"))
+            except sqlite3.OperationalError:
+                self._season_names_cache = {}
+        return self._season_names_cache
+
+    def _role_slots(self, formation: str) -> tuple[dict[str, int], int]:
+        self._sync_caches()
+        key = (formation, self.mode)
+        if key not in self._role_slots_cache:
+            if len(self._role_slots_cache) >= 64:
+                self._role_slots_cache.pop(next(iter(self._role_slots_cache)))
+            self._role_slots_cache[key] = role_slots(self.conn, formation, self.mode)
+        return self._role_slots_cache[key]
+
+    def _prefetch_cards(self, sp_ids: Iterable[int], *, with_prices: bool = True) -> None:
+        uniq = sorted({int(sp) for sp in sp_ids if sp is not None})
+        if not uniq:
+            return
+        self._sync_caches()
+        if len(self._card_salary_cache) + len(uniq) > 10_000:
+            self._card_salary_cache.clear()
+            self._card_ovr_cache.clear()
+            self._card_traits_cache.clear()
+            self._card_positions_cache.clear()
+        if len(self._price_cache) > 20_000 or len(self._price_loaded_spids) + len(uniq) > 10_000:
+            self._price_cache.clear()
+            self._price_loaded_spids.clear()
+
+        missing_card = [sp for sp in uniq if sp not in self._card_salary_cache]
+        for i in range(0, len(missing_card), 500):
+            chunk = missing_card[i : i + 500]
+            for sp in chunk:
+                self._card_salary_cache[sp] = None
+                self._card_ovr_cache[sp] = None
+            marks = ",".join("?" * len(chunk))
+            try:
+                for sp, sal, ovr in self.conn.execute(f"SELECT spid, salary, ovr FROM card WHERE spid IN ({marks})", chunk):
+                    self._card_salary_cache[sp] = sal
+                    self._card_ovr_cache[sp] = ovr
+            except sqlite3.OperationalError:
+                pass
+
+        missing_detail = [sp for sp in uniq if sp not in self._card_traits_cache]
+        for i in range(0, len(missing_detail), 500):
+            chunk = missing_detail[i : i + 500]
+            for sp in chunk:
+                self._card_traits_cache[sp] = None
+                self._card_positions_cache[sp] = None
+            marks = ",".join("?" * len(chunk))
+            try:
+                for sp, traits_raw, pos_raw in self.conn.execute(
+                    f"SELECT spid, traits, positions FROM card_detail WHERE spid IN ({marks})", chunk
+                ):
+                    self._card_traits_cache[sp] = [t for t in json.loads(traits_raw) if t in NEW_TRAITS]
+                    self._card_positions_cache[sp] = json.loads(pos_raw) if pos_raw else {}
+            except sqlite3.OperationalError:
+                pass
+
+        if with_prices:
+            missing_price = [sp for sp in uniq if sp not in self._price_loaded_spids]
+            for i in range(0, len(missing_price), 500):
+                chunk = missing_price[i : i + 500]
+                self._price_loaded_spids.update(chunk)
+                marks = ",".join("?" * len(chunk))
+                try:
+                    for sp, grade, price, fetched_at in self.conn.execute(
+                        f"SELECT spid, grade, price, fetched_at FROM card_price_latest WHERE spid IN ({marks}) AND price IS NOT NULL",
+                        chunk,
+                    ):
+                        self._price_cache[(sp, grade)] = {
+                            "grade": grade, "price_bp": price, "price": format_bp(price), "fetched_at": fetched_at
+                        }
+                except sqlite3.OperationalError:
+                    pass
+
     def _team_color_cards(self, tc: TeamColor) -> Callable[[int], bool] | None:
         """sp_id → belongs to the team color: club = club history (loans count), nation = nationality (card details),
         special = its season(s) (e.g. "Winning Streak" = WS). Cards without details count as outside."""
+        self._sync_caches()
+        if tc.id in self._tc_cards_cache:
+            return self._tc_cards_cache[tc.id]
         key = lambda t: "".join((t or "").split()).casefold()  # noqa: E731
         want = key(tc.name)
         if tc.category == "special":
@@ -1841,16 +1980,21 @@ class Toolbox:
                 code, _, long = cls.partition(" (")  # "WS (Winning Streak)", "19 TOTY (19 Team Of The Year)"
                 if season_matches(tc.name, code, long.rstrip(")")):
                     seasons.add(season_id)
-            return lambda sp_id: sp_id // 1_000_000 in seasons
-        if tc.category == "club":
+            fn: Callable[[int], bool] = lambda sp_id, _seasons=frozenset(seasons): sp_id // 1_000_000 in _seasons
+        elif tc.category == "club":
             ok = {spid for spid, clubs in self.conn.execute("SELECT spid, clubs FROM card_detail")
                   if want in _club_keys(clubs)}  # fmt: skip
+            fn = ok.__contains__
         else:
             try:
                 ok = {spid for spid, nation in self.conn.execute("SELECT spid, nation FROM card_detail") if key(nation) == want}
             except sqlite3.OperationalError:  # 국적 칸이 생기기 전의 DB
                 ok = set()
-        return ok.__contains__
+            fn = ok.__contains__
+        if len(self._tc_cards_cache) >= 64:
+            self._tc_cards_cache.pop(next(iter(self._tc_cards_cache)))
+        self._tc_cards_cache[tc.id] = fn
+        return fn
 
     def _special_need(self, name: str) -> int:
         """Players needed for a special (시즌 단일) team color's top level, from the official stages."""
@@ -1959,6 +2103,7 @@ class Toolbox:
 
     def _season_known(self, text: str) -> bool:
         """Whether `text` names a season (its code or full name, spaces and case ignored: 'PTG', '25ucl', 'Winning Streak')."""
+        self._sync_caches()
         key = "".join(text.split()).casefold()
         if not hasattr(self, "_season_keys"):
             self._season_keys = [
@@ -2060,6 +2205,7 @@ class Toolbox:
 
     def _season_img(self, season_id: int) -> str | None:
         """Season icon URL from seasonid.json metadata (웹 화면용)."""
+        self._sync_caches()
         if not hasattr(self, "_season_imgs"):
             try:
                 self._season_imgs = dict(self.conn.execute("SELECT season_id, season_img FROM meta_season"))
@@ -2069,24 +2215,41 @@ class Toolbox:
 
     def _latest_usage(self, mode: str) -> list[tuple[int, str]]:
         """(team_color_id, newest data_as_of) of usage_stats, kept until the data changes.
-        Finding it scans every row (1.4M: 0.3s here, 10-20s on Render) — it was redone on every player lookup."""
-        version = (self.conn.total_changes, self.conn.execute("PRAGMA data_version").fetchone()[0])
+        Reads the tiny usage_sample table first (~400 rows vs 1.4M in usage_stats)."""
+        version = self._sync_caches()
         cached = self._latest_usage_cache.get(mode)
         if cached is None or cached[0] != version:
             rows = self.conn.execute(
-                "SELECT team_color_id, MAX(data_as_of) FROM usage_stats WHERE mode = ? GROUP BY team_color_id", (mode,)
+                "SELECT team_color_id, MAX(data_as_of) FROM usage_sample WHERE mode = ? AND strict = 0 GROUP BY team_color_id",
+                (mode,),
             ).fetchall()
+            if not rows:
+                rows = self.conn.execute(
+                    "SELECT team_color_id, MAX(data_as_of) FROM usage_stats WHERE mode = ? GROUP BY team_color_id", (mode,)
+                ).fetchall()
             cached = self._latest_usage_cache[mode] = (version, [(r[0], r[1]) for r in rows])
         return cached[1]
 
     def _price(self, sp_id: int, grade: int) -> dict[str, Any] | None:
+        self._sync_caches()
+        if sp_id in self._price_loaded_spids:
+            return self._price_cache.get((sp_id, grade))
+        if (sp_id, grade) in self._price_cache:
+            return self._price_cache[(sp_id, grade)]
         row = self.conn.execute(
             "SELECT price, fetched_at FROM card_price_latest WHERE spid = ? AND grade = ?",
             (sp_id, grade),
         ).fetchone()
-        if row is None or row["price"] is None:
-            return None
-        return {"grade": grade, "price_bp": row["price"], "price": format_bp(row["price"]), "fetched_at": row["fetched_at"]}
+        val = (
+            {"grade": grade, "price_bp": row["price"], "price": format_bp(row["price"]), "fetched_at": row["fetched_at"]}
+            if row is not None and row["price"] is not None
+            else None
+        )
+        if len(self._price_cache) >= 20_000:
+            self._price_cache.clear()
+            self._price_loaded_spids.clear()
+        self._price_cache[(sp_id, grade)] = val
+        return val
 
     def _at_grade(self, card: dict[str, Any], grade: int) -> dict[str, Any]:
         return {**card, "most_used_grade": grade, "price_at_most_used_grade": self._price(card["sp_id"], grade)}
@@ -2235,6 +2398,7 @@ class Toolbox:
         return out
 
 
+    @_cached_tool
     def recommend_players(
         self,
         role: str,
@@ -2298,6 +2462,7 @@ class Toolbox:
                 return None
             return c
 
+        self._prefetch_cards([s.sp_id for p in res.players for s in p.seasons], with_prices=True)
         players = []
         for p in res.players:
             entry = self._player_entry(res, roles, p)
@@ -2385,9 +2550,11 @@ class Toolbox:
 
     def _cards(self, key: tuple[str, int, str, bool], roles: tuple[str, ...], seasons) -> list[dict[str, Any]]:
         """key = (data_as_of, team_color_id, formation, strict) of the usage rows the seasons came from."""
+        self._prefetch_cards([s.sp_id for s in seasons], with_prices=True)
         cards = []
         for s in seasons:
-            grades = Counter(self._grade_dist(key, roles, s.sp_id))
+            dist = s.grade_dist if getattr(s, "grade_dist", None) is not None else self._grade_dist(key, roles, s.sp_id)
+            grades = Counter(dist)
             typical_grade = min(grades.most_common(1)[0][0], SQUAD_MAX_GRADE) if grades else None  # 12·13강은 돈으로 사기 어려워 11강으로
             cards.append({
                 "sp_id": s.sp_id,
@@ -2404,8 +2571,10 @@ class Toolbox:
 
     def _new_traits(self, sp_id: int) -> list[str] | None:
         """The card's own new traits (금특·신특), or None when its details are not collected."""
-        row = self.conn.execute("SELECT traits FROM card_detail WHERE spid = ?", (sp_id,)).fetchone()
-        return None if row is None else [t for t in json.loads(row["traits"]) if t in NEW_TRAITS]
+        self._sync_caches()
+        if sp_id not in self._card_traits_cache:
+            self._prefetch_cards([sp_id], with_prices=False)
+        return self._card_traits_cache.get(sp_id)
 
     def _with_traits(self, card: dict[str, Any], wanted: list[str]) -> bool:
         """Keep a card that has one of the wanted new traits (none has two yet: "트릭 스스" = 트릭 or 스스); a wanted one
@@ -2463,27 +2632,51 @@ class Toolbox:
             if p.get("ovr") is not None:
                 p["ovr"] += bonus
 
+    def _card_positions(self, sp_id: int) -> dict[str, int]:
+        self._sync_caches()
+        if sp_id not in self._card_positions_cache:
+            self._prefetch_cards([sp_id], with_prices=False)
+        return self._card_positions_cache.get(sp_id) or {}
+
     def _ovr(self, sp_id: int, role: str, grade: int) -> int | None:
         """The card's OVR in this role at this grade (화면의 FW·MF·DF 평균용): its 1강 OVR at that position, or at its main
         position when the role isn't one it lists, plus the grade's OVR gain."""
         # ponytail: 카드가 몇 자리 OVR만 갖고 있어 그 밖의 자리는 주 포지션 OVR로 갈음한다
-        row = self.conn.execute("SELECT positions FROM card_detail WHERE spid = ?", (sp_id,)).fetchone()
-        base = json.loads(row[0]).get(POSITION_ALIAS.get(role, role)) if row and row[0] else None
+        if not hasattr(self, "_sync_caches"):
+            row = self.conn.execute(
+                "SELECT c.ovr, d.positions FROM card c LEFT JOIN card_detail d ON d.spid = c.spid WHERE c.spid = ?",
+                (sp_id,),
+            ).fetchone()
+            if not row:
+                return None
+            pos_map = json.loads(row[1]) if row[1] else {}
+            base = pos_map.get(POSITION_ALIAS.get(role, role))
+            if base is None:
+                base = row[0]
+            return None if base is None else base + GRADE_OVR[min(grade, len(GRADE_OVR) - 1)]
+        self._sync_caches()
+        if sp_id not in self._card_traits_cache or sp_id not in self._card_ovr_cache:
+            self._prefetch_cards([sp_id], with_prices=False)
+        pos_map = self._card_positions_cache.get(sp_id)
+        base = pos_map.get(POSITION_ALIAS.get(role, role)) if pos_map else None
         if base is None:
-            main = self.conn.execute("SELECT ovr FROM card WHERE spid = ?", (sp_id,)).fetchone()
-            base = main[0] if main else None
+            base = self._card_ovr_cache.get(sp_id)
         return None if base is None else base + GRADE_OVR[min(grade, len(GRADE_OVR) - 1)]
 
     def _salary(self, sp_id: int) -> int | None:
-        row = self.conn.execute("SELECT salary FROM card WHERE spid = ?", (sp_id,)).fetchone()
-        return row[0] if row else None
+        self._sync_caches()
+        if sp_id not in self._card_salary_cache:
+            self._prefetch_cards([sp_id], with_prices=False)
+        return self._card_salary_cache.get(sp_id)
 
     def _has_prices(self, res) -> bool:
         ids = [s.sp_id for p in res.players for s in p.seasons]
         if not ids:
             return False
         marks = ",".join("?" * len(ids))
-        return self.conn.execute(f"SELECT 1 FROM card_price WHERE spid IN ({marks}) LIMIT 1", ids).fetchone() is not None
+        return self.conn.execute(
+            f"SELECT 1 FROM card_price_latest WHERE spid IN ({marks}) AND price IS NOT NULL LIMIT 1", ids
+        ).fetchone() is not None
 
     def _has_salaries(self, res) -> bool:
         ids = [s.sp_id for p in res.players for s in p.seasons]
@@ -2533,6 +2726,7 @@ class Toolbox:
         order = list(ROLES)
         return dict(sorted(layout.items(), key=lambda kv: order.index(kv[0])))
 
+    @_cached_tool
     def recommend_squad(
         self,
         team_color: str | None = None,
@@ -3026,6 +3220,7 @@ class Toolbox:
             )
         return out
 
+    @_cached_tool
     def squad_candidates(
         self,
         team_color: str | None = None,
@@ -3159,6 +3354,7 @@ class Toolbox:
             out["_note"] = {"text": f"강화는 급여가 그대로, 시즌을 바꾸면 extra_salary만큼 급여가 바뀐다 (남은 급여 {left_salary})"}
         return out
 
+    @_cached_tool
     def check_squad(
         self,
         picks: list[dict[str, Any]],
@@ -3273,6 +3469,7 @@ class Toolbox:
                          if c and _grade(c["card"]) < grade]
         return problems
 
+    @_cached_tool
     def diagnose_team(self, picks: list[dict[str, Any]], team_color: str | None = None, formation: str | None = None,
                       free_salary: int | None = None) -> dict[str, Any]:  # fmt: skip
         """A user's starting XI against the rankers of its team color, in one call: per starter, its rank among the players
@@ -3438,8 +3635,8 @@ class Toolbox:
             name, *rest = n.split(":")
             spec: dict[str, Any] = {"player": name}
             for part in filter(None, ("".join(x.split()) for x in rest)):
-                if part.upper() in ROLES:
-                    spec["role"] = part
+                if (resolved_roles := resolve_roles(part)) and len(resolved_roles) == 1:
+                    spec["role"] = resolved_roles[0]
                 elif m := re.fullmatch(r"(\d{1,2})(?:강|카)?", part):
                     spec.setdefault("grades", []).append(int(m[1]))
                 elif self._season_known(part):
@@ -3472,9 +3669,10 @@ class Toolbox:
                 name = full
             must.append(name)
             if role := "".join(str(spec.get("role") or "").split()).upper():
-                if role not in ROLES:
+                resolved_roles = resolve_roles(role)
+                if not resolved_roles or len(resolved_roles) != 1:
                     raise ToolError(f"include의 role '{role}'는 역할이 아님 (GK·CB·RB·DM·CAM·ST 같은 역할)")
-                pinned[name] = role
+                pinned[name] = resolved_roles[0]
             for season in spec.get("seasons") or []:
                 if not self._season_known(key := "".join(str(season).split()).casefold()):
                     raise ToolError(f"include의 시즌 '{season}'을 알 수 없음 (예: 'UC', '26 TOTS'). get_player_detail로 그 선수의 시즌을 확인할 것")
@@ -3523,7 +3721,7 @@ class Toolbox:
                 formation, source = self._most_used_formation(usage_id), "most_used"
             if formation is None:
                 return {"team_color": tc_name, "lineup": [], "note": "이 범위는 스쿼드가 수집·집계되지 않음"}
-            layout, layout_squads = role_slots(self.conn, formation, self.mode)
+            layout, layout_squads = self._role_slots(formation)
             if not layout:
                 return {
                     "team_color": tc_name, "formation": formation, "lineup": [],
@@ -3586,7 +3784,7 @@ class Toolbox:
             )  # fmt: skip
             first = first or res
             options = []
-            # 상위 후보에 더해, 사용률이 낮아도 그 자리에 쓰인 케미 명단 선수·팀컬러 카드는 모두 후보
+            picked_players = []
             for i, p in enumerate(res.players):
                 pname = "".join((p.name or "").split())
                 if any(x in pname for x in knobs.get("exclude", ())):
@@ -3595,6 +3793,10 @@ class Toolbox:
                 listed = any(n in pname for n in names)
                 if not (i < top or p.key in members or wanted or listed or (fits and any(fits(x.sp_id) for x in p.seasons))):
                     continue
+                picked_players.append((p, pname, wanted))
+            self._prefetch_cards([s.sp_id for p, _, _ in picked_players for s in p.seasons], with_prices=True)
+            # 상위 후보에 더해, 사용률이 낮아도 그 자리에 쓰인 케미 명단 선수·팀컬러 카드는 모두 후보
+            for p, pname, wanted in picked_players:
                 entry = self._player_entry(res, (role,), p)
                 cards = entry["cards"]
                 if fits and not season_rule:  # 클럽·국가: 그 소속 카드만
@@ -3680,8 +3882,7 @@ class Toolbox:
             if not extra:
                 continue
             best = max(extra, key=lambda o: o["score"])
-            row = self.conn.execute("SELECT positions FROM card_detail WHERE spid = ?", (best["card"]["sp_id"],)).fetchone()
-            ovrs = json.loads(row[0]) if row and row[0] else {}
+            ovrs = self._card_positions(best["card"]["sp_id"])
             by_ovr = sorted(ovrs, key=lambda x: -ovrs[x])
             target = target_role(ovrs, set(layout))
             if target is None:
@@ -3706,8 +3907,7 @@ class Toolbox:
             if not extra or not free:
                 continue
             best = max(extra, key=lambda o: o["score"])
-            row = self.conn.execute("SELECT positions FROM card_detail WHERE spid = ?", (best["card"]["sp_id"],)).fetchone()
-            ovrs = json.loads(row[0]) if row and row[0] else {}
+            ovrs = self._card_positions(best["card"]["sp_id"])
             keeper = max(ovrs, key=ovrs.get, default="") == "GK"
             free = [r for r in free if (r == "GK") == keeper]
             target = target_role(ovrs, set(free)) or next(iter(free), None)
@@ -3926,10 +4126,23 @@ class Toolbox:
         key = "".join(name.split())
         if len(key) < 3:
             return None
-        used = self.conn.execute(
-            "SELECT sp.name, SUM(u.ranker_count) FROM usage_stats u JOIN meta_spid sp ON sp.sp_id = u.sp_id"
-            " WHERE u.formation = '*' AND u.strict = 0 GROUP BY sp.name"
-        ).fetchall()
+        as_of_row = self.conn.execute(
+            "SELECT MAX(data_as_of) FROM usage_stats WHERE team_color_id = 0 AND formation = '*' AND strict = 0 AND mode = ?",
+            (self.mode,),
+        ).fetchone()
+        if as_of_row and as_of_row[0]:
+            used = self.conn.execute(
+                "SELECT sp.name, SUM(u.ranker_count) FROM usage_stats u JOIN meta_spid sp ON sp.sp_id = u.sp_id"
+                " WHERE u.team_color_id = 0 AND u.formation = '*' AND u.strict = 0 AND u.mode = ? AND u.data_as_of = ?"
+                " GROUP BY sp.name",
+                (self.mode, as_of_row[0]),
+            ).fetchall()
+        else:
+            used = self.conn.execute(
+                "SELECT sp.name, SUM(u.ranker_count) FROM usage_stats u JOIN meta_spid sp ON sp.sp_id = u.sp_id"
+                " WHERE u.formation = '*' AND u.strict = 0 AND u.mode = ? GROUP BY sp.name",
+                (self.mode,),
+            ).fetchall()
         near = sorted(((n or 0, full) for full, n in used if full and any(_typo_close(key, w) for w in [full, *full.split()])),
                       reverse=True)  # fmt: skip
         if near and (len(near) == 1 or near[0][0] >= 3 * near[1][0]):
@@ -3968,8 +4181,18 @@ class Toolbox:
         need_db = not season or bool(wanted - card_fields)
         out = {}
         if need_db:
-            with db_lock():
-                out = self._player_detail(name, team_color, formation, False, usage_season=season if fields and "usage" in wanted else None)
+            with db_lock(), self._cached_call():
+                if fields and not (wanted & {"usage", "history"}):
+                    if team_color:
+                        self._scope(team_color)
+                    out = self._player_cards_only(name, wanted, season)
+                else:
+                    out = self._player_detail(
+                        name, team_color, formation, False,
+                        usage_season=season if fields and "usage" in wanted else None,
+                        wanted=wanted if fields else None,
+                        season=season,
+                    )
         if season and card_fields:
             out["season_card"] = _live_season_card(name, season, card_fields, position)
         names = out.get("matched_names") or []
@@ -3989,42 +4212,165 @@ class Toolbox:
             return _detail_fields(out, wanted, season)
         return out
 
-    def _player_detail(self, name: str, team_color: str | None, formation: str | None, _typo_retry: bool, usage_season: str | None = None) -> dict[str, Any]:
+    def _player_cards_only(self, name: str, wanted: set[str], season: str | None, *, _typo_retry: bool = False) -> dict[str, Any]:
+        """Fast path for get_player_detail when fields exclude usage/history (skips usage_stats scans)."""
+        name = name.strip()
+        if not name:
+            raise ToolError("name이 필요합니다")
+        like = f"%{name.replace(' ', '')}%"
+        collected = [
+            (int(pid), n)
+            for pid, n in self.conn.execute(
+                "SELECT pid, MIN(name) FROM card WHERE REPLACE(name, ' ', '') LIKE ?"
+                " GROUP BY pid ORDER BY MIN(LENGTH(name)), MIN(name), pid",
+                (like,),
+            )
+            if _name_hit(name, n)
+        ]
+        if not collected:
+            collected = [
+                (int(pid), n)
+                for pid, n in self.conn.execute(
+                    "SELECT sp_id % 1000000, MIN(name) FROM meta_spid WHERE REPLACE(name, ' ', '') LIKE ?"
+                    " GROUP BY sp_id % 1000000 ORDER BY MIN(LENGTH(name)), MIN(name)",
+                    (like,),
+                )
+                if _name_hit(name, n)
+            ]
+        query = name.replace(" ", "")
+        exact = lambda n: (n or "").replace(" ", "") == query or query in (n or "").split()  # noqa: E731
+        if any(exact(n) for _, n in collected):
+            collected = [(pid, n) for pid, n in collected if exact(n)]
+        collected = collected[:5]
+        if not collected:
+            if not _typo_retry and (fixed := self._typo_name(name)):
+                out = self._player_cards_only(fixed, wanted, season, _typo_retry=True)
+                out["typo"] = f"'{name}'을 찾지 못해 비슷한 이름 '{fixed}'로 찾음 (답 첫 줄에 '{fixed}' 기준이라고 밝힐 것)"
+                return out
+            return {"name": name, "usage": [], "note": "수집된 랭커 스쿼드에서 이 이름의 선수를 찾지 못함"}
+        need_seasons = "seasons" in wanted or ("traits" in wanted and not season)
+        need_profiles = not season and bool(wanted & {"profile", "stats"})
+        players = []
+        for pid, player_name in collected:
+            p: dict[str, Any] = {"name": player_name, "pid": pid, "roles": []}
+            if need_seasons:
+                p["season_cards"] = self._season_cards(pid)
+            if need_profiles:
+                top_cards = self.conn.execute(
+                    "SELECT c.spid, COALESCE(s.class_name, c.season_code) FROM card c"
+                    " LEFT JOIN meta_season s ON s.season_id = c.season_id"
+                    " WHERE c.pid = ? ORDER BY COALESCE(c.ovr, 0) DESC, c.season_id DESC LIMIT 3",
+                    (pid,),
+                ).fetchall()
+                profiles = []
+                for sp_id, sc_name in top_cards:
+                    if profile := self._card_profile(sp_id):
+                        profiles.append({"sp_id": sp_id, "season": sc_name, **profile})
+                p["card_profiles"] = profiles
+            players.append(p)
+        prices = []
+        if not season and "prices" in wanted:
+            pid_marks = ",".join("?" * len(collected))
+            card_rows = self.conn.execute(
+                f"SELECT c.spid, COALESCE(s.class_name, c.season_code) FROM card c"
+                f" LEFT JOIN meta_season s ON s.season_id = c.season_id WHERE c.pid IN ({pid_marks})",
+                [pid for pid, _ in collected],
+            ).fetchall()
+            season_names = {int(r[0]): r[1] for r in card_rows}
+            sp_ids = sorted(season_names)
+            if sp_ids:
+                sp_marks = ",".join("?" * len(sp_ids))
+                prices = [
+                    {"season": season_names.get(p["spid"]), "sp_id": p["spid"], "grade": p["grade"], "price_bp": p["price"], "price": format_bp(p["price"])}
+                    for p in self.conn.execute(
+                        f"SELECT spid, grade, price FROM card_price_latest WHERE spid IN ({sp_marks}) AND price IS NOT NULL ORDER BY spid, grade",
+                        sp_ids,
+                    )
+                ]
+        names = sorted({n for _, n in collected})
+        return {"matched_names": names, "players": players, "usage": [], "prices": prices}
+
+    def _player_detail(
+        self,
+        name: str,
+        team_color: str | None,
+        formation: str | None,
+        _typo_retry: bool,
+        usage_season: str | None = None,
+        wanted: set[str] | None = None,
+        season: str | None = None,
+    ) -> dict[str, Any]:
         name = name.strip()
         if not name:
             raise ToolError("name이 필요합니다")
         formation = normalize_formation(formation)
         tc_id, tc_name = self._scope(team_color)
         like = f"%{name.replace(' ', '')}%"
+        sp_candidates = [
+            (int(r[0]), r[1])
+            for r in self.conn.execute("SELECT sp_id, name FROM meta_spid WHERE REPLACE(name, ' ', '') LIKE ?", (like,))
+            if _name_hit(name, r[1])
+        ]
+        sp_name_map = {sp_id: rname for sp_id, rname in sp_candidates}
+        matched_pids = sorted({sp_id % 1_000_000 for sp_id in sp_name_map})
         latest = self._latest_usage(self.mode)
-        filters, args = "", [*(v for pair in latest for v in pair), self.mode, like]
+        if team_color:
+            latest = [pair for pair in latest if pair[0] == tc_id]
+        filters, filter_args = "", []
         if team_color:
             filters += " AND u.team_color_id = ?"
-            args.append(tc_id)
+            filter_args.append(tc_id)
         if formation:
             filters += " AND u.formation = ?"
-            args.append(formation)
+            filter_args.append(formation)
         if usage_season:
             season_key = player_search._key(usage_season, "strSeason")
             season_ids = [sid for sid, label, img in self.conn.execute("SELECT season_id, class_name, season_img FROM meta_season")
                           if season_key in {player_search._key(v, "strSeason") for v in
                                             ((label or "").split(" (")[0], Path(img or "").stem, str(sid))}]
             filters += f" AND u.season_id IN ({','.join('?' for _ in season_ids)})"
-            args.extend(season_ids)
-        rows = self.conn.execute(
-            # 팀컬러마다 최신 집계만. 최신 시각은 _latest_usage가 기억해 둔 값 (행마다 하위 쿼리면 10,000명 규모에서 2분 넘게 걸림)
-            f"WITH latest(team_color_id, as_of) AS (VALUES {','.join('(?, ?)' for _ in latest) or '(NULL, NULL)'})"
-            " SELECT u.team_color_id, u.formation, u.role, u.sp_id, u.pid, u.ranker_count, u.sample_size,"
-            " u.usage_rate, u.avg_grade, u.data_as_of, sp.name, ss.class_name"
-            " FROM usage_stats u JOIN latest l ON l.team_color_id = u.team_color_id AND u.data_as_of = l.as_of"
-            " JOIN meta_spid sp ON sp.sp_id = u.sp_id"
-            " LEFT JOIN meta_season ss ON ss.season_id = u.season_id"
-            f" WHERE u.mode = ? AND u.strict = 0 AND u.formation != '*' AND REPLACE(sp.name, ' ', '') LIKE ?{filters}"
-            " ORDER BY u.ranker_count DESC LIMIT 40",
-            args,
-        ).fetchall()
-        rows = [r for r in rows if _name_hit(name, r["name"])]
-        players = [p for p in self._player_summaries(like, tc_id, tc_name, formation) if _name_hit(name, p["name"])]
+            filter_args.extend(season_ids)
+        rows: list[Any] = []
+        if matched_pids and latest:
+            season_map = self._season_names()
+            if len(matched_pids) <= 500:
+                pid_marks = ",".join("?" * len(matched_pids))
+                raw_rows = self.conn.execute(
+                    f"WITH latest(team_color_id, as_of) AS (VALUES {','.join('(?, ?)' for _ in latest)})"
+                    " SELECT u.team_color_id, u.formation, u.role, u.sp_id, u.pid, u.season_id, u.ranker_count, u.sample_size,"
+                    " u.usage_rate, u.avg_grade, u.data_as_of"
+                    " FROM usage_stats u JOIN latest l ON l.team_color_id = u.team_color_id AND u.data_as_of = l.as_of"
+                    f" WHERE u.pid IN ({pid_marks}) AND u.mode = ? AND u.strict = 0 AND u.formation != '*'{filters}"
+                    " ORDER BY u.ranker_count DESC",
+                    [*(v for pair in latest for v in pair), *matched_pids, self.mode, *filter_args],
+                ).fetchall()
+                rows = [
+                    {**dict(r), "name": sp_name_map[r["sp_id"]], "class_name": season_map.get(r["season_id"])}
+                    for r in raw_rows
+                    if r["sp_id"] in sp_name_map
+                ][:40]
+            else:
+                raw_rows = self.conn.execute(
+                    f"WITH latest(team_color_id, as_of) AS (VALUES {','.join('(?, ?)' for _ in latest)})"
+                    " SELECT u.team_color_id, u.formation, u.role, u.sp_id, u.pid, u.ranker_count, u.sample_size,"
+                    " u.usage_rate, u.avg_grade, u.data_as_of, sp.name, ss.class_name"
+                    " FROM usage_stats u JOIN latest l ON l.team_color_id = u.team_color_id AND u.data_as_of = l.as_of"
+                    " JOIN meta_spid sp ON sp.sp_id = u.sp_id"
+                    " LEFT JOIN meta_season ss ON ss.season_id = u.season_id"
+                    f" WHERE u.mode = ? AND u.strict = 0 AND u.formation != '*' AND REPLACE(sp.name, ' ', '') LIKE ?{filters}"
+                    " ORDER BY u.ranker_count DESC LIMIT 40",
+                    [*(v for pair in latest for v in pair), self.mode, like, *filter_args],
+                ).fetchall()
+                rows = [r for r in raw_rows if _name_hit(name, r["name"])]
+        players = [
+            p
+            for p in self._player_summaries(
+                like, tc_id, tc_name, formation,
+                matched_pids=matched_pids, sp_name_map=sp_name_map, wanted=wanted, season=season,
+            )
+            if _name_hit(name, p["name"])
+        ]
+        need_seasons = wanted is None or "seasons" in wanted or ("traits" in wanted and not season)
         if not players:  # 랭커가 쓰지 않은 선수: 수집된 카드, 그다음 넥슨 선수 이름 목록 전체에서
             collected = [(pid, n) for pid, n in self.conn.execute(
                 "SELECT pid, MIN(name) FROM card WHERE REPLACE(name, ' ', '') LIKE ?"
@@ -4035,7 +4381,8 @@ class Toolbox:
                     "SELECT sp_id % 1000000, MIN(name) FROM meta_spid WHERE REPLACE(name, ' ', '') LIKE ?"
                     " GROUP BY sp_id % 1000000 ORDER BY MIN(LENGTH(name)), MIN(name)", (like,),
                 ) if _name_hit(name, n)][:5]  # fmt: skip
-            players = [{"name": player_name, "pid": pid, "roles": [], "season_cards": self._season_cards(pid),
+            players = [{"name": player_name, "pid": pid, "roles": [],
+                        "season_cards": self._season_cards(pid) if need_seasons else [],
                         **({} if rows else {"note": "랭커 사용 기록 없음 (수집된 랭커 스쿼드에 없음)"})} for pid, player_name in collected]
         # '라이스'가 '브라이스 삼바'에도 걸린다: 이름의 한 단어(또는 전체)와 정확히 맞는 선수가 있으면 단어 중간에만 걸린 선수는 뺀다
         query = name.replace(" ", "")
@@ -4045,7 +4392,7 @@ class Toolbox:
             players = [p for p in players if exact(p["name"])]
         if not rows and not players:
             if (fixed := self._typo_name(name)) and not _typo_retry:
-                out = self._player_detail(fixed, team_color, formation, True, usage_season)
+                out = self._player_detail(fixed, team_color, formation, True, usage_season, wanted=wanted, season=season)
                 out["typo"] = f"'{name}'을 찾지 못해 비슷한 이름 '{fixed}'로 찾음 (답 첫 줄에 '{fixed}' 기준이라고 밝힐 것)"
                 return out
             return {"name": name, "usage": [], "note": "수집된 랭커 스쿼드에서 이 이름의 선수를 찾지 못함"}
@@ -4067,16 +4414,17 @@ class Toolbox:
             })  # fmt: skip
         sp_ids = sorted({r["sp_id"] for r in rows})
         season_names = {r["sp_id"]: r["class_name"] for r in rows}
-        prices = [
-            {"season": season_names.get(p["spid"]), "sp_id": p["spid"], "grade": p["grade"], "price_bp": p["price"], "price": format_bp(p["price"])}
-            for p in self.conn.execute(
-                "SELECT p.spid, p.grade, p.price FROM card_price p"
-                " JOIN (SELECT spid, grade, MAX(fetched_at) AS fetched_at FROM card_price"
-                f" WHERE spid IN ({','.join('?' * len(sp_ids))}) GROUP BY spid, grade) latest"
-                " USING (spid, grade, fetched_at) WHERE p.price IS NOT NULL ORDER BY p.spid, p.grade",
-                sp_ids,
-            )
-        ]
+        need_prices = wanted is None or ("prices" in wanted and not season)
+        prices = []
+        if need_prices and sp_ids:
+            sp_marks = ",".join("?" * len(sp_ids))
+            prices = [
+                {"season": season_names.get(p["spid"]), "sp_id": p["spid"], "grade": p["grade"], "price_bp": p["price"], "price": format_bp(p["price"])}
+                for p in self.conn.execute(
+                    f"SELECT spid, grade, price FROM card_price_latest WHERE spid IN ({sp_marks}) AND price IS NOT NULL ORDER BY spid, grade",
+                    sp_ids,
+                )
+            ]
         out: dict[str, Any] = {"matched_names": names, "players": players, "usage": usage, "prices": prices}
         if players:
             out["definitions"] = {
@@ -4089,22 +4437,67 @@ class Toolbox:
             out["note"] = "이름이 여러 선수와 일치함 — 어느 선수인지 사용자에게 확인 필요할 수 있음"
         return out
 
-    def _player_summaries(self, like: str, tc_id: int, tc_name: str, formation: str | None) -> list[dict[str, Any]]:
+    def _player_summaries(
+        self,
+        like: str,
+        tc_id: int,
+        tc_name: str,
+        formation: str | None,
+        *,
+        matched_pids: list[int] | None = None,
+        sp_name_map: dict[int, str] | None = None,
+        wanted: set[str] | None = None,
+        season: str | None = None,
+    ) -> list[dict[str, Any]]:
         """Per matched player: roles in the scope (usage, rank in role, cards with prices) and usage by snapshot."""
         fm = formation or ALL_FORMATIONS
-        pids = self.conn.execute(
-            "SELECT u.pid, MIN(sp.name) FROM usage_stats u JOIN meta_spid sp ON sp.sp_id = u.sp_id"
-            " WHERE REPLACE(sp.name, ' ', '') LIKE ? AND u.team_color_id = ? AND u.formation = ? AND u.strict = 0 AND u.mode = ?"
-            " GROUP BY u.pid ORDER BY SUM(u.ranker_count) DESC LIMIT 5",
-            (like, tc_id, fm, self.mode),
-        ).fetchall()
+        if matched_pids is not None and sp_name_map is not None and len(matched_pids) <= 500:
+            if not matched_pids:
+                return []
+            latest_row = self.conn.execute(
+                "SELECT MAX(data_as_of) FROM usage_sample WHERE team_color_id = ? AND formation = ? AND strict = 0 AND mode = ?",
+                (tc_id, fm, self.mode),
+            ).fetchone()
+            latest_as_of = latest_row[0] if latest_row else None
+            pid_marks = ",".join("?" * len(matched_pids))
+            date_clause = " AND u.data_as_of = ?" if latest_as_of is not None else ""
+            date_args = [latest_as_of] if latest_as_of is not None else []
+            pid_rows = self.conn.execute(
+                f"SELECT u.pid, u.sp_id, SUM(u.ranker_count) AS cnt FROM usage_stats u"
+                f" WHERE u.pid IN ({pid_marks}) AND u.mode = ? AND u.team_color_id = ? AND u.formation = ? AND u.strict = 0{date_clause}"
+                " GROUP BY u.pid, u.sp_id",
+                [*matched_pids, self.mode, tc_id, fm, *date_args],
+            ).fetchall()
+            by_pid_cnt: Counter[int] = Counter()
+            by_pid_name: dict[int, str] = {}
+            for r in pid_rows:
+                if r["sp_id"] in sp_name_map:
+                    by_pid_cnt[r["pid"]] += r["cnt"]
+                    nm = sp_name_map[r["sp_id"]]
+                    if r["pid"] not in by_pid_name or nm < by_pid_name[r["pid"]]:
+                        by_pid_name[r["pid"]] = nm
+            pids = [(pid, by_pid_name[pid]) for pid, _ in by_pid_cnt.most_common(5)]
+        else:
+            pids = self.conn.execute(
+                "SELECT u.pid, MIN(sp.name) FROM usage_stats u JOIN meta_spid sp ON sp.sp_id = u.sp_id"
+                " WHERE REPLACE(sp.name, ' ', '') LIKE ? AND u.team_color_id = ? AND u.formation = ? AND u.strict = 0 AND u.mode = ?"
+                " GROUP BY u.pid ORDER BY SUM(u.ranker_count) DESC LIMIT 5",
+                (like, tc_id, fm, self.mode),
+            ).fetchall()
+        need_history = wanted is None or "history" in wanted
+        need_stats = wanted is None
+        need_cards = wanted is None
+        need_profiles = wanted is None or (not season and bool(wanted & {"profile", "stats"}))
+        need_seasons = wanted is None or "seasons" in wanted or ("traits" in wanted and not season)
         out = []
         for pid, player_name in pids:
             as_of, sample, roles = player_roles(self.conn, tc_id, fm, pid, mode=self.mode)
             if not roles:
                 continue
-            history = usage_history(self.conn, tc_id, fm, pid, mode=self.mode)
+            history = usage_history(self.conn, tc_id, fm, pid, mode=self.mode) if need_history else []
             key = (as_of, tc_id, fm, False)
+            if need_cards:
+                self._prefetch_cards([s.sp_id for r in roles for s in r.usage.seasons], with_prices=True)
             out.append({
                 "name": player_name,
                 "pid": pid,
@@ -4119,16 +4512,16 @@ class Toolbox:
                         "avg_rating_in_match": r.usage.avg_rating,
                         "win_rate_of_those_matches": r.usage.win_rate,
                         "avg_grade": r.usage.avg_grade,
-                        "top10000_stats": ranker_stats_summary(
+                        **({"top10000_stats": ranker_stats_summary(
                             self.conn, {s.sp_id for s in r.usage.seasons}, set(ROLES[r.role]), match_type=MATCH_TYPES[self.mode]
-                        ),
-                        "cards": self._cards(key, (r.role,), r.usage.seasons),
+                        )} if need_stats else {}),
+                        **({"cards": self._cards(key, (r.role,), r.usage.seasons)} if need_cards else {}),
                     }
                     for r in roles
                 ],
                 "usage_history": history if len(history) > 1 else None,
-                "card_profiles": self._card_profiles(roles),
-                "season_cards": self._season_cards(pid),
+                "card_profiles": self._card_profiles(roles) if need_profiles else [],
+                "season_cards": self._season_cards(pid) if need_seasons else [],
             })  # fmt: skip
         return out
 

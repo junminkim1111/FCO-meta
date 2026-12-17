@@ -617,3 +617,84 @@ def test_manager_question_forces_mode_on_data_tools(toolbox):  # noqa: F811
     toolbox.run = lambda name, args, **kw: (seen.append(args), run(name, args, **kw))[1]
     ClaudeChat(client, toolbox).ask("감독모드 포메이션 뭐 많이 써?")
     assert seen == [{"mode": "manager"}]  # 모델이 mode를 빠뜨려도 감독모드로
+
+
+def test_parallel_tool_calls_when_thread_safe_and_sequential_fallback(toolbox):  # noqa: F811
+    import json
+    import threading
+    import time
+
+    from fco_meta.chatbot.llm import ToolResult
+
+    class _ThreadSafeWrapper:
+        thread_safe = True
+
+        def __init__(self, delay_by_tool: dict[str, float]):
+            self.delay_by_tool = delay_by_tool
+            self._local = threading.local()
+            self.active = 0
+            self.max_active = 0
+            self._guard = threading.Lock()
+            self.executed: list[str] = []
+
+        @property
+        def last_db_wait_ms(self):
+            return getattr(self._local, "last_db_wait_ms", None)
+
+        @last_db_wait_ms.setter
+        def last_db_wait_ms(self, val):
+            self._local.last_db_wait_ms = val
+
+        def run(self, name, args):
+            with self._guard:
+                self.executed.append(name)
+                self.active += 1
+                self.max_active = max(self.max_active, self.active)
+            try:
+                time.sleep(self.delay_by_tool.get(name, 0.0))
+                wait_val = 1.5 if name == "get_player_detail" else 3.5
+                self.last_db_wait_ms = wait_val
+                return json.dumps({"tool": name, "args": args}, ensure_ascii=False), False
+            finally:
+                with self._guard:
+                    self.active -= 1
+
+        def evidence(self, name, result):
+            return f"{name}: ok"
+
+    # 1) thread_safe=True + 읽기 전용 2개 병렬 실행 → 동시 실행 및 원래 순서·스레드별 db_wait_ms 보존
+    asked = message(
+        tool_use("get_player_detail", {"name": "a"}, id="t1"),
+        tool_use("get_card_reviews", {"name": "b"}, id="t2"),
+        stop="tool_use",
+    )
+    client = FakeClient([asked, message(text("완료"))])
+    wrapper = _ThreadSafeWrapper({"get_player_detail": 0.08, "get_card_reviews": 0.08})
+    t0 = time.perf_counter()
+    events = list(_events(ClaudeChat(client, wrapper).ask_stream("정보 알려줘")))
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 0.14
+    assert wrapper.max_active == 2
+    trs = [e for e in events if isinstance(e, ToolResult)]
+    assert [(tr.name, tr.db_wait_ms) for tr in trs] == [("get_player_detail", 1.5), ("get_card_reviews", 3.5)]
+    tool_results_msg = client.requests[1]["messages"][2]["content"]
+    assert [r["tool_use_id"] for r in tool_results_msg] == ["t1", "t2"]
+
+    # 2) edit_squad_maker 포함 시 직렬 실행 폴백
+    asked_seq = message(
+        tool_use("get_player_detail", {"name": "a"}, id="t1"),
+        tool_use("edit_squad_maker", {"action": "clear"}, id="t2"),
+        stop="tool_use",
+    )
+    wrapper2 = _ThreadSafeWrapper({"get_player_detail": 0.03, "edit_squad_maker": 0.03})
+    ClaudeChat(FakeClient([asked_seq, message(text("완료"))]), wrapper2).ask("초기화")
+    assert wrapper2.max_active == 1
+
+    # 3) 일반 Toolbox (thread_safe 없음)도 직렬 폴백
+    asked_plain = message(
+        tool_use("list_formations", {}, id="t1"),
+        tool_use("resolve_terms", {"role": "DM"}, id="t2"),
+        stop="tool_use",
+    )
+    turn_plain = ClaudeChat(FakeClient([asked_plain, message(text("완료"))]), toolbox).ask("포메랑 수미 확인")
+    assert [n for n, _ in turn_plain.tool_calls] == ["list_formations", "resolve_terms"]
