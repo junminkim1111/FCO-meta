@@ -617,6 +617,10 @@ def _relay(
                 for card in imports:
                     yield _event(type="team_import", **card, **extra)
                 imports.clear()
+            if choices := getattr(squad_maker_tools, "turn_choices", None):
+                for card in choices:
+                    yield _event(type="choice_card", **card, **extra)
+                choices.clear()
         else:
             if not started:
                 started = True
@@ -2327,7 +2331,7 @@ def create_app(
             sm_state = None
             if view:
                 with lock:
-                    sm_state = squad_state_from_view(conn, view, mode=req.mode, live_cache=live_cache)
+                    sm_state = squad_state_from_view(conn, view, mode="official" if feed else req.mode, live_cache=live_cache)
             return {"session_id": session_id, **team.to_json(), "view": view, **({"squad_state": sm_state} if sm_state else {})}
         session_id = req.session_id or uuid.uuid4().hex
         session = session_for(session_id)
@@ -3381,6 +3385,7 @@ class _SquadMakerTools(_LockedTools):
         self.live_cache = live_cache
         self.turn_updates: list[dict[str, Any]] = []
         self.turn_imports: list[dict[str, Any]] = []  # show_team_import가 띄울 가져오기 카드
+        self.turn_choices: list[dict[str, Any]] = []  # show_choice_card가 띄울 선택 카드
 
     _db_lock = _SessionTools._db_lock
 
@@ -3419,6 +3424,48 @@ class _SquadMakerTools(_LockedTools):
                 "ok": True,
                 "note": "입력 카드를 띄웠어요. 사용자가 확인하고 '가져오기'를 누르면 캔버스에 올라가요.",
                 "terminal_reply": terminal_reply,
+            }, ensure_ascii=False), False
+
+        if name == "show_choice_card":
+            raw_choices = tool_input.get("choices") if isinstance(tool_input.get("choices"), list) else []
+            cleaned: list[dict[str, str]] = []
+            seen_labels: set[str] = set()
+            for item in raw_choices:
+                if isinstance(item, dict):
+                    label = str(item.get("label") or "").strip()[:60]
+                    desc = str(item.get("desc") or "").strip()[:90]
+                    meta = str(item.get("meta") or "").strip()[:24]
+                else:
+                    label = str(item or "").strip()[:60]
+                    desc = ""
+                    meta = ""
+                if not label or label in ("기타", "직접 입력", "직접 입력할게요") or label in seen_labels:
+                    continue
+                seen_labels.add(label)
+                entry_choice: dict[str, str] = {"label": label}
+                if desc:
+                    entry_choice["desc"] = desc
+                if meta:
+                    entry_choice["meta"] = meta
+                cleaned.append(entry_choice)
+                if len(cleaned) >= 6:
+                    break
+            if len(cleaned) < 2:
+                return json.dumps({"error": "선택지(choices)는 서로 다른 2개 이상으로 넘겨 주세요."}, ensure_ascii=False), True
+            title = str(tool_input.get("title") or "").strip()[:48] or "선택해 주세요"
+            multi = bool(tool_input.get("multi", False))
+            placeholder = str(tool_input.get("placeholder") or "").strip()[:60]
+            message = str(tool_input.get("message") or "").strip() or "아래 카드에서 원하는 항목을 고르고 선택 완료를 눌러 주세요."
+            self.turn_choices.append({
+                "title": title,
+                "choices": cleaned,
+                "multi": multi,
+                **({"placeholder": placeholder} if placeholder else {}),
+            })
+            return json.dumps({
+                "ok": True,
+                "note": "선택 카드를 띄웠어요. 사용자가 카드에서 고르고 '선택 완료'를 누르면 답이 돌아와요.",
+                "terminal_reply": message,
             }, ensure_ascii=False), False
 
         if name == "edit_squad_maker":
@@ -3490,11 +3537,12 @@ class _SquadMakerTools(_LockedTools):
                     except FeedError:
                         view = None
                     if view:
+                        resolved_mode = tool_input.get("mode") if tool_input.get("mode") in ("official", "manager") else self.state.get("mode")
                         with self._db_lock():
                             self.state = squad_state_from_view(
                                 self.toolbox.conn,
                                 view,
-                                mode=self.state.get("mode"),
+                                mode=resolved_mode,
                                 preserve_from=self.state,
                                 live_cache=self.live_cache,
                             )
@@ -3514,11 +3562,12 @@ class _SquadMakerTools(_LockedTools):
         elif name == "get_ranker_squad":
             result = json.loads(content)
             if result.get("lineup"):
+                resolved_mode = tool_input.get("mode") if tool_input.get("mode") in ("official", "manager") else self.state.get("mode")
                 with self._db_lock():
                     self.state = squad_state_from_view(
                         self.toolbox.conn,
                         {"formation": result.get("played_formation") or result.get("formation"), "players": result["lineup"]},
-                        mode=self.state.get("mode"),
+                        mode=resolved_mode,
                         preserve_from=self.state,
                         live_cache=self.live_cache,
                     )

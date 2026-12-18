@@ -2454,6 +2454,9 @@ def apply_squad_edit(
     chips: list[str] = []
 
     if action == "clear":
+        work["mode"] = "official"
+        work["selected_aff"] = None
+        work["selected_rel"] = None
         for s in work["slots"]:
             s["player"] = None
         for s in work["subs"]:

@@ -1013,9 +1013,9 @@
   /* ══ Always-Visible Floating Spring Sidebar (static/sidebar.js) ═════════════════════ */
   .sb-wrap { position: fixed; left: 0; top: 0; bottom: 0; z-index: 40; pointer-events: none; }
   @media (max-width: 860px) { .sb-wrap { display: none; } }
-  /* 기본 상시 레일(left 10px + width 64px + 여백 12px = 86px), 숨기기 시 기존 손잡이 여백 30px */
+  /* 기본 상시 레일(left 10px + width 76px + 여백 12px = 98px), 숨기기 시 기존 손잡이 여백 30px */
   @media (min-width: 861px) {
-    :root { --sb-gutter: 86px; }
+    :root { --sb-gutter: 98px; }
     body.sb-autohide { --sb-gutter: 30px; }
     main, footer.foot { --sb-pad: max(16px, calc(var(--sb-gutter) - (100% - min(100%, var(--page-max))) / 2)); }
     main { padding-left: var(--sb-pad); transition: padding-left .26s cubic-bezier(.22, 1, .36, 1); }
@@ -1031,35 +1031,47 @@
   @media (hover: hover) { .sb-handle:hover { opacity: 1; color: var(--text); width: 27px; } }
   body:not(.sb-autohide) .sb-hotzone,
   body:not(.sb-autohide) .sb-handle { display: none; }
-  .sb-rail { position: fixed; left: 0; top: 50%; width: 64px; max-height: calc(100vh - 32px);
+  .sb-rail { position: fixed; left: 0; top: 50%; width: 76px; max-height: calc(100vh - 32px);
              padding: 10px; border-radius: 20px; overflow: hidden; pointer-events: auto;
              background: rgba(24, 26, 35, .94); border: 1px solid var(--line-strong);
              backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
              box-shadow: 0 14px 36px rgba(0, 0, 0, .45), inset 0 1px 0 rgba(255, 255, 255, .06);
              will-change: transform, width, opacity; }
-  .sb-top { position: relative; display: flex; align-items: center; height: 42px; padding: 0 6px; margin-bottom: 6px; }
-  .sb-logo { width: 28px; height: 28px; border-radius: 9px; flex: none; display: grid; place-items: center;
+  .sb-top { position: relative; display: flex; align-items: center; height: 50px; padding: 0 8px; margin-bottom: 6px; }
+  .sb-logo { width: 34px; height: 34px; border-radius: 11px; flex: none; display: grid; place-items: center;
              background: linear-gradient(135deg, var(--accent), var(--bar)); color: var(--on-text);
-             font-family: var(--font-display); font-weight: 800; font-size: 14px; will-change: opacity; }
-  .sb-brand { position: absolute; left: 6px; top: 50%; margin-top: -14px; height: 28px; width: auto; }
+             font-family: var(--font-display); font-weight: 800; font-size: 17px; will-change: opacity; }
+  .sb-brand { position: absolute; left: 8px; top: 50%; margin-top: -17px; height: 34px; width: auto; }
   .sb-list { position: relative; display: flex; flex-direction: column; gap: 2px; }
-  .sb-hl { position: absolute; left: 0; right: 0; top: 0; height: 42px; border-radius: 13px;
+  .sb-hl { position: absolute; left: 0; right: 0; top: 0; height: 50px; border-radius: 15px;
            background: var(--panel-strong); border: 1px solid var(--line-strong); will-change: transform; pointer-events: none; }
-  .sb-it { position: relative; z-index: 1; display: flex; align-items: center; width: 100%; height: 42px; padding: 0 10px;
-           border-radius: 13px; background: none; color: var(--muted); font-size: 14px; font-weight: 600;
+  .sb-it { position: relative; z-index: 1; display: flex; align-items: center; width: 100%; height: 50px; padding: 0 13px;
+           border-radius: 15px; background: none; color: var(--muted); font-size: 16px; font-weight: 600;
            white-space: nowrap; text-align: left; transition: color .2s; }
   .sb-it.on { color: var(--text); }
   @media (hover: hover) { .sb-it:hover { opacity: 1; color: var(--text); } }
-  .sb-it svg { width: 21px; height: 21px; flex: none; }
-  .sb-it .sb-lb { margin-left: 12px; }
+  .sb-it svg { width: 25px; height: 25px; flex: none; }
+  .sb-it .sb-lb { margin-left: 14px; }
   .sb-lb { display: inline-block; white-space: nowrap; will-change: transform, opacity; pointer-events: none; }
   .sb-it:focus-visible, .sb-hide:focus-visible, .sb-handle:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .sb-foot { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
-  .sb-hide { display: flex; align-items: center; width: 100%; height: 40px; padding: 0 11px; border-radius: 12px;
-             background: none; border: 1px solid transparent; color: var(--muted); font-size: 13px; font-weight: 600;
+  .sb-hide { display: flex; align-items: center; width: 100%; height: 48px; padding: 0 13px; border-radius: 14px;
+             background: none; border: 1px solid transparent; color: var(--muted); font-size: 15px; font-weight: 600;
              white-space: nowrap; text-align: left; transition: color .2s, background-color .2s, border-color .2s; }
-  .sb-hide svg { width: 19px; height: 19px; flex: none; }
-  .sb-hide .sb-lb { margin-left: 13px; }
+  .sb-hide svg { width: 23px; height: 23px; flex: none; }
+  .sb-hide .sb-lb { margin-left: 15px; }
+  /* 경량 모드 스위치 (Origin UI comp-172): 36×20 알약, 손잡이 16px이 16px 건너간다. 접힌 사이드바에서는 폭이 모자라 잘려 아이콘만 남는다 */
+  .sb-sw__track { flex: none; margin-left: auto; width: 36px; height: 20px; padding: 2px; border-radius: 999px; box-sizing: border-box;
+                  background: var(--line-strong); transition: background-color .2s; }
+  .sb-sw[aria-checked="true"] .sb-sw__track { background: var(--accent); }
+  .sb-sw__knob { display: block; width: 16px; height: 16px; border-radius: 50%; background: var(--on-text); box-shadow: 0 1px 2px rgba(0, 0, 0, .25);
+                 transition: transform .15s; }
+  .sb-sw[aria-checked="true"] .sb-sw__knob { transform: translateX(16px); }
+  .sb-sw:focus-visible .sb-sw__track { outline: 2px solid var(--accent); outline-offset: 2px; }
+  @media (prefers-reduced-motion: reduce) { .sb-sw__knob, .sb-sw__track { transition: none; } }
+  /* 경량 모드 (sidebar.js가 html에 data-lite를 단다): 움직임은 그대로 두고 흐림(backdrop-filter)만 끈다 */
+  html[data-lite] { --panel: #191a21; }
+  html[data-lite] *, html[data-lite] *::before, html[data-lite] *::after { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
   .sb-hide[aria-pressed="true"] { background: var(--panel-strong); border-color: var(--line-strong); color: var(--text); }
   @media (hover: hover) { .sb-hide:hover { opacity: 1; color: var(--text); background: var(--panel); } }
   @media (prefers-reduced-motion: reduce) { main, footer.foot { transition: none; } }
@@ -2377,6 +2389,7 @@
   .sm-text { position: absolute; left: 16px; top: 11px; margin: 0; }
   .sm-msg.ai.has-text .sm-text, .sm-msg.ai.is-settled .sm-text { position: static; width: auto; }
   .sm-wd { display: inline-block; will-change: transform, opacity, filter; }
+  .sm-wd.is-settled, .sm-msg.ai.is-settled .sm-wd { will-change: auto; }
 
   /* 챗봇 스쿼드 변경 카드 (Expand Card): 접힌 줄 = 얼굴 요약 + 제목, 펼치면 얼굴 띠가 커지고 체크 목록이 나타난다.
      크기·위치는 streaming-reply.js의 스프링이 매 프레임 정한다 */
@@ -2424,6 +2437,55 @@
   .sm-ic-go:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .sm-ic-error { margin-top: 8px; font-size: 13px; color: #d33b3b; }
   .sm-ic-error:empty { display: none; }
+  /* 채팅 안의 선택 카드(시안 1): 구분선 리스트 + 기타 밑줄 입력 + 다크 완료 버튼 */
+  .sm-choice-card { --text: #111216; --muted: #7a7c84; --field: rgba(17, 18, 22, .06); --line: rgba(17, 18, 22, .085);
+    position: relative; flex: 0 0 auto; align-self: flex-start; width: min(100%, 344px); box-sizing: border-box; margin: 0; padding: 11px; overflow: hidden;
+    border-radius: 16px; background: #e7e5df; color: #111216; border: 1px solid rgba(17, 18, 22, .08); box-shadow: var(--sm-chat-shadow); }
+  .sm-cc-head { --g: 0; position: relative; width: 100%; display: flex; align-items: center; height: calc(34px + 12px * (1 - var(--g)));
+    padding: 0 36px 0 calc(5px * (1 - var(--g))); border-radius: 10px; background: none; color: #111216; text-align: left; }
+  @media (hover: hover) { .sm-cc-head:hover { opacity: 1; } }
+  .sm-cc-head:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .sm-cc-icon { display: grid; place-items: center; flex: none; width: calc(34px * var(--g)); height: 34px; margin-right: calc(11px * var(--g));
+    border-radius: 10px; overflow: hidden; opacity: var(--g); background: #111216; color: #fff; }
+  .sm-cc-head-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
+  .sm-cc-title-row { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .sm-cc-title-row strong { font-size: 15.5px; font-weight: 700; letter-spacing: -.015em; line-height: 1.3; color: #111216; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sm-cc-tag { flex: none; display: inline-flex; align-items: center; height: 20px; padding: 0 6px; border-radius: 6px; font-size: 11px; font-weight: 600;
+    background: rgba(17, 18, 22, .065); color: #52545c; }
+  .sm-choice-card.is-done .sm-cc-tag { display: none; }
+  .sm-cc-sub { font-size: 12px; color: #7a7c84; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sm-choice-card:not(.is-done) .sm-cc-sub { display: none; }
+  .sm-choice-card .sm-cc-chev { right: 14px; top: 50%; margin-top: -8px; color: #6b6d76; }
+  .sm-cc-body { display: flex; flex-direction: column; margin-top: 2px; padding: 0 5px 5px; }
+  .sm-cc-list { display: flex; flex-direction: column; }
+  .sm-cc-opt { width: 100%; min-height: 50px; padding: 9px 4px; border-radius: 8px; background: none; color: #111216;
+    display: flex; align-items: center; gap: 10px; text-align: left; border-bottom: 1px solid rgba(17, 18, 22, .085); font-weight: 400; }
+  .sm-cc-opt:last-child { border-bottom: 0; }
+  @media (hover: hover) { .sm-cc-opt:hover:not(:disabled) { opacity: 1; background: rgba(17, 18, 22, .04); } }
+  .sm-cc-opt:disabled { opacity: .72; cursor: default; }
+  .sm-cc-opt:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .sm-cc-opt-text { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
+  .sm-cc-label { font-size: 14px; font-weight: 600; line-height: 1.3; letter-spacing: -.008em; color: #111216; }
+  .sm-cc-opt.is-picked .sm-cc-label { font-weight: 700; }
+  .sm-cc-desc { font-size: 12px; line-height: 1.35; color: #52545c; }
+  .sm-cc-meta { font-size: 12px; font-weight: 600; color: #52545c; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .sm-cc-check { width: 20px; height: 20px; flex: none; border-radius: 6px; border: 1.5px solid rgba(17, 18, 22, .22);
+    background: rgba(255, 255, 255, .55); display: grid; place-items: center; color: transparent; transition: background .14s, border-color .14s, color .12s; }
+  .sm-choice-card[data-multi="false"] .sm-cc-check { border-radius: 50%; }
+  .sm-cc-opt.is-picked .sm-cc-check { background: #111216; border-color: #111216; color: #fff; }
+  .sm-cc-radio-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+  .sm-cc-custom-wrap { margin-top: 8px; display: flex; flex-direction: column; gap: 2px; }
+  .sm-cc-custom-lbl { font-size: 11.5px; font-weight: 600; color: #7a7c84; }
+  .sm-cc-input { width: 100%; height: 38px; padding: 0; border: 0; border-bottom: 1.5px solid rgba(17, 18, 22, .16); border-radius: 0; outline: none;
+    background: none; font: inherit; font-size: 14px; color: #111216; transition: border-color .15s; }
+  .sm-cc-input::placeholder { color: #92949c; }
+  .sm-cc-input:focus { border-bottom-color: #111216; }
+  .sm-cc-input:disabled { opacity: .68; cursor: default; }
+  .sm-cc-go { margin-top: 12px; width: 100%; height: 46px; border: 0; border-radius: 12px; font: inherit; font-size: 15px; font-weight: 700; cursor: pointer;
+    background: #111216; color: #fff; transition: opacity .15s; }
+  .sm-cc-go:disabled { opacity: 1; color: rgba(255, 255, 255, .38); cursor: default; }
+  .sm-cc-go:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .sm-choice-card.is-done .sm-cc-go { display: none; }
   .sm-artifact-card:focus-visible { box-shadow: var(--sm-chat-shadow), 0 0 0 2px var(--accent); }
   .sm-xc-vis {
     position: absolute; left: 11px; top: 11px; width: 34px; height: 34px; border-radius: 10px; overflow: hidden;

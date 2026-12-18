@@ -1350,6 +1350,36 @@ TOOLS: list[dict[str, Any]] = [
             [],
         ),
     },
+    {
+        "name": "show_choice_card",
+        "description": (
+            "사용자에게 선택지가 있는 카드를 띄운다(택 1 또는 복수 선택 + 직접 입력 칸 자동 포함). "
+            "진단·추천·비교 뒤 '어느 자리부터 바꿀까요?', '어떤 후보로 넣을까요?', '어느 안을 반영할까요?'처럼 선택지를 제시하고 되물을 때 반드시 호출한다. "
+            "설명·진단 결과와 되묻기 문장을 message에 담아 호출하면 message가 말풍선으로 출력되고 그 아래 선택 카드가 붙으며 턴이 끝난다."
+        ),
+        "input_schema": _schema(
+            {
+                "message": {"type": "string", "description": "말풍선에 출력할 안내·진단 요약과 질문 문장 (해요체 평문). 이 내용이 말풍선 본문이 되므로 진단·추천 요약이 있으면 여기에 함께 담아 보낸다."},
+                "title": {"type": "string", "description": "카드 상단 제목 (예: '교체할 포지션 선택', '후보 선수 선택')"},
+                "choices": {
+                    "type": "array",
+                    "description": "선택지 목록 (2~6개, '직접 입력/기타'는 화면이 자동 제공하므로 넣지 않는다)",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "label": {"type": "string", "description": "선택지 주 제목 (짧고 명확하게, 예: 'ST · 호날두', '호나우두 (ICON TM +5)')"},
+                            "desc": {"type": "string", "description": "한 줄 핵심 설명 (선택, 예: '급여 28 · 교체 시 급여 여유 확보')"},
+                            "meta": {"type": "string", "description": "우측 짧은 수치·태그 (선택, 예: '142억', '급여 26')"},
+                        },
+                        "required": ["label"],
+                    },
+                },
+                "multi": {"type": "boolean", "description": "false면 택 1(단일 선택, 기본), true면 복수 선택(여러 자리/조건을 함께 고를 때)"},
+                "placeholder": {"type": "string", "description": "카드 하단 직접 입력 칸 안내 문구 (선택)"},
+            },
+            ["message", "title", "choices"],
+        ),
+    },
 ]
 
 
@@ -1457,12 +1487,13 @@ def question_mode(question: str) -> str | None:
 
 JUDGE_TOOLS = ("squad_candidates", "check_squad")  # 큰 모델: 도구의 초안을 사용자 요청에 맞게 고친다
 WEB_ONLY_TOOLS = ("show_squad", "compare_players", "get_current_view", "control_panel")
-SQUAD_MAKER_ONLY_TOOLS = frozenset({"edit_squad_maker", "get_previous_squad_context", "show_team_import"})
+SQUAD_MAKER_ONLY_TOOLS = frozenset({"edit_squad_maker", "get_previous_squad_context", "show_team_import", "show_choice_card"})
 SQUAD_MAKER_LINEUP_TOOLS = {"recommend_squad", "check_squad", "get_ranker_squad"}
 SQUAD_MAKER_TOOLS = frozenset({
     "edit_squad_maker",
     "get_previous_squad_context",
     "show_team_import",
+    "show_choice_card",
     "recommend_squad",
     "recommend_players",
     "diagnose_team",

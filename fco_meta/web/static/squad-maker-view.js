@@ -267,6 +267,12 @@ export function mountSquadMakerView(container, deps) {
   let compPopOpen = false;
   let compMark = "@";
   let compTeamMode = state.mode;
+  let syncModeControls = () => {};
+  let choiceCardSeq = 0;
+  const activeChoiceCards = new Set();
+  function dismissActiveChoiceCards(titleText = "직접 답변함", subText = "채팅으로 직접 답변했어요") {
+    for (const dismiss of [...activeChoiceCards]) dismiss(titleText, subText);
+  }
 
   // --- Persistence & State Helpers ---
   function emptySlots(formation) {
@@ -589,7 +595,7 @@ export function mountSquadMakerView(container, deps) {
     const nextObj = {
       title: nextState.title || state.title,
       formation: nextState.formation || state.formation,
-      mode: nextState.mode === "manager" ? "manager" : (state.mode || "official"),
+      mode: nextState.mode === "manager" ? "manager" : nextState.mode === "official" ? "official" : (state.mode || "official"),
       adap: Number(nextState.adap ?? state.adap ?? 5),
       selected_aff: nextState.selected_aff ?? state.selected_aff,
       selected_rel: nextState.selected_rel ?? state.selected_rel,
@@ -600,7 +606,7 @@ export function mountSquadMakerView(container, deps) {
     };
     state = nextState.totals ? { ...nextObj, totals: nextState.totals } : recomputeClientTotals(nextObj);
     persistState();
-    modePills.set(state.mode);
+    syncModeControls(state.mode);
     titleInput.value = state.title || "스쿼드메이커";
     syncMenus();
 
@@ -702,7 +708,7 @@ export function mountSquadMakerView(container, deps) {
     state = recomputeClientTotals(next);
     swapSource = null;
     persistState();
-    modePills.set(state.mode);
+    syncModeControls(state.mode);
     titleInput.value = state.title || "스쿼드메이커";
     syncMenus();
     renderSquadSide();
@@ -911,7 +917,18 @@ export function mountSquadMakerView(container, deps) {
     smAttached.length = 0;
     renderAttachedChips();
     selectedTarget = null;
-    commitState({ ...state, title: "스쿼드메이커", slots: emptySlots(state.formation), subs: emptySubs(), team_colors_detail: null });
+    commitState({
+      ...state,
+      title: "스쿼드메이커",
+      mode: "official",
+      selected_aff: null,
+      selected_rel: null,
+      team_tactics: { ...DEFAULT_TEAM_TACTICS },
+      slots: emptySlots(state.formation),
+      subs: emptySubs(),
+      team_colors_detail: null,
+    });
+    syncModeControls("official");
     titleInput.value = "스쿼드메이커";
     resetChat();
   });
@@ -1384,10 +1401,16 @@ export function mountSquadMakerView(container, deps) {
   backToChatBtn.classList.add("sm-ai-fab");
   // 원 둘레에 번개 테두리 (React Bits Electric Border 기본값, 색만 우리 accent). 1배 해상도, 처음 보인 10초만
   const fabAccent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#a5b4fc";
-  const fabBolt = electricBorder(backToChatBtn, { color: fabAccent, borderRadius: 42, maxPixelRatio: 1, duration: 10 });
+  let fabBolt = null; // 경량 모드(html[data-lite], 사이드바 스위치)에서는 번개를 만들지 않고, 켜는 순간 걷는다
+  const syncBolt = () => {
+    if (document.documentElement.hasAttribute("data-lite")) { fabBolt?.(); fabBolt = null; }
+    else if (!fabBolt) fabBolt = electricBorder(backToChatBtn, { color: fabAccent, borderRadius: 42, maxPixelRatio: 1, duration: 10 });
+  };
+  syncBolt();
+  window.addEventListener("fclm-lite", syncBolt);
   // 마우스를 올리면 노란 번개 (10초가 지나 꺼졌어도 올려 둔 동안은 다시 켠다)
-  backToChatBtn.addEventListener("pointerenter", () => { fabBolt.setColor("#f2cc60"); fabBolt.setActive(true); });
-  backToChatBtn.addEventListener("pointerleave", () => { fabBolt.setColor(fabAccent); fabBolt.setActive(false); });
+  backToChatBtn.addEventListener("pointerenter", () => { fabBolt?.setColor("#f2cc60"); fabBolt?.setActive(true); });
+  backToChatBtn.addEventListener("pointerleave", () => { fabBolt?.setColor(fabAccent); fabBolt?.setActive(false); });
   backToChatBtn.title = "스쿼드 봇 열기";
   const searchTitle = el("h3", { class: "sm-search-title", text: "선수 검색" });
   const searchPane = el("div", { class: "sm-search-pane" },
@@ -1446,6 +1469,14 @@ export function mountSquadMakerView(container, deps) {
     onChange: (v) => { compTeamMode = v; },
   });
   compModeWrap.append(compModePills);
+  syncModeControls = (mode) => {
+    const resolved = mode === "manager" ? "manager" : "official";
+    compTeamMode = resolved;
+    topImportMode = resolved;
+    modePills.set(resolved);
+    topModePills.set(resolved);
+    compModePills.set(resolved);
+  };
   const compPopInput = el("input", { type: "text", class: "sm-pop-input", placeholder: "구단주 닉네임", maxLength: 30, ariaLabel: "불러올 닉네임 또는 피드 ID" });
   const compPopOk = el("button", { type: "button", class: "sm-pop-ok", ariaLabel: "팀 불러오기" });
   compPopOk.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>`;
@@ -2678,10 +2709,19 @@ export function mountSquadMakerView(container, deps) {
   // --- Topbar Actions ---
   undoBtn.addEventListener("click", () => undoLast());
   clearBtn.addEventListener("click", () => {
-    if (!(state.totals?.filled) && !(state.totals?.subs_filled)) return;
+    if (!(state.totals?.filled) && !(state.totals?.subs_filled) && state.mode !== "manager") return;
     swapSource = null;
     selectedTarget = null;
-    commitState({ ...state, slots: emptySlots(state.formation), subs: emptySubs(), team_colors_detail: null });
+    commitState({
+      ...state,
+      mode: "official",
+      selected_aff: null,
+      selected_rel: null,
+      slots: emptySlots(state.formation),
+      subs: emptySubs(),
+      team_colors_detail: null,
+    });
+    syncModeControls("official");
   });
 
   saveVaultBtn.addEventListener("click", () => {
@@ -2802,6 +2842,7 @@ export function mountSquadMakerView(container, deps) {
     let text = rawInput.trim();
     if (!text) return;
     if (!text.startsWith("@") && !text.startsWith("#")) text = `@${text}`;
+    const reqMode = text.startsWith("#") ? "official" : (modeVal === "manager" ? "manager" : "official");
     if (hintEl) { hintEl.className = "sm-pop-hint"; hintEl.textContent = "팀을 불러오는 중…"; }
     try {
       const res = await api("/api/team", {
@@ -2810,7 +2851,7 @@ export function mountSquadMakerView(container, deps) {
         body: JSON.stringify({
           nickname: text,
           session_id: smSessionId || null,
-          mode: modeVal,
+          mode: reqMode,
           surface: "squad_maker",
         }),
       });
@@ -2926,6 +2967,174 @@ export function mountSquadMakerView(container, deps) {
     chatLogBox.append(card);
     scrollChatLog({ force: true });
     if (!mobile.matches) input.focus({ preventScroll: true });
+  }
+
+  // 채팅 안의 선택 카드 (모델의 show_choice_card가 띄운다). 단일(택 1) · 복수 선택 + 기타 직접 입력 지원
+  function addChoiceCard({ title = "선택해 주세요", choices = [], multi = false, placeholder = "" } = {}) {
+    if (!Array.isArray(choices) || !choices.length) return;
+    const picked = new Set();
+    const inputId = `sm-cc-${Date.now()}-${++choiceCardSeq}`;
+
+    const icon = el("span", { class: "sm-cc-icon", ariaHidden: "true" });
+    icon.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5 9.5 17 19 7.5"/></svg>';
+    const titleEl = el("strong", { text: title });
+    const tagEl = el("span", { class: "sm-cc-tag", text: multi ? "복수 선택" : "1개 선택" });
+    const subEl = el("span", { class: "sm-cc-sub" });
+    const headCopy = el("span", { class: "sm-cc-head-copy" },
+      el("span", { class: "sm-cc-title-row" }, titleEl, tagEl),
+      subEl,
+    );
+    const chev = el("span", { class: "sm-xc-chev sm-cc-chev", ariaHidden: "true" });
+    chev.style.transform = "rotate(180deg)";
+    chev.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+
+    const head = el("button", {
+      type: "button",
+      class: "sm-cc-head",
+      ariaExpanded: "true",
+      ariaLabel: `${title} 접기`,
+    }, icon, headCopy, chev);
+
+    const list = el("div", { class: "sm-cc-list" });
+    const optEls = [];
+    const input = el("input", {
+      type: "text",
+      class: "sm-cc-input",
+      id: inputId,
+      maxLength: 80,
+      autocomplete: "off",
+      placeholder: placeholder || (multi ? "추가 요청이나 다른 선택을 직접 입력해요" : "원하는 내용을 직접 입력해요"),
+    });
+    const customWrap = el("div", { class: "sm-cc-custom-wrap" },
+      el("label", { class: "sm-cc-custom-lbl", htmlFor: inputId, text: "기타 직접 입력" }),
+      input,
+    );
+    const go = el("button", { type: "submit", class: "sm-cc-go", text: "선택 완료", disabled: true });
+    const body = el("div", { class: "sm-cc-body" }, list, customWrap, go);
+    const card = el("form", { class: "sm-choice-card" }, head, body);
+    card.dataset.multi = String(Boolean(multi));
+
+    const checkIcon = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5 9.5 17 19 7.5"/></svg>';
+    const syncState = () => {
+      const done = card.classList.contains("is-done");
+      const customTrim = input.value.trim();
+      const count = picked.size + (customTrim ? 1 : 0);
+      optEls.forEach((b, i) => {
+        const on = picked.has(i);
+        b.classList.toggle("is-picked", on);
+        b.setAttribute("aria-pressed", String(on));
+      });
+      go.textContent = multi && count > 1 ? `${count}개 선택 완료` : "선택 완료";
+      go.disabled = done || count === 0;
+    };
+
+    choices.forEach((c, idx) => {
+      const label = typeof c === "string" ? c : (c?.label || "");
+      const desc = typeof c === "string" ? "" : (c?.desc || "");
+      const metaVal = typeof c === "string" ? "" : (c?.meta || "");
+      const textWrap = el("span", { class: "sm-cc-opt-text" }, el("span", { class: "sm-cc-label", text: label }));
+      if (desc) textWrap.append(el("span", { class: "sm-cc-desc", text: desc }));
+      const checkWrap = el("span", { class: "sm-cc-check", ariaHidden: "true" });
+      checkWrap.innerHTML = multi ? checkIcon : '<span class="sm-cc-radio-dot"></span>';
+      const optBtn = el("button", { type: "button", class: "sm-cc-opt" }, textWrap);
+      if (metaVal) optBtn.append(el("span", { class: "sm-cc-meta", text: metaVal }));
+      optBtn.append(checkWrap);
+      optBtn.addEventListener("click", () => {
+        if (card.classList.contains("is-done")) return;
+        if (multi) {
+          if (picked.has(idx)) picked.delete(idx);
+          else picked.add(idx);
+        } else {
+          if (picked.has(idx)) {
+            picked.clear();
+          } else {
+            picked.clear();
+            picked.add(idx);
+            input.value = "";
+          }
+        }
+        syncState();
+      });
+      optEls.push(optBtn);
+      list.append(optBtn);
+    });
+
+    input.addEventListener("input", () => {
+      if (!multi && input.value.trim()) picked.clear();
+      syncState();
+    });
+
+    // 접기·펼치기: 가져오기 카드와 같은 스프링
+    const p = spring(1, 240, 21), a = spring(1, 260, 28);
+    let raf = 0, last = 0, aTimer = 0;
+    const closedH = () => head.offsetHeight + 24;
+    const render = () => {
+      const q = Math.max(0, Math.min(1, p.x));
+      head.style.setProperty("--g", (1 - q).toFixed(3));
+      card.style.height = `${(closedH() + p.x * (body.offsetHeight + 4)).toFixed(2)}px`;
+      chev.style.transform = `rotate(${(180 * q).toFixed(1)}deg)`;
+      body.style.opacity = Math.max(0, Math.min(1, a.x)).toFixed(3);
+      body.style.transform = `translateY(${((1 - a.x) * 10).toFixed(2)}px)`;
+    };
+    const tick = (now) => {
+      const dt = Math.min((now - (last || now)) / 1000, 1 / 30);
+      last = now;
+      for (let k = 0; k < 4; k++) { springStep(p, dt / 4); springStep(a, dt / 4); }
+      render();
+      if (springSettled(p) && springSettled(a)) { raf = 0; last = 0; if (p.t === 1) card.style.height = ""; }
+      else raf = requestAnimationFrame(tick);
+    };
+    const setOpen = (open) => {
+      clearTimeout(aTimer);
+      p.t = open ? 1 : 0;
+      if (open) aTimer = setTimeout(() => { a.t = 1; if (!raf) raf = requestAnimationFrame(tick); }, 160);
+      else a.t = 0;
+      body.inert = !open;
+      card.classList.toggle("is-closed", !open);
+      head.ariaExpanded = String(open);
+      head.ariaLabel = `${titleEl.textContent} ${open ? "접기" : "펼치기"}`;
+      if (matchMedia("(prefers-reduced-motion: reduce)").matches) { p.x = p.t; a.x = a.t = p.t; render(); if (open) card.style.height = ""; return; }
+      if (!raf) raf = requestAnimationFrame(tick);
+    };
+
+    head.addEventListener("click", () => setOpen(p.t < .5));
+
+    const finalize = (nextTitle, nextSub) => {
+      activeChoiceCards.delete(finalize);
+      if (card.classList.contains("is-done")) return;
+      card.classList.add("is-done");
+      titleEl.textContent = nextTitle;
+      subEl.textContent = nextSub;
+      optEls.forEach((b) => { b.disabled = true; });
+      input.disabled = true;
+      go.disabled = true;
+      setOpen(false);
+    };
+    activeChoiceCards.add(finalize);
+
+    card.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      if (busy || card.classList.contains("is-done")) return;
+      const chosenLabels = choices
+        .filter((_, i) => picked.has(i))
+        .map((c) => (typeof c === "string" ? c : c.label));
+      const customTrim = input.value.trim();
+      let answerText = "";
+      if (multi) {
+        if (chosenLabels.length && customTrim) answerText = `${chosenLabels.join(", ")} (추가: ${customTrim})`;
+        else if (chosenLabels.length) answerText = chosenLabels.join(", ");
+        else answerText = customTrim;
+      } else {
+        answerText = chosenLabels[0] || customTrim;
+      }
+      if (!answerText) return;
+      finalize("선택 완료", answerText);
+      submitAiMessage(answerText);
+    });
+
+    syncState();
+    chatLogBox.append(card);
+    scrollChatLog({ force: true });
   }
 
   // 설정의 가져오기: 사용자 말 → 봇 안내 → 카드 → 봇 설명 (모델을 부르지 않는 규칙 기반 대화)
@@ -3290,6 +3499,7 @@ export function mountSquadMakerView(container, deps) {
   resetYes.addEventListener("click", () => { resetConfirm.hidden = true; resetChat(); });
   function resetChat() {
     if (busy) streamerAbort?.abort();
+    activeChoiceCards.clear();
     smSessionId = "";
     attachedTeam = null;
     smAttached.length = 0;
@@ -3303,6 +3513,7 @@ export function mountSquadMakerView(container, deps) {
   async function submitAiMessage(textOverride = null) {
     const msg = (textOverride ?? chatInput.value).trim();
     if (!msg || busy) return;
+    dismissActiveChoiceCards();
     if (textOverride == null) chatInput.value = "";
     closeCompPop();
     if (!chatOpen) setChatOpen(true);
@@ -3321,6 +3532,7 @@ export function mountSquadMakerView(container, deps) {
 
     const appliedSummaries = [];
     const importCards = []; // show_team_import: 답이 끝난 뒤 말풍선 아래에 띄운다
+    const choiceCards = []; // show_choice_card: 답이 끝난 뒤 말풍선 아래에 띄운다
     const beforeState = state;
     let undoAvailable = false;
     let latestSquadSnap = null;
@@ -3391,6 +3603,7 @@ export function mountSquadMakerView(container, deps) {
               get_ranker_squad: "랭커 스쿼드 확인 중",
               resolve_terms: "용어 확인 중",
               show_team_import: "가져오기 준비 중",
+              show_choice_card: "선택지 정리 중",
             };
             reply.setStatus(labelMap[ev.name] || "처리 중");
           } else if (ev.type === "squad_update" && ev.squad) {
@@ -3403,6 +3616,8 @@ export function mountSquadMakerView(container, deps) {
             updateSessionTeamBadge();
           } else if (ev.type === "team_import") {
             importCards.push(ev);
+          } else if (ev.type === "choice_card") {
+            choiceCards.push(ev);
           } else if (ev.type === "bubble_end") {
             reply.finish();
             reply = streamer.beginAiReply({ statusLabel: "진행 중" });
@@ -3423,6 +3638,8 @@ export function mountSquadMakerView(container, deps) {
       if (lineBuf.trim()) {
         try {
           const ev = JSON.parse(lineBuf);
+          if (ev.type === "team_import") importCards.push(ev);
+          if (ev.type === "choice_card") choiceCards.push(ev);
           if (ev.type === "delta") reply.pushDelta(ev.text);
           if (ev.type === "done") {
             if (latestSquadSnap || appliedSummaries.length) addChangeCard(reply, beforeState, latestSquadSnap, appliedSummaries, undoAvailable);
@@ -3441,6 +3658,7 @@ export function mountSquadMakerView(container, deps) {
       streamerAbort = null;
       setChatBusy(false);
       for (const c of importCards) addImportCard(c.mark, { value: c.value, mode: c.mode });
+      for (const c of choiceCards) addChoiceCard(c);
     }
   }
 
@@ -3508,7 +3726,13 @@ export function mountSquadMakerView(container, deps) {
         player: players[i] ? { ...players[i], position: tpl.code, code: tpl.code, slot: tpl.slot } : null,
       }));
       selectedTarget = null;
-      commitState({ ...state, formation: nextFm, slots });
+      commitState({
+        ...state,
+        mode: view?.mode === "manager" ? "manager" : "official",
+        formation: nextFm,
+        slots,
+      });
+      syncModeControls(state.mode);
     },
   };
 }

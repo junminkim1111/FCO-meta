@@ -1400,6 +1400,7 @@ function orbStatus(box) {
 // 서버는 답을 몇 단어씩 묶어 보낸다(/api/chat, 한 줄에 JSON 이벤트 하나). 받은 글은 프레임마다 몇 글자씩 풀어 그린다
 async function send(text) {
   if (inflight) return;
+  snowFall?.destroy(); snowFall = null; snowUsed = true;
   const ctrl = new AbortController();
   setBusy(ctrl);
   document.querySelector("#log .quiz:not(.leaving)")?.remove(); // 카드에서 보낸 것이면 카드가 스스로 접히며 사라진다
@@ -2194,12 +2195,20 @@ const stopWordRoll = mountWordRoll($("chat-word-roll"), [
   { text: "모든 FC온라인", color: "#fdba74" },
 ]);
 // 12~1월에만 메인 챗봇 칸(#chat) 안에서 눈이 내리고 쌓이며, 마우스로 쓸어 치울 수 있다
+// 첫 질문을 보내면 눈은 걷는다 (send)
+let snowFall = null;
+let snowUsed = false; // 첫 질문을 보낸 뒤에는 경량 모드를 꺼도 다시 내리지 않는다
 const snowMonth = new Date().getMonth();
-if (snowMonth === 11 || snowMonth === 0) {
+const snowSeason = snowMonth === 11 || snowMonth === 0;
+const liteOn = () => { try { return localStorage.getItem("fclm-lite") === "1"; } catch { return false; } };
+const syncSnow = () => {
+  if (!snowSeason || snowUsed) return;
+  if (liteOn()) { snowFall?.destroy(); snowFall = null; return; }
+  if (snowFall) return;
   import("/static/vendor/falling-snow/index.js").then(({ createFallingSnow }) => {
     const chatEl = $("chat");
-    if (!chatEl) return;
-    createFallingSnow({
+    if (!chatEl || snowFall || snowUsed || liteOn()) return;
+    snowFall = createFallingSnow({
       root: chatEl,
       surfaces: "#msg-beam",
       amount: 0.45,
@@ -2214,7 +2223,9 @@ if (snowMonth === 11 || snowMonth === 0) {
       zIndex: 4,
     });
   }).catch(() => {});
-}
+};
+syncSnow();
+window.addEventListener("fclm-lite", syncSnow);
 $("msg").addEventListener("input", () => chatAvatar.peek($("msg"))); // 질문을 입력하는 동안 입력창을 내려다본다
 for (const button of $("chat-examples").querySelectorAll("button")) {
   button.addEventListener("click", () => {

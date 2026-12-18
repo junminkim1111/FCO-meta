@@ -17,9 +17,12 @@ const ICONS = {
   "squad-maker": '<rect x="4" y="3.5" width="16" height="17" rx="2"/><path d="M4 12h16M8.5 3.5v3h7v-3M8.5 20.5v-3h7v3"/><circle cx="12" cy="12" r="2.2"/>',
   hide: '<rect x="3.5" y="4" width="17" height="16" rx="2.5"/><path d="M9.5 4v16"/><path d="m16 9.5-2.5 2.5 2.5 2.5"/>',
   show: '<rect x="3.5" y="4" width="17" height="16" rx="2.5"/><path d="M9.5 4v16"/><path d="m13.5 9.5 2.5 2.5-2.5 2.5"/>',
+  lite: '<path d="M13 3 5 13.5h6L10 21l8-10.5h-6z"/>',
+  full: '<path d="M12 3.5 13.9 9l5.6 1.9-5.6 1.9L12 18.5l-1.9-5.7L4.5 10.9 10.1 9z"/>',
 };
 
 const HIDE_KEY = "fclm-sb-autohide";
+const LITE_KEY = "fclm-lite"; // 경량 모드: 눈 같은 상시 애니메이션을 끈다 (web-ui.js가 "fclm-lite" 이벤트를 듣는다)
 
 const svgIcon = (pathMarkup) => {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -132,7 +135,39 @@ export function mountSidebar({
   hideLabel.className = "sb-lb";
 
   hideBtn.append(hideIconSvg, hideLabel);
-  foot.append(hideBtn);
+
+  // 경량 모드: [아이콘] 경량 모드(ON) [스위치]. 스위치는 Origin UI comp-172 (coss.com/origin) 모양, 글자 뒤에 ON/OFF가 붙고 아이콘이 바뀐다
+  const liteBtn = document.createElement("button");
+  liteBtn.type = "button";
+  liteBtn.className = "sb-hide sb-sw";
+  liteBtn.role = "switch";
+  liteBtn.setAttribute("aria-label", "경량 모드");
+  const liteIcon = svgIcon(ICONS.full);
+  const liteLabel = document.createElement("span");
+  liteLabel.className = "sb-lb";
+  const knob = document.createElement("span");
+  knob.className = "sb-sw__knob";
+  const track = document.createElement("span");
+  track.className = "sb-sw__track";
+  track.append(knob);
+  liteBtn.append(liteIcon, liteLabel, track);
+  let lite = false;
+  try { lite = localStorage.getItem(LITE_KEY) === "1"; } catch {}
+  const syncLite = () => {
+    liteBtn.setAttribute("aria-checked", String(lite));
+    liteLabel.textContent = lite ? "경량 모드 ON" : "경량 모드 OFF";
+    liteIcon.innerHTML = lite ? ICONS.lite : ICONS.full;
+    document.documentElement.toggleAttribute("data-lite", lite); // 흐림 끄기(web-ui.css)
+  };
+  syncLite();
+  liteBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    lite = !lite;
+    try { localStorage.setItem(LITE_KEY, lite ? "1" : "0"); } catch {}
+    syncLite();
+    window.dispatchEvent(new Event("fclm-lite"));
+  });
+  foot.append(hideBtn, liteBtn);
 
   aside.append(top, list, foot);
   wrap.append(hotzone, handle, aside);
@@ -155,11 +190,11 @@ export function mountSidebar({
 
   // Spring states (width, X position, active highlight Y, edge handle visibility, staggered labels)
   const makeS = (x, k, c) => ({ x, v: 0, t: x, k, c });
-  const W = makeS(64, 260, 24);
+  const W = makeS(76, 260, 24);
   const X = makeS(autoHide ? -80 : 10, 260, 24);
   const Y = makeS(0, 380, 28);
   const H = makeS(autoHide ? 1 : 0, 320, 26);
-  const labels = [brand, ...navBtns.map((b) => b.querySelector(".sb-lb")), hideLabel].map((el) => ({
+  const labels = [brand, ...navBtns.map((b) => b.querySelector(".sb-lb")), hideLabel, liteLabel].map((el) => ({
     el,
     s: makeS(0, 300, 26),
   }));
@@ -257,7 +292,7 @@ export function mountSidebar({
     handle.setAttribute("aria-expanded", String(isExpanded));
 
     X.t = isVisible ? 10 : -80;
-    W.t = isExpanded ? 212 : 64;
+    W.t = isExpanded ? 250 : 76;
     H.t = autoHide && !isVisible ? 1 : 0;
 
     if (isExpanded) {

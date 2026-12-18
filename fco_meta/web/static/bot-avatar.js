@@ -5,6 +5,7 @@ import { Sim, restPose, draw, LIGHT_DEFAULTS, OVERSCAN, RISE, hurry, takeMissed,
 
 const SLEEP_MS = 60000; // 1분 동안 아무 입력이 없으면 존다
 const still = () => !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+const lite = () => { try { return localStorage.getItem("fclm-lite") === "1"; } catch { return false; } };
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const warmed = new Set();
 
@@ -106,22 +107,27 @@ export function botAvatar({
     const unsub = subscribe(() => { paint(restPose(state || "default")); if (shown) unsub(); });
   }
   else {
-    let unsub = null;
-    new IntersectionObserver(([e]) => {
-      if (e.isIntersecting) unsub ||= subscribe(tick);
-      else { unsub?.(); unsub = null; }
-    }).observe(root);
+    // 경량 모드(사이드바 버튼, "fclm-lite" 이벤트)면 보일 때도 루프를 돌리지 않고 멈춘 자세만 그린다
+    let unsub = null, visible = false, rest = null;
+    const sync = () => {
+      if (visible && !lite() && !unsub) unsub = subscribe(tick);
+      else if ((!visible || lite()) && unsub) { unsub(); unsub = null; }
+      if (lite() && !rest) { const u = subscribe(() => { paint(restPose(state || "default")); if (shown) { u(); rest = null; } }); rest = u; }
+      else if (!lite() && rest) { rest(); rest = null; }
+    };
+    new IntersectionObserver(([e]) => { visible = e.isIntersecting; sync(); }).observe(root);
+    addEventListener("fclm-lite", sync);
   }
 
   const wake = () => { lastActive = performance.now(); };
   for (const type of ["pointermove", "keydown", "pointerdown", "wheel"]) addEventListener(type, wake, { passive: true });
-  root.addEventListener("click", () => sim.poke()); // 누르면 뛰어올라 한 바퀴 (원본 동작)
+  root.addEventListener("click", () => { if (!lite()) sim.poke(); }); // 누르면 뛰어올라 한 바퀴 (원본 동작)
 
   root.setWorking = (on) => { working = on; if (!on) focus = null; wake(); };
   root.lookAt = (el) => { focus = el; };
   root.peek = (el) => { peekEl = el; peekUntil = performance.now() + 1500; wake(); };
   root.sad = () => { sadUntil = performance.now() + 2200; };
   root.smile = () => { smileUntil = performance.now() + 1600; };
-  root.celebrate = () => { root.smile(); wake(); if (!cfg.still) sim.poke(); };
+  root.celebrate = () => { root.smile(); wake(); if (!cfg.still && !lite()) sim.poke(); };
   return root; // 페이지와 수명이 같아 정리 코드는 두지 않는다 (eye-tracker.js와 같음)
 }

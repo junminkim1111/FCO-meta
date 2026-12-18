@@ -104,6 +104,13 @@ export function mountStreamingChat(logEl, { onScroll } = {}) {
     const comp = {
       frame: (dt) => step(meS, dt),
       render: () => {
+        if (settled(meS)) {
+          meS.x = meS.t;
+          meS.v = 0;
+          me.style.opacity = "";
+          me.style.transform = "";
+          return;
+        }
         const v = clamp(meS.x, 0, 1.05);
         me.style.opacity = clamp(v, 0, 1).toFixed(3);
         me.style.transform = `translateY(${((1 - meS.x) * 14).toFixed(2)}px) scale(${(0.92 + 0.08 * meS.x).toFixed(4)})`;
@@ -223,9 +230,11 @@ export function mountStreamingChat(logEl, { onScroll } = {}) {
         span.style.opacity = "0";
         span.style.transform = "translateY(6px)";
         span.style.filter = "blur(4px)";
+      } else {
+        span.classList.add("is-settled");
       }
       textEl.append(span);
-      words.push({ el: span, s: ws });
+      words.push({ el: span, s: ws, done: reduced.matches });
       syncTargetHeight();
       kick(comp);
       onScroll?.({ force: false });
@@ -263,12 +272,27 @@ export function mountStreamingChat(logEl, { onScroll } = {}) {
       }
     };
 
+    const clearWord = (w) => {
+      w.done = true;
+      w.s.x = 1;
+      w.s.v = 0;
+      w.el.style.opacity = "";
+      w.el.style.transform = "";
+      w.el.style.filter = "";
+      w.el.classList.add("is-settled");
+    };
+
     const settleFlow = () => {
       if (settledLayout) return;
       settledLayout = true;
       ai.classList.add("is-settled");
       ai.style.width = "";
       ai.style.height = "";
+      ai.style.opacity = "";
+      ai.style.transform = "";
+      for (const w of words) {
+        if (!w.done) clearWord(w);
+      }
       think.hidden = hasWords;
       onScroll?.({ force: false });
     };
@@ -279,11 +303,18 @@ export function mountStreamingChat(logEl, { onScroll } = {}) {
         step(W, dt);
         step(Hh, dt);
         step(T, dt);
-        for (const w of words) step(w.s, dt);
+        for (const w of words) if (!w.done) step(w.s, dt);
       },
       render() {
-        ai.style.opacity = clamp(aiS.x, 0, 1).toFixed(3);
-        ai.style.transform = `translateY(${((1 - aiS.x) * 14).toFixed(2)}px)`;
+        if (settled(aiS)) {
+          aiS.x = aiS.t;
+          aiS.v = 0;
+          ai.style.opacity = "";
+          ai.style.transform = "";
+        } else {
+          ai.style.opacity = clamp(aiS.x, 0, 1).toFixed(3);
+          ai.style.transform = `translateY(${((1 - aiS.x) * 14).toFixed(2)}px)`;
+        }
         if (!settledLayout) {
           if (!hasWords) ai.style.width = `${W.x.toFixed(2)}px`;
           ai.style.height = `${Hh.x.toFixed(2)}px`;
@@ -292,25 +323,32 @@ export function mountStreamingChat(logEl, { onScroll } = {}) {
         think.style.opacity = tOp.toFixed(3);
         think.style.pointerEvents = tOp < 0.05 ? "none" : "";
         for (const w of words) {
+          if (w.done) continue;
+          if (settled(w.s)) {
+            clearWord(w);
+            continue;
+          }
           const v = clamp(w.s.x, 0, 1.2);
           w.el.style.opacity = clamp(v, 0, 1).toFixed(3);
           w.el.style.transform = `translateY(${((1 - w.s.x) * 6).toFixed(2)}px)`;
           w.el.style.filter = v < 0.98 ? `blur(${((1 - clamp(v, 0, 1)) * 4).toFixed(2)}px)` : "none";
         }
-        if (finished && !settledLayout && settled(aiS) && settled(W) && settled(Hh) && settled(T) && words.every((w) => settled(w.s))) {
+        if (finished && !settledLayout && settled(aiS) && settled(W) && settled(Hh) && settled(T) && words.every((w) => w.done || settled(w.s))) {
           settleFlow();
         }
       },
       snap() {
         aiS.x = aiS.t; aiS.v = 0;
+        ai.style.opacity = "";
+        ai.style.transform = "";
         W.x = W.t; W.v = 0;
         Hh.x = Hh.t; Hh.v = 0;
         T.x = T.t; T.v = 0;
-        for (const w of words) { w.s.x = w.s.t; w.s.v = 0; }
+        for (const w of words) if (!w.done) clearWord(w);
         if (finished) settleFlow();
       },
       isIdle() {
-        return settled(aiS) && settled(W) && settled(Hh) && settled(T) && words.every((w) => settled(w.s));
+        return settled(aiS) && settled(W) && settled(Hh) && settled(T) && words.every((w) => w.done || settled(w.s));
       },
     };
 
