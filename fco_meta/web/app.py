@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
@@ -66,6 +67,7 @@ from .squadfeed import FeedError, SLOTS, attached_view, panel_snapshot, recorded
 from .squad_maker import (
     apply_partial_lineup,
     apply_squad_edit,
+    build_squad_from_screenshot,
     card_other_seasons,
     enrich_cards as enrich_squad_cards,
     ensure_edit_cards_cached,
@@ -105,6 +107,8 @@ BUSY_MESSAGE = "지금 서버가 붐벼서 답하지 못했어요. 잠시 후 �
 DEEPSEEK_MODEL = "deepseek/deepseek-v4.1-flash-eco"  # /model deepseek (OpenGateway, 서버 환경 변수 OPENGATEWAY_API_KEY)
 DEEPSEEK_BASE_URL = "https://apis.opengateway.ai/v1"
 # 기본(/model 없을 때)·/model gpt는 llm.LUNA_MODEL (OpenRouter, OpenAI 제공사로 고정 — 2026-11-12 평가와 같은 설정)
+SQUAD_VISION_MODEL = os.environ.get("SQUAD_VISION_MODEL") or "deepseek/deepseek-v4.1-flash-1214"
+SQUAD_VISION_FALLBACK = os.environ.get("SQUAD_VISION_FALLBACK") or "anthropic/claude-haiku-5.5"
 LONG_DEADLINE = 360.0  # 모델로 답하는 질문의 대기 상한(초)
 WRAP_UP_AFTER = 300.0  # 이만큼 지나면 더 부르지 않고 생각도 끈 채 지금까지의 결과로 답을 쓴다
 WARM_FORMATIONS, WARM_TEAM_COLORS = 15, 20  # 서버가 켜질 때 미리 계산할 상세 (화면의 더보기 범위와 같게)
@@ -793,6 +797,13 @@ class SquadMakerChatRequest(BaseModel):
     selected_players: list[dict[str, Any]] = Field(default_factory=list, max_length=4)
 
 
+class ScreenshotImportRequest(BaseModel):
+    image: str = Field(min_length=32, max_length=3_200_000)
+    mode: RankingMode = "official"
+    session_id: str | None = Field(default=None, max_length=80)
+    surface: Literal["squad_maker", "main_chat"] = "squad_maker"
+
+
 class BetaCheck(BaseModel):
     key: str = Field(max_length=64)
 
@@ -804,7 +815,9 @@ class FeatureUsage(BaseModel):
                    "record_search", "record_result", "record_failed", "rank_detail", "squad_view", "comparison",
                    "team_attach", "feedback", "squad_ai_apply", "squad_export", "squad_edit", "player_search", "player_detail", "formation_change",
                    "shop_search", "shop_product", "shop_external", "squad_chat_panel", "squad_search_panel",
-                   "training", "fee", "upgrade", "simulator", "special_open", "guide", "changelog", "send"]
+                   "training", "fee", "upgrade", "simulator", "special_open", "guide", "changelog", "send",
+                   "record_ai_coaching", "meta_briefing_click",
+                   "squad_screenshot", "squad_screenshot_ok", "squad_screenshot_fail", "squad_screenshot_pick"]
     visit_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     step: int = Field(default=0, ge=0, le=2_147_483_647)
 
@@ -1019,12 +1032,16 @@ def _coach_for_model(payload: dict[str, Any], focus_section: str | None = None) 
             "matches": stats.get("matches"),
             "period": stats.get("period"),
             "record": stats.get("record"),
+            "match_types": stats.get("match_types"),
             "possession_avg": stats.get("possession_avg"),
             "goals": stats.get("goals"),
+            "shooting": stats.get("shooting"),
             "passing": stats.get("passing"),
             "defence": stats.get("defence"),
+            "etc": stats.get("etc"),
             "top_scorers": stats.get("top_scorers"),
             "recent_matches": (stats.get("recent_matches") or [])[:10],
+            "how_to_read": stats.get("how_to_read"),
         }
     out: dict[str, Any] = {
         "ok": True,
@@ -1189,11 +1206,21 @@ def create_app(
     # 화면 조회(포메이션·팀컬러 정보 등)도 DB가 바뀔 때까지 결과를 재사용한다 (Render 무료 CPU에선 한 번에 수 초)
     pages = AnswerCache(db_path, size=300)
     pages.files.append(DEFAULT_TABLE_PATH)  # 포메이션 판정표가 갱신되면 상세 페이지도 다시 계산한다
+    briefing_cache_path = db_path.with_name(f"{db_path.stem}.meta_briefing.json")
+    briefings: dict[str, dict[str, Any]] = _read_briefing_disk_cache(briefing_cache_path)
+    briefing_lock = threading.Lock()
+    briefing_retry_after: dict[str, float] = {}
+    briefing_inflight: dict[str, threading.Event] = {}
     sessions: OrderedDict[str, _Session] = OrderedDict()
     sm_sessions: OrderedDict[str, _Session] = OrderedDict()
     custom_exports: OrderedDict[str, dict[str, Any]] = OrderedDict()
     live_search_limit = HourlyLimit(120)
     team_limit = HourlyLimit(TEAM_PER_HOUR)
+    screenshot_limit = HourlyLimit(int(os.environ.get("SCREENSHOT_PER_HOUR", "8")))
+    screenshot_lock = threading.Lock()
+    screenshot_day_state: list[Any] = [None, 0]
+    screenshot_per_day = int(os.environ.get("SCREENSHOT_PER_DAY", "200"))
+    screenshot_cache: OrderedDict[str, tuple[dict[str, Any], str]] = OrderedDict()
     # ponytail: /labs 사용 횟수는 메모리에만 — 재시작하면 그날 횟수가 비워진다. 공개 범위가 넓어지면 chat_log에서 다시 세기
     labs_lock, labs_used, labs_day = threading.Lock(), {}, [None]
 
@@ -1338,10 +1365,14 @@ def create_app(
         return FileResponse(STATIC_DIR / "index.html")
 
     @app.get("/api/meta")
-    def meta() -> dict[str, Any]:
+    def meta(request: Request) -> dict[str, Any]:
         """수집 범위와 챗봇 방식 (화면 머리말)."""
         data = tool("list_available_data", {})
-        return {"backend": backend, "daily_scope": data.get("daily_scope")}
+        return {
+            "backend": backend,
+            "daily_scope": data.get("daily_scope"),
+            "screenshot_enabled": _screenshot_enabled_for(request),
+        }
 
     @app.get("/api/beta")
     def beta_status() -> dict[str, bool]:
@@ -1362,6 +1393,10 @@ def create_app(
         """관리자 기기(관리자 비밀번호를 기억한 브라우저)의 요청인지 — 틀린 값은 그냥 일반 방문으로 센다 (막거나 횟수를 세지 않는다)."""
         given = request.headers.get("x-admin-key") or ""
         return bool(admin_key and given) and hmac.compare_digest(given.encode(), admin_key.encode())
+
+    def _screenshot_enabled_for(request: Request) -> bool:
+        """스쿼드 스크린샷 복구 권한: 기본은 관리자(ADMIN_KEY) 전용. 공개 전환 시 SCREENSHOT_PUBLIC=1로 연다."""
+        return os.environ.get("SCREENSHOT_PUBLIC") == "1" or from_admin(request)
 
     @app.post("/api/feature-usage", status_code=204, include_in_schema=False)
     def feature_usage(req: FeatureUsage, request: Request) -> Response:
@@ -1553,6 +1588,75 @@ def create_app(
             lambda: tier_cutlines(conn, mode=db_mode, team_color_id=tc_id, formation=fm, squad_value_min=lo, squad_value_max=hi),
         )
 
+    @app.get("/api/meta-briefing")
+    def api_meta_briefing(mode: RankingMode = Query(default="official")) -> dict[str, Any]:
+        """홈 화면 오늘의 메타 3줄 브리핑 (스냅샷 기준 메모리+디스크 캐시)."""
+        mode_label = "감독모드" if mode == "manager" else "공식경기"
+        trends = tool("get_meta_trends", {"mode": mode})
+        data_as_of = trends.get("data_as_of")
+        if not data_as_of:
+            return {
+                "mode": mode,
+                "mode_label": mode_label,
+                "data_as_of": None,
+                "source": "rules",
+                "generated_at": None,
+                "lines": [],
+            }
+        cache_key = f"{mode}:{data_as_of}"
+        want_llm = backend == "llm" and (_deepseek_ready() or _luna_ready())
+        wait_event: threading.Event | None = None
+        while True:
+            now = time.monotonic()
+            with briefing_lock:
+                cached = briefings.get(cache_key)
+                if cached and (cached.get("source") == "llm" or not want_llm or now < briefing_retry_after.get(cache_key, 0.0)):
+                    return cached
+                inflight = briefing_inflight.get(cache_key)
+                if inflight is None:
+                    wait_event = threading.Event()
+                    briefing_inflight[cache_key] = wait_event
+                    break
+            inflight.wait(timeout=20.0)
+
+        try:
+            lines: list[dict[str, Any]] | None = None
+            source = "rules"
+            if want_llm:
+                lines = _llm_meta_briefing(trends, mode)
+                if lines:
+                    source = "llm"
+            if not lines:
+                lines = _rule_meta_briefing(trends, mode)
+            payload = {
+                "mode": mode,
+                "mode_label": mode_label,
+                "data_as_of": data_as_of,
+                "source": source,
+                "generated_at": datetime.now(KST).isoformat(timespec="seconds"),
+                "lines": lines,
+            }
+            with briefing_lock:
+                if source == "llm":
+                    briefing_retry_after.pop(cache_key, None)
+                    briefings[cache_key] = payload
+                    _write_briefing_disk_cache(briefing_cache_path, briefings)
+                else:
+                    if want_llm:
+                        briefing_retry_after[cache_key] = time.monotonic() + 600.0
+                    existing = briefings.get(cache_key)
+                    if existing and existing.get("source") == "llm":
+                        return existing
+                    briefings[cache_key] = payload
+                    if not want_llm:
+                        _write_briefing_disk_cache(briefing_cache_path, briefings)
+            return payload
+        finally:
+            with briefing_lock:
+                briefing_inflight.pop(cache_key, None)
+                if wait_event is not None:
+                    wait_event.set()
+
     def _season_imgs(sp_ids: list[int]) -> dict[int, str]:
         sids = sorted({sp // 1_000_000 for sp in sp_ids})
         if not sids:
@@ -1687,10 +1791,12 @@ def create_app(
                 with team_lock:
                     api = _nexon()
                     ouid = api.get_ouid(clean_nick)
+                    _cache_ouid(clean_nick, ouid)
                     try:
                         basic = api.user_basic(ouid) or {}
                         if basic.get("nickname"):
                             resolved_nick = str(basic["nickname"])
+                            _cache_ouid(resolved_nick, ouid)
                         if basic.get("level") is not None:
                             level = int(basic["level"])
                     except Exception:
@@ -2505,6 +2611,95 @@ def create_app(
             raise HTTPException(status_code=503, detail="넥슨 데이터센터에서 선수 검색을 가져오지 못했어요.") from None
         return {"cards": cards, "source": "cache" if meta_out.get("cache_hit") else "datacenter"}
 
+    def _check_screenshot_access(request: Request) -> None:
+        """기본은 관리자(X-Admin-Key) 전용. 추후 유료 플랜/공개 전환 시 이 한 곳에서 연다."""
+        if not _screenshot_enabled_for(request):
+            raise HTTPException(status_code=403, detail="스쿼드 스크린샷 복구는 현재 관리자 전용 기능이에요.")
+
+    @app.post("/api/squad-maker/import-screenshot")
+    def api_squad_maker_import_screenshot(req: ScreenshotImportRequest, request: Request) -> dict[str, Any]:
+        """스쿼드 스크린샷 이미지를 비전 AI + DB 교차매칭으로 스쿼드메이커 상태에 복원."""
+        _check_screenshot_access(request)
+        if not from_admin(request) and not trial_id(request):
+            beta_id(request)
+        _, raw_bytes = _decode_screenshot_data_url(req.image)
+        digest = hashlib.sha256(raw_bytes).hexdigest()
+
+        with screenshot_lock:
+            hit = screenshot_cache.get(digest)
+            if hit is not None:
+                screenshot_cache.move_to_end(digest)
+
+        allow_live = bool(os.environ.get("OPENROUTER_API_KEY") or os.environ.get("OPENAI_COMPAT_API_KEY"))
+        if hit is not None:
+            parsed, used_model = hit
+            cache_hit = True
+            result = build_squad_from_screenshot(
+                conn, parsed, mode=req.mode, live_cache=live_cache, allow_live=allow_live, db_lock=lock
+            )
+        else:
+            is_admin = from_admin(request)
+            if not is_admin and not screenshot_limit.check(_visitor(request)):
+                raise HTTPException(status_code=429, detail="스크린샷 복구 요청이 많아요. 잠시 후 다시 시도해 주세요.")
+            if not _luna_ready():
+                raise HTTPException(status_code=503, detail="이미지 분석 AI가 아직 설정되지 않았어요.")
+            if not is_admin:
+                with screenshot_lock:
+                    today = datetime.now(KST).date()
+                    if screenshot_day_state[0] != today:
+                        screenshot_day_state[0] = today
+                        screenshot_day_state[1] = 0
+                    if screenshot_day_state[1] >= screenshot_per_day:
+                        raise HTTPException(status_code=429, detail="오늘 전체 스크린샷 복구 한도가 찼어요. 내일 다시 이용해 주세요.")
+                    screenshot_day_state[1] += 1
+            try:
+                parsed, used_model, _ = _extract_squad_from_screenshot(req.image)
+            except Exception as exc:
+                log.warning("squad screenshot vision extraction failed: %s", exc)
+                raise HTTPException(status_code=503, detail="스쿼드 이미지를 분석하지 못했어요. 잠시 후 다시 시도해 주세요.") from None
+
+            result = build_squad_from_screenshot(
+                conn, parsed, mode=req.mode, live_cache=live_cache, allow_live=allow_live, db_lock=lock
+            )
+            fallback_id = os.environ.get("SQUAD_VISION_FALLBACK") or SQUAD_VISION_FALLBACK
+            if fallback_id and fallback_id != used_model and _needs_vision_escalation(parsed, result):
+                try:
+                    fb_parsed, fb_model, _ = _extract_squad_from_screenshot(req.image, model_override=fallback_id)
+                    fb_result = build_squad_from_screenshot(
+                        conn, fb_parsed, mode=req.mode, live_cache=live_cache, allow_live=allow_live, db_lock=lock
+                    )
+                    if _screenshot_result_quality(fb_result) > _screenshot_result_quality(result):
+                        parsed, used_model, result = fb_parsed, fb_model, fb_result
+                except Exception as exc:
+                    log.warning("screenshot vision adaptive fallback failed (%s): %s", fallback_id, exc)
+
+            with screenshot_lock:
+                screenshot_cache[digest] = (parsed, used_model)
+                screenshot_cache.move_to_end(digest)
+                while len(screenshot_cache) > 200:
+                    screenshot_cache.popitem(last=False)
+            cache_hit = False
+
+        if result["matched_count"] == 0:
+            raise HTTPException(
+                status_code=422,
+                detail="이미지에서 스쿼드 선수를 찾지 못했어요. 스쿼드 영역이 선명하게 보이도록 잘라서 다시 올려 주세요.",
+            )
+        if req.surface == "main_chat":
+            team_obj = _team_from_screenshot_state(result["squad_state"], req.mode)
+            sid = req.session_id or uuid.uuid4().hex
+            session = session_for(sid)
+            session.team = session.attached = team_obj
+            return {
+                **result,
+                "cached": cache_hit,
+                "model": used_model,
+                "session_id": sid,
+                **team_obj.to_json(),
+                "view": attached_view(team_obj),
+            }
+        return {**result, "cached": cache_hit, "model": used_model}
+
     @app.post("/api/squad-maker/export")
     def api_squad_maker_export(req: SquadMakerExportRequest, request: Request) -> dict[str, Any]:
         """스쿼드메이커에서 직접 짠 11명 스쿼드를 /send?id=... 내보내기 링크로 저장."""
@@ -3266,7 +3461,7 @@ class _SessionTools(_LockedTools):
                 return json.dumps({"error": "이 대화에서 해당 스쿼드를 찾을 수 없어요. 목록에서 팀을 확인해 주세요."}, ensure_ascii=False), True
             return json.dumps({"ref": ref, "title": view["title"]}, ensure_ascii=False), False
         if name == "analyze_playstyle":
-            return self._playstyle()
+            return self._playstyle(tool_input)
         if name == "compare_players":
             try:
                 with self._db_lock():
@@ -3314,35 +3509,80 @@ class _SessionTools(_LockedTools):
         return content, is_error
 
 
-    def _playstyle(self) -> tuple[str, bool]:
-        """The attached @team's recent matches summarized (NEXON API, cached per ouid for PLAYSTYLE_CACHE_SECONDS)."""
+    def _playstyle(self, tool_input: dict[str, Any] | None = None) -> tuple[str, bool]:
+        """Summarize recent matches for the attached @team, connected record view, or requested nickname."""
+        from ..openapi.errors import NotFoundError
         from .playstyle import player_names, recent_matches, summarize
 
-        team = self.session.attached
-        if team is None or not team.ouid:
-            why = "스쿼드 피드(#)로 붙인 팀은 경기 기록이 없음" if team else "대화에 붙은 @팀이 없음"
+        args = tool_input or {}
+        req_nick = str(args.get("nickname") or "").strip().removeprefix("@").strip()
+        req_mode = args.get("mode") if args.get("mode") in MODES else None
+        vc = self.session.view_context or self.session.last_panel_context or {}
+        vc_coach = str(vc.get("coach") or "").strip() if vc.get("nav") == "record" else ""
+        vc_mode = vc.get("mode") if vc.get("mode") in MODES else None
+        attached = self.session.attached
+
+        team: Team | None = None
+        ouid: str | None = None
+        target_nick = ""
+        target_mode = "official"
+
+        if req_nick:
+            target_nick = req_nick
+            if attached and attached.ouid and attached.nickname.casefold() == req_nick.casefold():
+                team = attached
+                ouid = attached.ouid
+                target_mode = req_mode or attached.mode
+            else:
+                target_mode = req_mode or vc_mode or "official"
+        elif attached and attached.ouid:
+            team = attached
+            ouid = attached.ouid
+            target_nick = attached.nickname
+            target_mode = req_mode or attached.mode
+        elif vc_coach:
+            target_nick = vc_coach
+            target_mode = req_mode or vc_mode or "official"
+        elif attached is None and self.session.last_coach:
+            target_nick = str(self.session.last_coach).strip()
+            target_mode = req_mode or vc_mode or "official"
+
+        if not target_nick:
+            why = "스쿼드 피드(#)로 붙인 팀은 경기 기록이 없음" if attached else "대화에 붙은 @팀이나 전적 화면이 없음"
             return json.dumps({"error": f"{why} — 사용자에게 @구단주명으로 팀을 불러오라고 할 것"}, ensure_ascii=False), True
-        hit = _PLAYSTYLE.get((team.ouid, team.mode))
-        if hit and time.time() - hit[0] < PLAYSTYLE_CACHE_SECONDS:
-            return hit[1], False
+
+        if ouid is None:
+            ouid = _lookup_cached_ouid(target_nick)
+        if ouid:
+            hit = _PLAYSTYLE.get((ouid, target_mode))
+            if hit and time.time() - hit[0] < PLAYSTYLE_CACHE_SECONDS:
+                return hit[1], False
         if not os.environ.get("NEXON_API_KEY"):
             return json.dumps({"error": "서버에 넥슨 API 키가 없어 경기 기록을 가져올 수 없음"}, ensure_ascii=False), True
         try:
             with _NEXON_LOCK:  # 넥슨 클라이언트는 한 번에 하나씩 (@팀 불러오기와 같이)
                 api = _nexon()
-                details = [(kind, api.match_detail(m)) for m, kind in recent_matches(api, team.ouid, mode=team.mode)]
+                if ouid is None:
+                    ouid = api.get_ouid(target_nick)
+                    _cache_ouid(target_nick, ouid)
+                    hit = _PLAYSTYLE.get((ouid, target_mode))
+                    if hit and time.time() - hit[0] < PLAYSTYLE_CACHE_SECONDS:
+                        return hit[1], False
+                details = [(kind, api.match_detail(m)) for m, kind in recent_matches(api, ouid, mode=target_mode)]
+        except NotFoundError:
+            return json.dumps({"error": f"'{target_nick}' 구단주를 찾지 못함"}, ensure_ascii=False), True
         except Exception as e:  # 예산 초과·넥슨 오류: 모델이 사용자에게 알린다
             log.warning("playstyle analysis failed: %s", e)
             return json.dumps({"error": "넥슨 경기 기록을 가져오지 못함 (잠시 후 다시)"}, ensure_ascii=False), True
-        sp_ids = {int(p["spId"]) for _, d in details for i in d.get("matchInfo") or [] if i.get("ouid") == team.ouid for p in i.get("player") or []}
+        sp_ids = {int(p["spId"]) for _, d in details for i in d.get("matchInfo") or [] if i.get("ouid") == ouid for p in i.get("player") or []}
         with self._db_lock():
             names = player_names(self.toolbox.conn, sorted(sp_ids))
             try:
-                rp = ranker_profile(self.toolbox.conn, nickname=team.nickname, mode=MODES.get(team.mode, "1vs1"))
+                rp = ranker_profile(self.toolbox.conn, nickname=target_nick, mode=MODES.get(target_mode, "1vs1"))
             except sqlite3.OperationalError:
                 rp = None
         extra_profile: dict[str, Any] = {}
-        if getattr(team, "profile", None):
+        if team and getattr(team, "profile", None):
             extra_profile.update(team.profile)
         if rp:
             if rp.get("current"):
@@ -3355,11 +3595,12 @@ class _SessionTools(_LockedTools):
                 extra_profile["summary_30d"] = rp["summary_30d"]
             if rp.get("season_history"):
                 extra_profile["season_history"] = rp["season_history"]
-        result = {"owner": team.mark + team.nickname, **summarize(team.ouid, details, names, mode=team.mode),
+        owner = team.mark + team.nickname if team else f"@{target_nick}"
+        result = {"owner": owner, **summarize(ouid, details, names, mode=target_mode),
                   **({"profile": extra_profile} if extra_profile else {}),
                   "note": "넥슨 기록은 약 2시간 전 경기까지. 답에 분석한 경기 수·종류·기간을 밝힐 것"}  # fmt: skip
         content = json.dumps(result, ensure_ascii=False)
-        _PLAYSTYLE[(team.ouid, team.mode)] = (time.time(), content)
+        _PLAYSTYLE[(ouid, target_mode)] = (time.time(), content)
         while len(_PLAYSTYLE) > MAX_SESSIONS:
             _PLAYSTYLE.pop(next(iter(_PLAYSTYLE)))
         return content, False
@@ -3627,6 +3868,24 @@ _NEXON: Any = None
 _NEXON_LOCK = threading.Lock()  # 넥슨 Open API 클라이언트를 한 번에 하나씩 (@팀 불러오기·플레이스타일 분석)
 PLAYSTYLE_CACHE_SECONDS = 3600  # 같은 구단주의 플레이스타일 분석은 이 동안 다시 부르지 않는다 (분석 1번 ≈ 넥슨 API 21회)
 _PLAYSTYLE: dict[tuple[str, str], tuple[float, str]] = {}  # (ouid, mode) → (분석한 시각, 결과 JSON)
+_OUID_CACHE: dict[str, tuple[float, str]] = {}  # nickname.lower() → (조회 시각, ouid)
+
+
+def _cache_ouid(nickname: str, ouid: str) -> None:
+    key = (nickname or "").strip().lower()
+    if not key or not ouid:
+        return
+    _OUID_CACHE[key] = (time.time(), ouid)
+    while len(_OUID_CACHE) > MAX_SESSIONS:
+        _OUID_CACHE.pop(next(iter(_OUID_CACHE)))
+
+
+def _lookup_cached_ouid(nickname: str) -> str | None:
+    key = (nickname or "").strip().lower()
+    hit = _OUID_CACHE.get(key)
+    if hit and time.time() - hit[0] < TEAM_CACHE_SECONDS:
+        return hit[1]
+    return None
 
 
 def _nexon() -> Any:
@@ -3663,3 +3922,399 @@ def _luna_chat(toolbox: Toolbox | _LockedTools, *, reasoning: bool):
 
     bot = OpenAIChat(_http(), toolbox, model=LUNA_MODEL, extra={"reasoning": {"enabled": reasoning}, "provider": {"only": ["openai"]}})
     return bot
+
+
+def _read_briefing_disk_cache(path: Path) -> dict[str, dict[str, Any]]:
+    try:
+        if not path.exists():
+            return {}
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return {}
+        return {str(k): v for k, v in raw.items() if isinstance(v, dict) and isinstance(v.get("lines"), list)}
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        return {}
+
+
+def _write_briefing_disk_cache(path: Path, data: dict[str, dict[str, Any]]) -> None:
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+    except OSError as exc:
+        log.warning("failed writing meta briefing cache: %s", exc)
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _short_season(season: str | None) -> str:
+    return (season or "").split(" (")[0].strip()
+
+
+def _plain_team_color(name: str) -> str:
+    return name.removesuffix("(국가)").strip()
+
+
+def _rule_meta_briefing(trends: dict[str, Any], mode: str) -> list[dict[str, Any]]:
+    mode_kr = "감독모드" if mode == "manager" else "공식경기"
+    lines: list[dict[str, Any]] = []
+    formations = trends.get("formations") or []
+    team_colors = trends.get("team_colors") or []
+    rising = trends.get("rising") or []
+    top_players = trends.get("top_players") or []
+
+    if formations:
+        f0 = formations[0]
+        name = f0["formation"]
+        pct_now = round(float(f0.get("share") or 0) * 100, 1)
+        chg = f0.get("share_change")
+        if chg is not None and abs(float(chg)) >= 0.001:
+            delta = round(float(chg) * 100, 1)
+            sign = "+" if delta > 0 else ""
+            text = f"{name} 점유율 {pct_now}%로 1위 ({sign}{delta}%p)"
+        elif len(formations) >= 2:
+            f1 = formations[1]
+            text = f"{name} 점유율 {pct_now}% 1위 · {f1['formation']}({round(float(f1.get('share') or 0) * 100, 1)}%) 추격"
+        else:
+            text = f"{name} 점유율 {pct_now}%로 최다 사용 포메이션"
+        lines.append({"tag": "포메이션", "text": text, "action": {"type": "formation", "value": name}})
+
+    if team_colors:
+        c0 = team_colors[0]
+        tc0 = c0["team_color"]
+        d0 = _plain_team_color(tc0)
+        p0 = round(float(c0.get("share") or 0) * 100, 1)
+        mover = max((c for c in team_colors if (c.get("share_change") or 0) >= 0.005), key=lambda c: c["share_change"], default=None)
+        if mover and mover["team_color"] != tc0:
+            val = mover["team_color"]
+            text = f"{d0}({p0}%) 1위 · {_plain_team_color(val)} +{round(float(mover['share_change']) * 100, 1)}%p 상승"
+        else:
+            val = tc0
+            chg = c0.get("share_change")
+            if chg is not None and abs(float(chg)) >= 0.001:
+                delta = round(float(chg) * 100, 1)
+                sign = "+" if delta > 0 else ""
+                text = f"{d0} {p0}%로 팀컬러 1위 ({sign}{delta}%p)"
+            elif len(team_colors) >= 2:
+                c1 = team_colors[1]
+                text = f"{d0}({p0}%) · {_plain_team_color(c1['team_color'])}({round(float(c1.get('share') or 0) * 100, 1)}%) 대세 유지"
+            else:
+                text = f"{d0} {p0}%로 가장 많이 쓰이는 팀컬러"
+        lines.append({"tag": "팀컬러", "text": text, "action": {"type": "team_color", "value": val}})
+
+    if rising:
+        r0 = rising[0]
+        season = _short_season(r0.get("season"))
+        label = f"{season} {r0['player']}".strip()
+        role = r0.get("main_role") or "핵심"
+        cur = round(float(r0.get("usage_rate") or 0) * 100, 1)
+        ch = round(float(r0.get("change") or 0) * 100, 1)
+        lines.append({
+            "tag": "급상승",
+            "text": f"{label} ({role}) 사용률 {cur}%로 +{ch}%p 급등",
+            "action": {"type": "chat", "prompt": f"{mode_kr}에서 {label} 사용률이 최근 +{ch}%p 오른 이유랑 주로 쓰는 포지션·조합 알려줘"},
+        })
+    elif top_players:
+        p0 = top_players[0]
+        season = _short_season(p0.get("season"))
+        label = f"{season} {p0['player']}".strip()
+        role = p0.get("main_role") or "주전"
+        cur = round(float(p0.get("usage_rate") or 0) * 100, 1)
+        lines.append({
+            "tag": "주목 선수",
+            "text": f"{label} ({role}) 사용률 {cur}%로 선수 1위",
+            "action": {"type": "chat", "prompt": f"{mode_kr}에서 {label}가 왜 가장 많이 쓰이는지 핵심 포지션과 대체 자원까지 알려줘"},
+        })
+    elif len(formations) >= 2:
+        f0, f1 = formations[0], formations[1]
+        top2_pct = round((float(f0.get("share") or 0) + float(f1.get("share") or 0)) * 100, 1)
+        lines.append({
+            "tag": "집중도",
+            "text": f"{f0['formation']}·{f1['formation']} 상위 2개가 전체의 {top2_pct}% 차지",
+            "action": {"type": "chat", "prompt": f"{mode_kr}에서 {f0['formation']}이 대세인 이유와 추천 팀컬러·전술 알려줘"},
+        })
+
+    return lines
+
+
+def _sanitize_briefing_lines(raw: Any, trends: dict[str, Any], mode: str) -> list[dict[str, Any]] | None:
+    if not isinstance(raw, dict):
+        return None
+    items = raw.get("lines")
+    if not isinstance(items, list):
+        return None
+    mode_kr = "감독모드" if mode == "manager" else "공식경기"
+    valid_formations = {str(f["formation"]): str(f["formation"]) for f in trends.get("formations") or [] if f.get("formation")}
+    valid_colors = {str(c["team_color"]): str(c["team_color"]) for c in trends.get("team_colors") or [] if c.get("team_color")}
+    out: list[dict[str, Any]] = []
+    for item in items[:3]:
+        if not isinstance(item, dict):
+            continue
+        tag = " ".join(str(item.get("tag") or "메타").split()).strip()[:12] or "메타"
+        text = " ".join(str(item.get("text") or "").split()).strip(" \"'")
+        if not (6 <= len(text) <= 95):
+            continue
+        raw_action = item.get("action") if isinstance(item.get("action"), dict) else {}
+        a_type = str(raw_action.get("type") or item.get("action_type") or "chat").strip()
+        a_val = str(raw_action.get("value") or item.get("action_value") or "").strip()
+        a_prompt = " ".join(str(raw_action.get("prompt") or item.get("prompt") or "").split()).strip()
+        if a_type == "formation" and a_val in valid_formations:
+            action: dict[str, str] = {"type": "formation", "value": valid_formations[a_val]}
+        elif a_type == "team_color" and a_val in valid_colors:
+            action = {"type": "team_color", "value": valid_colors[a_val]}
+        elif a_type == "chat" and 4 <= len(a_prompt) <= 160:
+            action = {"type": "chat", "prompt": a_prompt}
+        else:
+            action = {"type": "chat", "prompt": f"{mode_kr} '{text}' 흐름에 대해 자세히 분석해줘"}
+        out.append({"tag": tag, "text": text, "action": action})
+    expected_min = min(2, len(_rule_meta_briefing(trends, mode)))
+    return out if len(out) >= max(1, expected_min) else None
+
+
+def _llm_meta_briefing(trends: dict[str, Any], mode: str) -> list[dict[str, Any]] | None:
+    mode_kr = "감독모드" if mode == "manager" else "공식경기"
+    summary = {
+        "mode": mode_kr,
+        "data_as_of": trends.get("data_as_of"),
+        "compared_with": trends.get("compared_with"),
+        "formations": (trends.get("formations") or [])[:5],
+        "team_colors": (trends.get("team_colors") or [])[:6],
+        "rising": (trends.get("rising") or [])[:5],
+        "top_players": (trends.get("top_players") or [])[:5],
+    }
+    player_rule = (
+        "3) 급상승/핵심 선수 트렌드(action.type='chat', action.prompt는 한국어 질문)."
+        if (summary["rising"] or summary["top_players"])
+        else "3) 선수 통계가 비어 있으므로 3번째 줄은 포메이션·팀컬러 집중도 또는 상위권 흐름 요약으로 작성하라(action.type='chat', 절대 선수 이름을 지어내지 마라)."
+    )
+    system = (
+        "너는 FC 온라인 랭커 메타 브리핑 에디터다. 주어진 JSON 수치만 사용해 오늘의 메타 핵심 3줄을 작성하라.\n"
+        "- 절대 없는 숫자나 이름을 지어내지 마라. share/usage_rate는 100을 곱한 %로 표기하라 (예: 0.312 → 31.2%).\n"
+        "- 국가 팀컬러는 display text에서 '(국가)'를 빼고 자연스럽게 쓰되, action.value에는 team_colors[].team_color 원문을 그대로 넣어라.\n"
+        "- lines 배열에 최대 3개: 1) 포메이션 트렌드(action.type='formation', action.value는 formations[].formation 정확 일치), "
+        "2) 팀컬러 트렌드(action.type='team_color', action.value는 team_colors[].team_color 정확 일치), "
+        f"{player_rule}\n"
+        "- 각 text는 35~65자 내외의 자연스러운 한국어 한 줄. 반드시 JSON 객체 {\"lines\": [{\"tag\", \"text\", \"action\": {...}}]}만 출력하라."
+    )
+    if _deepseek_ready():
+        url = f"{DEEPSEEK_BASE_URL}/chat/completions"
+        api_key = os.environ.get("OPENGATEWAY_API_KEY") or ""
+        model = DEEPSEEK_MODEL
+        extra: dict[str, Any] = {"reasoning": {"enabled": False}}
+    elif _luna_ready():
+        base = (os.environ.get("OPENAI_COMPAT_BASE_URL") or "https://openrouter.ai/api/v1").rstrip("/")
+        url = f"{base}/chat/completions"
+        api_key = os.environ.get("OPENAI_COMPAT_API_KEY") or os.environ.get("OPENROUTER_API_KEY") or ""
+        model = LUNA_MODEL
+        extra = {"reasoning": {"enabled": False}, "provider": {"only": ["openai"]}}
+    else:
+        return None
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    body = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": json.dumps(summary, ensure_ascii=False)},
+        ],
+        "temperature": 0.2,
+        "response_format": {"type": "json_object"},
+        **extra,
+    }
+    try:
+        res = _http().post(url, headers=headers, json=body, timeout=15.0)
+        res.raise_for_status()
+        content = res.json()["choices"][0]["message"]["content"].strip()
+        if content.startswith("```"):
+            content = content.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
+        return _sanitize_briefing_lines(json.loads(content), trends, mode)
+    except Exception as exc:
+        log.warning("meta briefing LLM generation failed, falling back to rules: %s", exc)
+        return None
+
+
+_DATA_URL_RE = re.compile(r"^data:image/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=\s]+)$")
+
+
+def _team_from_screenshot_state(state: dict[str, Any], mode: str) -> Team:
+    lineup: list[dict[str, Any]] = []
+    total_sal = 0
+    total_bp = 0
+    unpriced = 0
+    for s in state.get("slots") or ():
+        p = s.get("player")
+        if not isinstance(p, dict) or p.get("sp_id") is None:
+            continue
+        sal = p.get("salary")
+        bp = p.get("price_bp")
+        if sal is not None:
+            total_sal += int(sal)
+        if bp is not None and int(bp) > 0:
+            total_bp += int(bp)
+        else:
+            unpriced += 1
+        lineup.append({
+            "role": str(s.get("slot") or p.get("position") or "ST").upper(),
+            "code": int(s.get("code") if s.get("code") is not None else p.get("code") or 25),
+            "sp_id": int(p["sp_id"]),
+            "player": str(p.get("name") or ""),
+            "season": str(p.get("season") or ""),
+            "season_img": p.get("season_img"),
+            "grade": int(p.get("grade") or 8),
+            "salary": int(sal) if sal is not None else None,
+            "price": p.get("price"),
+            "ovr": p.get("final_ovr") if p.get("final_ovr") is not None else p.get("ovr"),
+        })
+    tcs = (state.get("totals") or {}).get("team_colors") or []
+    colors = [f"{tc['name']} {tc['count']}명" for tc in tcs[:3] if tc.get("name")]
+    totals = {
+        "salary": total_sal,
+        "price": format_bp(total_bp) if total_bp else "시세 미수집",
+        "unpriced": unpriced,
+    }
+    return Team(
+        nickname="스크린샷 스쿼드",
+        source="스크린샷 인식",
+        played_at=None,
+        formation=state.get("formation"),
+        lineup=lineup,
+        totals=totals,
+        colors=colors,
+        mark="",
+        mode="manager" if mode == "manager" else "official",
+    )
+
+
+def _decode_screenshot_data_url(data_url: str) -> tuple[str, bytes]:
+    m = _DATA_URL_RE.match((data_url or "").strip())
+    if not m:
+        raise HTTPException(status_code=400, detail="지원하는 이미지 형식(JPEG·PNG·WEBP)이 아니에요.")
+    fmt, b64_body = m.group(1), re.sub(r"\s+", "", m.group(2))
+    try:
+        raw = base64.b64decode(b64_body, validate=True)
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail="잘못된 이미지 인코딩이에요.") from None
+    if not raw or len(raw) > 2_200_000:
+        raise HTTPException(status_code=400, detail="이미지 크기가 너무 크거나 비어 있어요 (최대 2MB).")
+    if fmt in ("jpeg", "jpg") and raw.startswith(b"\xff\xd8\xff"):
+        return fmt, raw
+    if fmt == "png" and raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return fmt, raw
+    if fmt == "webp" and len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return fmt, raw
+    raise HTTPException(status_code=400, detail="실제 이미지 파일(JPEG·PNG·WEBP) 형식이 맞는지 확인해 주세요.")
+
+
+def _parse_screenshot_json(raw: str) -> dict[str, Any]:
+    text = (raw or "").strip()
+    if text.startswith("```"):
+        text = text.split("\n", 1)[-1]
+        if "```" in text:
+            text = text.rsplit("```", 1)[0]
+    text = text.strip()
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        m = re.search(r"\{.*\}", text, flags=re.S)
+        if not m:
+            raise
+        parsed = json.loads(m.group())
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("players"), list):
+        raise ValueError("invalid screenshot JSON payload")
+    return parsed
+
+
+_SQUAD_SCREENSHOT_PROMPT = """You extract FC Online squad information from a screenshot into strict JSON.
+Read ONLY the squad pitch/formation UI (ignore browser tabs, desktop taskbar, or side chat text if present).
+
+Return JSON with this exact schema:
+{
+  "formation": null,
+  "players": [
+    {"pos": "LS", "name": "해리 케인", "season": "PTG", "grade": 9, "salary": 31, "ovr": 153}
+  ]
+}
+
+Important rules:
+- `formation`: ONLY set `formation` if an explicit formation label (e.g. "4-2-2-1-1", "4-2-2-2", "4-1-4-1") is clearly printed on screen; otherwise set `formation` to `null` (do NOT guess or invent a default formation).
+- Card layouts vary across two common UIs:
+  1) In-game / mobile card UI: `ovr` (big white number), `pos` (ST/LS/RS/LAM/CAM/RAM/LM/RM/LDM/RDM/LB/LCB/RCB/RB/GK), `salary` (small hexagon/circle), and `grade` (+8..+13 box) are stacked vertically along the LEFT side of the card; `season` badge + Korean `name` sit at the bottom of the card; price (`억`, `만`, `BP`) sits below the card.
+  2) Web squad-maker / mini-faceon UI: `ovr` + `pos` sit on the top/left; `salary` + `grade` sit on the right; `season` badge + `name` sit below the portrait.
+- `season`: read the exact badge letters next to the name (e.g. `WS`, `UC`, `PTG`, `FSL`, `DR`, `E-CU`, `E-EP`, `26TS`, `26UP`, `25`, `25DP`, `TB`, `RTN`, `VTR`, `FAC`, `DCB`).
+- `salary`: MUST be each card's own small integer inside the hexagon/circle (typically 5~38). NEVER read market price/BP (`억`, `만`) as salary, and NEVER repeat the same dummy salary across different players. Output `null` if hidden or illegible.
+- Occlusion rule: If a card's name, season, or salary is covered by another card in front of it, output `null` for those covered fields rather than guessing another player. Only extract visible starters (at most 11)."""
+
+
+def _needs_vision_escalation(parsed: dict[str, Any], result: dict[str, Any]) -> bool:
+    total = int(result.get("total_extracted") or 0)
+    matched = int(result.get("matched_count") or 0)
+    unmatched = len(result.get("unmatched") or [])
+    if bool(result.get("salary_suspect")) or unmatched >= 3:
+        return True
+    if matched == 0:
+        return True
+    return total >= 3 and matched < 8
+
+
+def _screenshot_result_quality(result: dict[str, Any]) -> tuple[float, int]:
+    score = (
+        float(result.get("matched_count") or 0)
+        - 0.35 * len(result.get("ambiguous") or [])
+        - (2.0 if result.get("salary_suspect") else 0.0)
+    )
+    return (score, -len(result.get("unmatched") or []))
+
+
+def _extract_squad_from_screenshot(
+    image_data_url: str,
+    *,
+    model_override: str | None = None,
+) -> tuple[dict[str, Any], str, float | None]:
+    base = (os.environ.get("OPENAI_COMPAT_BASE_URL") or "https://openrouter.ai/api/v1").rstrip("/")
+    api_key = os.environ.get("OPENAI_COMPAT_API_KEY") or os.environ.get("OPENROUTER_API_KEY") or ""
+    url = f"{base}/chat/completions"
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    primary = os.environ.get("SQUAD_VISION_MODEL") or SQUAD_VISION_MODEL
+    fallback = os.environ.get("SQUAD_VISION_FALLBACK") or SQUAD_VISION_FALLBACK
+    if model_override:
+        candidates = [model_override]
+    else:
+        candidates = [primary] if fallback == primary else [primary, fallback]
+
+    messages = [
+        {"role": "system", "content": _SQUAD_SCREENSHOT_PROMPT},
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "Extract the squad JSON from this FC Online screenshot."},
+                {"type": "image_url", "image_url": {"url": image_data_url, "detail": "high"}},
+            ],
+        },
+    ]
+
+    last_exc: Exception | None = None
+    for model_id in candidates:
+        body: dict[str, Any] = {
+            "model": model_id,
+            "messages": messages,
+            "temperature": 0,
+            "reasoning": {"enabled": False},
+            "response_format": {"type": "json_object"},
+        }
+        try:
+            res = _http().post(url, headers=headers, json=body, timeout=40.0)
+            if res.status_code == 400:
+                body.pop("response_format", None)
+                res = _http().post(url, headers=headers, json=body, timeout=40.0)
+            res.raise_for_status()
+            data = res.json()
+            content = data["choices"][0]["message"]["content"]
+            parsed = _parse_screenshot_json(content)
+            cost = (data.get("usage") or {}).get("cost")
+            return parsed, model_id, (float(cost) if cost is not None else None)
+        except Exception as exc:
+            last_exc = exc
+            log.warning("screenshot vision attempt failed (%s): %s", model_id, exc)
+    assert last_exc is not None
+    raise last_exc

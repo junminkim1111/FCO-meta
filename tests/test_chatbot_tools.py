@@ -1615,3 +1615,57 @@ def test_slot_aliases_rcb_ls_and_seasons_skip_usage(toolbox):  # noqa: F811
         toolbox.conn.set_trace_callback(None)
     assert detail["players"][0]["season_cards"]
     assert not any("usage_stats" in q for q in sql_log)
+
+
+def test_get_site_guide_tool_and_dynamic_flags(toolbox, monkeypatch):  # noqa: F811
+    from fco_meta.chatbot.tools import tools_for
+
+    for opts in (
+        {"judge": False},
+        {"judge": True},
+        {"judge": True, "squad_panel": True},
+        {"judge": False, "squad_maker": True},
+    ):
+        assert "get_site_guide" in {t["name"] for t in tools_for(**opts)}
+
+    monkeypatch.delenv("SCREENSHOT_PUBLIC", raising=False)
+    monkeypatch.delenv("BETA_KEYS", raising=False)
+
+    ov = run(toolbox, "get_site_guide", {"topic": "overview"})
+    assert ov["overview"]["service"] == "FCLM (fclm.kr)"
+    assert len(ov["feature_directory"]) >= 12
+    assert ov["data_and_contact"]["contact"]["email"] == "fclmdev@gmail.com"
+    assert ov["pricing"]["beta"]["closed_beta_active"] is False
+
+    pr = run(toolbox, "get_site_guide", {"topic": "pricing"})["pricing"]
+    assert pr["paid_plan"]["planned_paid_features"][0]["id"] == "squad_screenshot"
+    assert "관리자" in pr["paid_plan"]["planned_paid_features"][0]["current_status"]
+
+    ft = run(toolbox, "get_site_guide", {"topic": "features"})["features"]
+    ss = next(f for f in ft if f["id"] == "squad_screenshot")
+    assert ss["access"] == "admin_only" and "유료" in ss["access_note"]
+
+    fq = run(toolbox, "get_site_guide", {"topic": "faq"})
+    assert fq["faq"] and any("스크린샷" in item["q"] for item in fq["faq"])
+
+    dt = run(toolbox, "get_site_guide", {"topic": "data"})
+    assert "https://open.kakao.com/o/s3axuDWi" == dt["data_and_contact"]["contact"]["kakao_openchat"]
+
+    for q, expected_id in [
+        ("스크린샷", "squad_screenshot"),
+        ("수수료 계산기는 어디에 있어?", "fee_calculator"),
+        ("약점 코칭", "record_search"),
+        ("집중훈련 계산기", "training_calculator"),
+        ("상점 효율", "shop_efficiency"),
+        ("포스터", "squad_maker"),
+    ]:
+        res = run(toolbox, "get_site_guide", {"query": q})
+        assert expected_id in [f["id"] for f in res["matched_features"]], q
+
+    monkeypatch.setenv("SCREENSHOT_PUBLIC", "1")
+    monkeypatch.setenv("BETA_KEYS", "k1")
+    ft_pub = run(toolbox, "get_site_guide", {"query": "스크린샷 유료"})
+    ss_pub = next(f for f in ft_pub["matched_features"] if f["id"] == "squad_screenshot")
+    assert ss_pub["access"] == "public"
+    assert ft_pub["pricing"]["beta"]["closed_beta_active"] is True
+

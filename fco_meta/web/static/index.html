@@ -60,7 +60,9 @@
     <div id="rank-mode" role="tablist" aria-label="랭킹 모드">
       <button type="button" id="tab-official" role="tab" aria-selected="true" aria-controls="dist-official" data-mode="official">공식경기</button>
       <button type="button" id="tab-manager" role="tab" aria-selected="false" aria-controls="dist-manager" data-mode="manager" tabindex="-1">감독모드</button>
+      <button type="button" id="tab-meta" role="tab" aria-selected="false" aria-controls="meta-briefing" tabindex="-1">오늘의 메타</button>
     </div>
+    <section id="meta-briefing" class="meta-briefing" role="tabpanel" aria-labelledby="tab-meta" hidden></section>
     <section id="dist-official" role="tabpanel" aria-labelledby="tab-official">
       <div class="dist-head">
         <div id="dist-mode"></div>
@@ -136,6 +138,31 @@
         <div id="team-mode" class="team-mode"></div>
         <button type="button" id="team-ok" aria-label="팀 불러오기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button></div>
         <span class="hint" id="team-hint" role="alert"></span></div>
+      <div id="ss-box" class="ss-box" hidden>
+        <div class="ss-head">
+          <strong>스크린샷으로 스쿼드 가져오기</strong>
+          <div class="ss-head-right">
+            <div id="ss-mode"></div>
+            <button type="button" id="ss-close" class="ss-close" aria-label="닫기">✕</button>
+          </div>
+        </div>
+        <div id="ss-drop" class="ss-drop-mount"></div>
+        <div id="ss-preview-wrap" class="ss-preview-wrap" hidden>
+          <div id="ss-preview" class="ss-preview">
+            <img id="ss-img" class="ss-img" alt="업로드한 스쿼드 스크린샷" draggable="false">
+            <div id="ss-crop-box" class="sm-ss-crop-box" hidden></div>
+          </div>
+          <div id="ss-tools" class="ss-tools">
+            <button type="button" id="ss-clear-crop" class="ss-tool-btn" hidden>선택 해제</button>
+            <button type="button" id="ss-reset" class="ss-tool-btn">다른 이미지</button>
+          </div>
+          <p class="ss-tip">전체 화면 스샷은 경기장 영역만 드래그해 자르면 더 정확해요.</p>
+        </div>
+        <div id="ss-foot" class="ss-foot" hidden>
+          <span class="hint" id="ss-hint" role="alert"></span>
+          <button type="button" id="ss-ok" class="ss-ok" hidden disabled>스쿼드 첨부하기</button>
+        </div>
+      </div>
       <button type="button" id="jump" aria-label="맨 아래로" hidden>…</button>
       <div class="chat-composer">
         <div id="goo" class="goo"></div>

@@ -75,6 +75,18 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def parse_club_history(raw: str | None) -> list[dict[str, str]]:
+    """`clubs` JSON → [{club, years, loan}] in source order (newest first), for the 클럽 경력 tab."""
+    try:
+        items = json.loads(raw or "[]")
+    except (ValueError, TypeError):
+        return []
+    return [
+        {"club": str(it.get("club") or "").strip(), "years": str(it.get("years") or "").strip(), "loan": str(it.get("loan") or "").strip()}
+        for it in items if isinstance(it, dict) and str(it.get("club") or "").strip()
+    ]
+
+
 def parse_club_names(raw: str | None) -> list[str]:
     if not raw:
         return []
@@ -470,7 +482,7 @@ class LiveCardCache:
     def get_detail_extra(self, spid: int) -> dict[str, Any] | None:
         with self._lock:
             row = self.conn.execute(
-                "SELECT birth, reputation, summary, stats FROM card_detail WHERE spid = ?",
+                "SELECT birth, reputation, summary, stats, clubs FROM card_detail WHERE spid = ?",
                 (int(spid),),
             ).fetchone()
         if not row:
@@ -481,6 +493,7 @@ class LiveCardCache:
                 "reputation": row[1],
                 "summary": json.loads(row[2] or "{}"),
                 "stats": json.loads(row[3] or "{}"),
+                "club_history": parse_club_history(row[4]),
             }
         except ValueError:
             return None

@@ -66,6 +66,7 @@ from ..crawler.models import TeamColor
 from ..crawler.teamcolors import TeamColorCatalog, highest_stage_players, season_matches
 
 from . import player_search
+from .site_guide import lookup_site_guide
 from ..market.money import format_bp, parse_bp
 from ..market.roles import ROLES, resolve_roles
 from ..market.storage import ensure_market_schema
@@ -871,12 +872,21 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "analyze_playstyle",
         "description": (
-            "@구단주명으로 불러온 사용자 팀의 최근 경기(공식경기 최대 20·적으면 친선 포함, 감독모드 팀이면 감독모드 최대 20경기)를 넥슨 기록으로 집계한다: "
+            "@구단주명으로 불러온 사용자 팀, 현재 연결된 전적 화면(view_context), 또는 nickname 인자로 지정한 구단주의 최근 경기"
+            "(공식경기 최대 20·적으면 친선 포함, 감독모드 팀이면 감독모드 최대 20경기)를 넥슨 기록으로 집계한다: "
             "승무패(감독모드는 오류·승부차기 포함)·경기당 득점/실점, 득점·실점 경로(헤더·박스 안/밖·프리킥·PK), 슈팅 수·유효슈팅·결정률, "
             "패스 종류별 비중·성공률, 점유율, 태클·블록, 많이 넣은 선수, 키보드·패드 사용 여부(경기 수). "
-            "플레이스타일·득실점·공격 루트·약점(실점 경로)·키보드/패드 질문에 한 번 부른다. 인자 없음 — 대화에 붙은 @팀(구단주)을 쓴다"
+            "플레이스타일·득실점·공격 루트·약점(실점 경로)·키보드/패드 질문에 한 번 부른다."
         ),
-        "input_schema": {"type": "object", "properties": {}, "required": []},
+        "input_schema": _schema(
+            {
+                "nickname": {
+                    "type": "string",
+                    "description": "분석할 구단주 닉네임. 생략하면 대화에 붙은 @팀 또는 현재 연결된 전적 화면의 구단주를 사용한다",
+                },
+            },
+            [],
+        ),
     },
     {
         "name": "compare_players",
@@ -1242,6 +1252,27 @@ TOOLS: list[dict[str, Any]] = [
         ),
     },
     {
+        "name": "get_site_guide",
+        "description": (
+            "FCLM 사이트의 모든 기능 위치·사용법·단축키/명령어·무료/유료 요금제 정책·스크린샷 복구 지원 여부·"
+            "데이터 출처·갱신 주기·문의처를 조회한다. 사이트 자체에 관한 질문은 추측하지 말고 먼저 호출"
+        ),
+        "input_schema": _schema(
+            {
+                "topic": {
+                    "type": "string",
+                    "enum": ["overview", "features", "pricing", "data", "faq", "all"],
+                    "description": "조회 주제: overview(전체 소개·기능 목록), features(세부 기능·위치), pricing(무료·유료 요금제 정책), data(데이터 출처·문의처), faq(자주 묻는 질문), all(전체)",
+                },
+                "query": {
+                    "type": "string",
+                    "description": "특정 기능·정책 검색어 (예: '스크린샷', '수수료', '강화 효율', '이미지 저장', '약점 코칭', '유료')",
+                },
+            },
+            [],
+        ),
+    },
+    {
         "name": "get_meta_trends",
         "description": (
             "랭커 메타 동향: 많이 쓰는 팀컬러(전체 랭커일 때)·포메이션 비율, 가장 많이 쓰인 선수 카드(시즌별), "
@@ -1506,6 +1537,7 @@ SQUAD_MAKER_TOOLS = frozenset({
     "get_team_color_info",
     "get_ranker_squad",
     "resolve_terms",
+    "get_site_guide",
 })
 
 
@@ -1712,6 +1744,7 @@ class Toolbox:
             "get_team_color_overview": self.get_team_color_overview,
             "get_team_color_info": self.get_team_color_info,
             "get_official_info": self.get_official_info,
+            "get_site_guide": self.get_site_guide,
             "get_card_reviews": self.get_card_reviews,
             "get_daily_chart": self.get_daily_chart,
         }
@@ -1796,6 +1829,9 @@ class Toolbox:
             except httpx.HTTPError as exc:
                 return {"note": f"데이터센터 조회 실패: {exc}"}
         return official.lookup(self.conn, category, query, limit, active_only)
+
+    def get_site_guide(self, topic: str = "", query: str = "") -> dict[str, Any]:
+        return lookup_site_guide(topic=topic, query=query)
 
     # --- helpers -----------------------------------------------------------
 

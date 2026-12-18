@@ -26,6 +26,7 @@ from .card_cache import (
     LINE_POSITIONS,
     LiveCardCache,
     build_card_search_where,
+    parse_club_history as _parse_club_history,
     parse_club_names as _parse_club_names,
     parse_positions as _parse_positions,
     parse_traits as _parse_traits,
@@ -1330,10 +1331,11 @@ def squad_maker_card_detail(
         "reputation": None,
         "summary": {},
         "stats": {},
+        "club_history": [],
     }
     try:
         row = conn.execute(
-            "SELECT birth, reputation, summary, stats FROM card_detail WHERE spid = ?",
+            "SELECT birth, reputation, summary, stats, clubs FROM card_detail WHERE spid = ?",
             (sp_int,),
         ).fetchone()
         if row:
@@ -1342,6 +1344,7 @@ def squad_maker_card_detail(
                 "reputation": row[1],
                 "summary": json.loads(row[2] or "{}"),
                 "stats": json.loads(row[3] or "{}"),
+                "club_history": _parse_club_history(row[4]),
             }
     except (sqlite3.OperationalError, ValueError):
         pass
@@ -2814,3 +2817,641 @@ def format_attached_for_squad_maker(items: Sequence[dict[str, Any]]) -> str:
         meta_str = f" ({', '.join(meta)})" if meta else ""
         lines.append(f"[첨부한 선수: {loc_tag}{card_label}{meta_str}]")
     return "\n".join(lines)
+
+
+_SCREENSHOT_SEASON_ALIASES: dict[str, tuple[str, ...]] = {
+    "25": ("25ucl", "25dp", "25tots", "25toty", "25totn", "25hr", "25fsl"),
+    "25u": ("25ucl", "25dp"),
+    "24": ("24ucl", "24ep", "24tots", "24toty"),
+    "24u": ("24ucl",),
+    "26": ("26up", "26tots", "26toty", "26hr", "26fsl"),
+    "26u": ("26up",),
+    "ecu": ("evocu",),
+    "eo": ("evocu", "evoep"),
+    "cu": ("cu", "evocu"),
+    "eep": ("evoep",),
+    "eef": ("evoep",),
+    "ep": ("evoep", "24ep"),
+    "fsl": ("26fsl", "25fsl"),
+    "fcl": ("26fsl", "25fsl"),
+    "ug": ("uc",),
+    "dc": ("dc", "dcb"),
+}
+
+_INITIAL_PREFIX_RE = re.compile(r"^[a-z]\.?\s*", re.I)
+
+
+def _to_jamo(text: str | None) -> str:
+    """Decompose Hangul syllables into Jamo while keeping lowercase alphanumerics."""
+    out: list[str] = []
+    for ch in str(text or ""):
+        code = ord(ch)
+        if 0xAC00 <= code <= 0xD7A3:
+            offset = code - 0xAC00
+            out.append(chr(0x1100 + offset // 588))
+            out.append(chr(0x1161 + (offset % 588) // 28))
+            jong = offset % 28
+            if jong:
+                out.append(chr(0x11A7 + jong))
+        elif ch.isalnum():
+            out.append(ch.lower())
+    return "".join(out)
+
+
+def _jamo_distance(a: str, b: str, *, max_dist: int = 4) -> int:
+    """Bounded Levenshtein edit distance on decomposed Jamo strings."""
+    if a == b:
+        return 0
+    la, lb = len(a), len(b)
+    if abs(la - lb) > max_dist:
+        return max_dist + 1
+    if la > lb:
+        a, b = b, a
+        la, lb = lb, la
+    prev = list(range(la + 1))
+    for j in range(1, lb + 1):
+        bj = b[j - 1]
+        curr = [j]
+        row_min = j
+        for i in range(1, la + 1):
+            cost = 0 if a[i - 1] == bj else 1
+            val = min(prev[i] + 1, curr[i - 1] + 1, prev[i - 1] + cost)
+            curr.append(val)
+            if val < row_min:
+                row_min = val
+        if row_min > max_dist:
+            return max_dist + 1
+        prev = curr
+    return prev[la]
+
+
+def _jamo_match_score(query: str, candidate_name: str, *, loose: bool = False) -> int | None:
+    """Return minimum Jamo distance if `query` fuzzy-matches `candidate_name`, else None."""
+    q_raw = (query or "").strip()
+    if not q_raw:
+        return None
+    q_variants = {_to_jamo(q_raw)}
+    q_stripped = _INITIAL_PREFIX_RE.sub("", q_raw).strip()
+    if q_stripped:
+        q_variants.add(_to_jamo(q_stripped))
+    if " " in q_raw:
+        last_q = q_raw.split()[-1]
+        if len(last_q) >= 2:
+            q_variants.add(_to_jamo(last_q))
+    q_variants.discard("")
+    if not q_variants:
+        return None
+
+    c_tokens = [candidate_name, *(w for w in candidate_name.split() if len(re.sub(r"[^0-9a-zA-Z가-힣]", "", w)) >= 2)]
+    c_jamos = [_to_jamo(t) for t in c_tokens if _to_jamo(t)]
+
+    best: int | None = None
+    for qa in q_variants:
+        for ca in c_jamos:
+            max_len = max(len(qa), len(ca))
+            if loose:
+                allowed = 2 if max_len < 6 else max(2, int(max_len * 0.38))
+            else:
+                allowed = 1 if max_len < 6 else (2 if max_len <= 14 else max(2, int(max_len * 0.28)))
+            dist = _jamo_distance(qa, ca, max_dist=allowed)
+            if dist <= allowed and (best is None or dist < best):
+                best = dist
+    return best
+
+
+def _parse_screenshot_int(v: Any) -> int | None:
+    if v is None or isinstance(v, bool):
+        return None
+    m = re.search(r"-?\d+", str(v))
+    return int(m.group()) if m else None
+
+
+def infer_formation_from_positions(positions: Sequence[str | None], declared: str | None = None) -> str:
+    """Choose best matching `SLOTS` formation from extracted positions unless `declared` is already consistent."""
+    clean = [str(p or "").strip().upper() for p in positions if str(p or "").strip()]
+    declared_resolved: str | None = None
+    if declared and str(declared).strip():
+        try:
+            declared_resolved = _resolve_formation(str(declared), strict=True)
+        except ValueError:
+            declared_resolved = None
+
+    if not clean:
+        return declared_resolved or DEFAULT_FORMATION
+
+    pos_counts = Counter(clean)
+    alias_counts = Counter(POSITION_ALIASES.get(p, p) for p in clean)
+    scored: list[tuple[tuple[int, int, int, int], str]] = []
+    for fm, slot_list in SLOTS.items():
+        fm_roles = [str(s["role"]).upper() for s in slot_list]
+        exact_overlap = sum((pos_counts & Counter(fm_roles)).values())
+        alias_overlap = sum((alias_counts & Counter(POSITION_ALIASES.get(r, r) for r in fm_roles)).values())
+        is_declared = 1 if fm == declared_resolved else 0
+        is_common = 1 if fm in (DEFAULT_FORMATION, "4-2-2-2", "4-1-2-3", "4-1-4-1", "4-2-2-1-1") else 0
+        scored.append(((exact_overlap, alias_overlap, is_declared, is_common), fm))
+
+    scored.sort(key=lambda x: x[0], reverse=True)
+    best_score, best_fm = scored[0]
+    if declared_resolved is not None:
+        dec_exact = next((sc[0] for sc, fm in scored if fm == declared_resolved), -1)
+        if best_score[0] - dec_exact <= 1:
+            return declared_resolved
+    return best_fm
+
+
+def _is_salary_suspect(players: Sequence[dict[str, Any]]) -> bool:
+    """Detect hallucinated repeated salaries (e.g. all 33s) or impossible cap sums."""
+    sals = [s for p in players if isinstance(p, dict) and (s := _parse_screenshot_int(p.get("salary"))) is not None]
+    if len(sals) >= 6:
+        top_count = Counter(sals).most_common(1)[0][1]
+        if top_count >= max(6, int(len(sals) * 0.6)):
+            return True
+    if len(sals) >= 10 and sum(sals) > SALARY_CAP + 13:
+        return True
+    return False
+
+
+def _load_candidate_team_tags(conn: sqlite3.Connection, spids: Sequence[int]) -> dict[int, tuple[set[str], str | None]]:
+    uniq = sorted({int(sp) for sp in spids if sp is not None})
+    if not uniq:
+        return {}
+    marks = ",".join("?" * len(uniq))
+    out: dict[int, tuple[set[str], str | None]] = {}
+    try:
+        for sp, clubs_raw, nation in conn.execute(
+            f"SELECT spid, clubs, nation FROM card_detail WHERE spid IN ({marks})",
+            uniq,
+        ):
+            out[int(sp)] = (set(_parse_club_names(clubs_raw)), str(nation) if nation else None)
+    except sqlite3.OperationalError:
+        pass
+    return out
+
+
+def match_screenshot_player(
+    conn: sqlite3.Connection,
+    item: dict[str, Any],
+    *,
+    live_cache: LiveCardCache | None = None,
+    salary_suspect: bool = False,
+    dominant_clubs: set[str] | None = None,
+    dominant_nations: set[str] | None = None,
+    allow_meta_spid: bool = True,
+) -> dict[str, Any]:
+    """Resolve one screenshot-extracted player dict against local card DB (plus Jamo fuzzy & meta_spid)."""
+    raw_name = str(item.get("name") or "").strip()
+    season_q = str(item.get("season") or "").strip()
+    ext_sal = _parse_screenshot_int(item.get("salary"))
+    ext_grade = _parse_screenshot_int(item.get("grade"))
+    ext_ovr = _parse_screenshot_int(item.get("ovr"))
+
+    compact = re.sub(r"\s+", "", raw_name).lower()
+    if not compact:
+        return {"card": None, "ambiguous": False, "candidates": [], "confidence": "none"}
+
+    def _query(pattern: str) -> list[tuple[int, str, int | None, str | None, str | None, int | None, int | None, int | None]]:
+        try:
+            raw = conn.execute(
+                "SELECT c.spid, c.name, c.season_id, c.season_code, s.class_name, c.salary, c.ovr, c.rating_count"
+                " FROM card c LEFT JOIN meta_season s ON s.season_id = c.season_id"
+                " WHERE REPLACE(LOWER(c.name), ' ', '') LIKE ?",
+                (f"%{pattern}%",),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return []
+        return [(int(r[0]), str(r[1]), r[2], r[3], r[4], r[5], r[6], r[7]) for r in raw]
+
+    jamo_dist_map: dict[str, int] = {}
+    used_fuzzy = False
+    rows = _query(compact)
+    if not rows and " " in raw_name:
+        last_tok = re.sub(r"\s+", "", raw_name.split()[-1]).lower()
+        if len(last_tok) >= 2:
+            rows = _query(last_tok)
+    if not rows and len(compact) >= 2:
+        try:
+            names = [str(r[0]) for r in conn.execute("SELECT DISTINCT name FROM card WHERE name IS NOT NULL") if r[0]]
+        except sqlite3.OperationalError:
+            names = []
+        matched_names: list[str] = []
+        for nm in names:
+            jdist = _jamo_match_score(raw_name, nm)
+            if jdist is not None:
+                matched_names.append(nm)
+                jamo_dist_map[nm] = jdist
+            elif any(_typo_close(compact, re.sub(r"\s+", "", w).lower()) for w in (nm, *nm.split())):
+                matched_names.append(nm)
+                jamo_dist_map[nm] = 2
+        if matched_names:
+            used_fuzzy = True
+            marks = ",".join("?" * len(matched_names))
+            try:
+                raw = conn.execute(
+                    "SELECT c.spid, c.name, c.season_id, c.season_code, s.class_name, c.salary, c.ovr, c.rating_count"
+                    " FROM card c LEFT JOIN meta_season s ON s.season_id = c.season_id"
+                    f" WHERE c.name IN ({marks})",
+                    matched_names,
+                ).fetchall()
+                rows = [(int(r[0]), str(r[1]), r[2], r[3], r[4], r[5], r[6], r[7]) for r in raw]
+            except sqlite3.OperationalError:
+                rows = []
+
+    norm_q = _norm_season(season_q)
+    want_exact = _expand_season_keys(season_q)
+    want_alias = {_norm_season(x) for x in _SCREENSHOT_SEASON_ALIASES.get(norm_q, ())} | want_exact
+
+    if allow_meta_spid:
+        known_spids = {r[0] for r in rows}
+        canonical_names = sorted({r[1] for r in rows})[:5]
+        extra_meta: list[tuple[int, str, int | None, str | None, str | None, int | None, int | None, int | None]] = []
+        try:
+            if canonical_names:
+                marks = ",".join("?" * len(canonical_names))
+                mrows = conn.execute(
+                    "SELECT sp.sp_id, sp.name, sp.sp_id / 1000000, ss.class_name"
+                    " FROM meta_spid sp LEFT JOIN meta_season ss ON ss.season_id = sp.sp_id / 1000000"
+                    f" WHERE sp.name IN ({marks})",
+                    canonical_names,
+                ).fetchall()
+            else:
+                search_pat = re.sub(r"\s+", "", _INITIAL_PREFIX_RE.sub("", raw_name)).lower() or compact
+                mrows = conn.execute(
+                    "SELECT sp.sp_id, sp.name, sp.sp_id / 1000000, ss.class_name"
+                    " FROM meta_spid sp LEFT JOIN meta_season ss ON ss.season_id = sp.sp_id / 1000000"
+                    " WHERE REPLACE(LOWER(sp.name), ' ', '') LIKE ? LIMIT 25",
+                    (f"%{search_pat}%",),
+                ).fetchall()
+            for sp, nm, sid, cname in mrows:
+                if int(sp) in known_spids:
+                    continue
+                short = (cname or "").partition(" (")[0].strip()
+                extra_meta.append((int(sp), str(nm), int(sid) if sid is not None else None, short, cname, None, None, 0))
+        except sqlite3.OperationalError:
+            extra_meta = []
+        rows.extend(extra_meta)
+
+    if not rows:
+        if live_cache is not None:
+            for cand_season in ([_canonical_season_for_live(season_q), season_q] if season_q else [""]):
+                sp = live_cache.find_best_spid(raw_name, cand_season)
+                if sp is not None:
+                    enr = enrich_cards(conn, [sp], live_cache=live_cache).get(sp)
+                    if enr:
+                        return {"card": enr, "ambiguous": False, "candidates": [enr], "confidence": "weak", "name_tier": 1}
+        return {"card": None, "ambiguous": False, "candidates": [], "confidence": "none"}
+
+    team_tags = _load_candidate_team_tags(conn, [r[0] for r in rows[:40]])
+    est_boost = OVR_INCREASE_VALUE.get(max(1, min(13, ext_grade or 8)), 0) + 4
+    dom_clubs = dominant_clubs or set()
+    dom_nations = dominant_nations or set()
+
+    scored: list[tuple[tuple[Any, ...], tuple[int, str, int | None, str | None, str | None, int | None, int | None, int | None]]] = []
+    for r in rows:
+        spid, nm, sid, scode, cname, sal, ovr, rcnt = r
+        jdist = jamo_dist_map.get(nm) if used_fuzzy else (0 if _name_hit(raw_name, nm) else (_jamo_match_score(raw_name, nm) or 1))
+        name_tier = 2 if (not used_fuzzy and _name_hit(raw_name, nm)) else (1 if not used_fuzzy else 0)
+        jamo_pen = int(jdist) if jdist is not None else 3
+        sal_match = 1 if (not salary_suspect and ext_sal is not None and sal == ext_sal) else 0
+        sal_diff = abs((sal or 0) - ext_sal) if (ext_sal is not None and sal is not None) else 99
+        sc_n = _norm_season(scode)
+        cn_n = _norm_season((cname or "").partition(" (")[0])
+        tags = {t for t in (sc_n, cn_n) if t}
+        if want_exact and (want_exact & tags):
+            season_tier = 2
+        elif want_alias and ((want_alias & tags) or (norm_q and any(t.startswith(norm_q) or norm_q.startswith(t) for t in tags))):
+            season_tier = 1
+        else:
+            season_tier = 0
+        clubs, nation = team_tags.get(spid, (set(), None))
+        tc_match = 1 if ((dom_clubs and (clubs & dom_clubs)) or (dom_nations and nation in dom_nations)) else 0
+        ovr_penalty = min(40, abs((ext_ovr - ovr) - est_boost)) if (ext_ovr is not None and ovr is not None) else 18
+        if salary_suspect:
+            ovr_bucket = 0 if ovr_penalty <= 6 else (1 if ovr_penalty <= 12 else 2)
+            score_key: tuple[Any, ...] = (
+                tc_match, season_tier, name_tier, -ovr_bucket, -jamo_pen, -ovr_penalty,
+                1 if (ext_sal is not None and sal == ext_sal) else 0, int(rcnt or 0), int(ovr or 0), int(spid),
+            )
+        else:
+            score_key = (
+                sal_match, season_tier, tc_match, name_tier, -jamo_pen, -ovr_penalty,
+                -sal_diff, int(rcnt or 0), int(ovr or 0), int(spid),
+            )
+        scored.append((score_key, r))
+
+    scored.sort(key=lambda x: x[0], reverse=True)
+    best_key, best_row = scored[0]
+    if salary_suspect:
+        pool = scored[:4]
+        ambiguous = len(scored) > 1 and (best_key[1] < 2 or sum(1 for k, _ in scored if k[:3] == best_key[:3]) > 1)
+    else:
+        same_sal_tier = [r for k, r in scored if k[0] == best_key[0]] if best_key[0] == 1 else [r for _, r in scored]
+        tied_top = [r for k, r in scored if k[:3] == best_key[:3]]
+        ambiguous = len(same_sal_tier) > 1 and (len(tied_top) > 1 or (best_key[0] == 0 and best_key[1] < 2))
+        pool = [(k, r) for k, r in scored if r in same_sal_tier][:4]
+
+    top_spids = [r[0] for _, r in pool]
+    enriched = enrich_cards(conn, top_spids, live_cache=live_cache)
+    best_card = enriched.get(best_row[0])
+    candidates = [enriched[sp] for sp in top_spids if sp in enriched]
+
+    best_sal_match = best_key[6] if salary_suspect else best_key[0]
+    best_season_tier = best_key[1]
+    best_name_tier = best_key[2] if salary_suspect else best_key[3]
+    strong = (best_name_tier == 2 and (best_sal_match == 1 or best_season_tier >= 1) and not ambiguous)
+    return {
+        "card": best_card,
+        "ambiguous": ambiguous and len(candidates) > 1,
+        "candidates": candidates,
+        "confidence": "strong" if strong else "weak",
+        "name_tier": best_name_tier,
+        "season_tier": best_season_tier,
+        "sal_match": best_sal_match,
+    }
+
+
+def _rescue_with_club_pool(
+    conn: sqlite3.Connection,
+    club_rows: list[tuple[int, str, int | None, str | None, str | None, int | None, int | None, int | None, dict[str, int]]],
+    item: dict[str, Any],
+    *,
+    salary_suspect: bool = False,
+    live_cache: LiveCardCache | None = None,
+) -> dict[str, Any] | None:
+    """Rescue badly OCR'd or name-occluded cards using dominant club + salary/season/OVR/position."""
+    if not club_rows:
+        return None
+    raw_name = str(item.get("name") or "").strip()
+    season_q = str(item.get("season") or "").strip()
+    pos = str(item.get("pos") or "").strip().upper()
+    ext_sal = _parse_screenshot_int(item.get("salary"))
+    ext_grade = _parse_screenshot_int(item.get("grade"))
+    ext_ovr = _parse_screenshot_int(item.get("ovr"))
+    est_boost = OVR_INCREASE_VALUE.get(max(1, min(13, ext_grade or 8)), 0) + 4
+
+    norm_q = _norm_season(season_q)
+    want_exact = _expand_season_keys(season_q)
+    want_alias = {_norm_season(x) for x in _SCREENSHOT_SEASON_ALIASES.get(norm_q, ())} | want_exact
+    sim_pos = set(_SIMILAR_POSITIONS.get(pos, ())) | {pos, POSITION_ALIASES.get(pos, pos)}
+
+    cands: list[tuple[tuple[Any, ...], tuple[int, str, int | None, str | None, str | None, int | None, int | None, int | None]]] = []
+    for spid, nm, sid, scode, cname, sal, ovr, rcnt, pos_map in club_rows:
+        row_t = (spid, nm, sid, scode, cname, sal, ovr, rcnt)
+        sal_match = 1 if (not salary_suspect and ext_sal is not None and sal == ext_sal) else 0
+        sal_diff = abs((sal or 0) - ext_sal) if (ext_sal is not None and sal is not None) else 99
+        sc_n = _norm_season(scode)
+        cn_n = _norm_season((cname or "").partition(" (")[0])
+        tags = {t for t in (sc_n, cn_n) if t}
+        if want_exact and (want_exact & tags):
+            season_tier = 2
+        elif want_alias and ((want_alias & tags) or (norm_q and any(t.startswith(norm_q) or norm_q.startswith(t) for t in tags))):
+            season_tier = 1
+        else:
+            season_tier = 0
+        pos_hit = 1 if (pos and (set(pos_map.keys()) & sim_pos)) else 0
+        ovr_pen = min(40, abs((ext_ovr - ovr) - est_boost)) if (ext_ovr is not None and ovr is not None) else 20
+
+        if raw_name:
+            jdist = _jamo_match_score(raw_name, nm, loose=True)
+            surname_hit = 1 if (_to_jamo(raw_name.split()[-1])[:2] and _to_jamo(raw_name.split()[-1])[:2] in _to_jamo(nm)) else 0
+            if jdist is None and not (surname_hit and (sal_match or season_tier >= 1) and pos_hit):
+                continue
+            j_pen = int(jdist) if jdist is not None else 4
+            key: tuple[Any, ...] = (sal_match, season_tier, 1 if jdist is not None else 0, pos_hit, -j_pen, -ovr_pen, -sal_diff, int(ovr or 0), spid)
+        else:
+            if not pos_hit or (ext_sal is None and ext_ovr is None):
+                continue
+            if not salary_suspect and ext_sal is not None and sal_diff > 2:
+                continue
+            if ext_ovr is not None and ovr_pen > 10:
+                continue
+            key = (sal_match, season_tier, pos_hit, -ovr_pen, -sal_diff, int(rcnt or 0), int(ovr or 0), spid)
+        cands.append((key, row_t))
+
+    if not cands:
+        return None
+    cands.sort(key=lambda x: x[0], reverse=True)
+    top_spids = [r[0] for _, r in cands[:4]]
+    enriched = enrich_cards(conn, top_spids, live_cache=live_cache)
+    cards = [enriched[sp] for sp in top_spids if sp in enriched]
+    if not cards:
+        return None
+    return {
+        "card": cards[0],
+        "ambiguous": (not raw_name and len(cards) > 1) or len(cards) > 1,
+        "candidates": cards,
+        "confidence": "rescued",
+        "name_tier": 0,
+        "season_tier": cands[0][0][1],
+        "sal_match": cands[0][0][0],
+    }
+
+
+def _screenshot_card_from_live_hit(live_card: dict[str, Any], live_spids: dict[int, dict[str, Any]]) -> dict[str, Any] | None:
+    sp = live_card.get("sp_id")
+    return live_spids.get(int(sp)) if sp is not None else None
+
+
+def build_squad_from_screenshot(
+    conn: sqlite3.Connection,
+    parsed: dict[str, Any],
+    *,
+    mode: str = "official",
+    live_cache: LiveCardCache | None = None,
+    allow_live: bool = False,
+    db_lock: Any = None,
+) -> dict[str, Any]:
+    """Assemble a full normalized SquadMakerState from vision JSON with Jamo fuzzy, formation inference & team-color rescue."""
+    clean_mode = "manager" if mode == "manager" else "official"
+    raw_players = [p for p in (parsed.get("players") if isinstance(parsed.get("players"), list) else [])[:11] if isinstance(p, dict)]
+    salary_suspect = _is_salary_suspect(raw_players)
+    fm = infer_formation_from_positions([p.get("pos") for p in raw_players], parsed.get("formation"))
+    _, templates = formation_slots(fm, strict=False)
+
+    # Pass 1: initial DB lookup per slot under db_lock
+    pass1_results: list[dict[str, Any]] = []
+    with (db_lock or nullcontext()):
+        for item in raw_players:
+            res = match_screenshot_player(conn, item, live_cache=live_cache, salary_suspect=salary_suspect)
+            pass1_results.append(res)
+
+        club_counts: Counter[str] = Counter()
+        nation_counts: Counter[str] = Counter()
+        for item, res in zip(raw_players, pass1_results):
+            c = res.get("card")
+            if c and str(item.get("name") or "").strip() and (res.get("name_tier", 0) >= 1 or not res.get("ambiguous")):
+                for cl in c.get("clubs") or ():
+                    club_counts[cl] += 1
+                if c.get("nation"):
+                    nation_counts[c["nation"]] += 1
+
+        dominant_clubs = {c for c, cnt in club_counts.most_common(2) if cnt >= 3}
+        dominant_nations = {n for n, cnt in nation_counts.most_common(2) if cnt >= 4}
+
+        # Pass 2: team-color rescue for weak/ambiguous/unmatched/occluded slots
+        if dominant_clubs or dominant_nations:
+            club_pool: list[tuple[int, str, int | None, str | None, str | None, int | None, int | None, int | None, dict[str, int]]] = []
+            if dominant_clubs:
+                primary_club = next(iter(dominant_clubs))
+                try:
+                    raw_pool = conn.execute(
+                        "SELECT c.spid, c.name, c.season_id, c.season_code, s.class_name, c.salary, c.ovr, c.rating_count, cd.positions"
+                        " FROM card c JOIN card_detail cd ON cd.spid = c.spid LEFT JOIN meta_season s ON s.season_id = c.season_id"
+                        " WHERE cd.clubs LIKE ? ORDER BY COALESCE(c.ovr, 0) DESC LIMIT 220",
+                        (f"%{primary_club}%",),
+                    ).fetchall()
+                    for r in raw_pool:
+                        club_pool.append((int(r[0]), str(r[1]), r[2], r[3], r[4], r[5], r[6], r[7], _parse_positions(r[8])))
+                except sqlite3.OperationalError:
+                    club_pool = []
+
+            for idx, (item, prev_res) in enumerate(zip(raw_players, pass1_results)):
+                if prev_res.get("confidence") == "strong":
+                    continue
+                has_name = bool(str(item.get("name") or "").strip())
+                if has_name:
+                    re_res = match_screenshot_player(
+                        conn,
+                        item,
+                        live_cache=live_cache,
+                        salary_suspect=salary_suspect,
+                        dominant_clubs=dominant_clubs,
+                        dominant_nations=dominant_nations,
+                    )
+                    prev_card = prev_res.get("card")
+                    if prev_card is None or salary_suspect or prev_res.get("ambiguous"):
+                        if re_res.get("card") is not None:
+                            pass1_results[idx] = re_res
+                    if pass1_results[idx].get("card") is None or (pass1_results[idx].get("name_tier", 0) == 0 and pass1_results[idx].get("season_tier", 0) == 0):
+                        rescued = _rescue_with_club_pool(conn, club_pool, item, salary_suspect=salary_suspect, live_cache=live_cache)
+                        if rescued and rescued.get("card"):
+                            pass1_results[idx] = rescued
+                elif dominant_clubs and club_pool:
+                    rescued = _rescue_with_club_pool(conn, club_pool, item, salary_suspect=salary_suspect, live_cache=live_cache)
+                    if rescued and rescued.get("card"):
+                        pass1_results[idx] = rescued
+
+    # Pass 3 (optional): live datacenter lookup OUTSIDE db_lock for up to 3 unmatched/missing-card slots
+    if allow_live:
+        live_left = 3
+        for idx, (item, prev_res) in enumerate(zip(raw_players, pass1_results)):
+            if live_left <= 0:
+                break
+            raw_name = str(item.get("name") or "").strip()
+            season_q = str(item.get("season") or "").strip()
+            needs_live = prev_res.get("card") is None or (
+                prev_res.get("season_tier", 0) == 0 and bool(season_q) and not salary_suspect and prev_res.get("sal_match", 0) == 0
+            )
+            if not raw_name or not needs_live:
+                continue
+            live_left -= 1
+            search_q = raw_name.split()[-1] if " " in raw_name else raw_name
+            canon_sea = _canonical_season_for_live(season_q) if season_q else ""
+            try:
+                hits = search_datacenter_live(
+                    conn,
+                    q=search_q,
+                    season=canon_sea,
+                    limit=6,
+                    db_lock=db_lock,
+                    live_cache=live_cache,
+                )
+                if not hits and canon_sea:
+                    hits = search_datacenter_live(conn, q=search_q, season="", limit=6, db_lock=db_lock, live_cache=live_cache)
+            except Exception as exc:
+                log.debug("screenshot live card fallback failed (%s): %s", raw_name, exc)
+                hits = []
+            if hits:
+                spids = [int(h["sp_id"]) for h in hits if h.get("sp_id") is not None]
+                with (db_lock or nullcontext()):
+                    enr_map = enrich_cards(conn, spids, live_cache=live_cache)
+                best_hit = enr_map.get(spids[0]) if spids else None
+                if best_hit:
+                    pass1_results[idx] = {
+                        "card": best_hit,
+                        "ambiguous": len(spids) > 1,
+                        "candidates": [enr_map[sp] for sp in spids[:4] if sp in enr_map],
+                        "confidence": "live",
+                        "name_tier": 1,
+                        "season_tier": 1,
+                        "sal_match": 1 if best_hit.get("salary") == _parse_screenshot_int(item.get("salary")) else 0,
+                    }
+
+    # Finalize squad state
+    with (db_lock or nullcontext()):
+        slots = [{**tpl, "player": None} for tpl in templates]
+        subs = [{"index": i, "player": None} for i in range(BENCH_COUNT)]
+        used_indices: set[int] = set()
+        matched_count = 0
+        ambiguous: list[dict[str, Any]] = []
+        unmatched: list[str] = []
+
+        for item, match_res in zip(raw_players, pass1_results):
+            name = str(item.get("name") or "").strip()
+            pos = str(item.get("pos") or "").strip().upper()
+            card_info = match_res.get("card")
+            if not card_info:
+                if name:
+                    unmatched.append(name)
+                continue
+
+            role = pos or str(card_info.get("main_position") or "")
+            target_idx = _pick_partial_slot(slots, role, used_indices)
+            if target_idx is None:
+                continue
+
+            ext_grade = _parse_screenshot_int(item.get("grade"))
+            grade = max(1, min(13, ext_grade)) if ext_grade is not None else _pick_default_grade(card_info)
+            tpl = slots[target_idx]
+            _clear_duplicate_pid(slots, subs, int(card_info["pid"]), keep_starter_idx=target_idx)
+            mat = materialize_card(card_info, grade=grade, slot_pos=tpl["slot"], code=tpl["code"])
+            slots[target_idx]["player"] = mat
+            used_indices.add(target_idx)
+            matched_count += 1
+
+            if match_res.get("ambiguous"):
+                cands = []
+                for c in match_res.get("candidates") or []:
+                    c_mat = materialize_card(c, grade=grade, slot_pos=tpl["slot"], code=tpl["code"])
+                    cands.append({
+                        "sp_id": c_mat["sp_id"],
+                        "name": c_mat["name"],
+                        "season": c_mat.get("season") or "",
+                        "season_img": c_mat.get("season_img"),
+                        "salary": c_mat.get("salary"),
+                        "ovr": c_mat.get("ovr"),
+                        "grade": grade,
+                        "price": c_mat.get("price"),
+                        "price_text": c_mat.get("price"),
+                        "player": c_mat,
+                    })
+                if len(cands) > 1:
+                    ambiguous.append({
+                        "slot_index": target_idx,
+                        "slot": tpl["slot"],
+                        "chosen_spid": mat["sp_id"],
+                        "extracted": {"name": name or "(가려진 선수)", "season": item.get("season"), "salary": item.get("salary")},
+                        "candidates": cands,
+                    })
+
+        final_state = _finalize_state(
+            conn,
+            title="스크린샷 스쿼드",
+            formation=fm,
+            mode=clean_mode,
+            adap=DEFAULT_ADAP,
+            selected_aff=None,
+            selected_rel=None,
+            team_tactics=dict(DEFAULT_TEAM_TACTICS),
+            slots=slots,
+            subs=subs,
+        )
+    return {
+        "squad_state": final_state,
+        "formation": final_state["formation"],
+        "matched_count": matched_count,
+        "total_extracted": len([p for p in raw_players if str(p.get("name") or "").strip() or p.get("pos")]),
+        "ambiguous": ambiguous,
+        "unmatched": unmatched,
+        "salary_suspect": salary_suspect,
+        "inferred_formation": fm,
+    }

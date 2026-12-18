@@ -10,6 +10,7 @@ import { botAvatar as eyeTracker } from "/static/bot-avatar.js"; // 챗봇 칸 �
 import { renderMarkdown } from "/static/md.js"; // 답의 마크다운 표시
 import { mountGooMenu } from "/static/goo-menu.js"; // 입력창 + → @ 내 팀 · # 스쿼드 피드 · > 보고 있는 화면
 import { mountWordRoll } from "/static/word-roll.js";
+import { mountFileDrop } from "/static/file-drop.js";
 import { mountSquadValueFilter, formatSvRange } from "/static/range-slider.js";
 import { mountSidebar } from "/static/sidebar.js";
 import { mountRecordView } from "/static/record-view.js";
@@ -123,6 +124,8 @@ let team = null; // 붙인 팀 { view, mention, label }
 let viewTag = null; // > 로 붙인 왼쪽 화면 { ...view_context, tagLabel }
 let playerTags = []; // 클릭으로 첨부한 선수 [{ _key, label, ...AttachedPlayer }]
 const renderedPlayerChipKeys = new Set();
+const briefingCache = { official: null, manager: null };
+const briefingReq = { official: null, manager: null };
 const distKey = (rm = rankMode) => {
   const st = modeState[rm];
   return `${rm}|${st.mode}|${st.svMin ?? ""}-${st.svMax ?? ""}`;
@@ -161,6 +164,80 @@ function markSelected(rm = rankMode) {
   } else {
     example.textContent = st.selected ? `${prefix}${plain(st.selected)} 스쿼드 짜줘.` : `${prefix}랭커들이 많이 쓰는 팀컬러를 알려 줘.`;
   }
+}
+
+// 오늘의 메타 탭: 공식경기·감독모드 3줄 브리핑을 분포 자리에 함께 보여 준다
+function renderMetaBriefing() {
+  const box = $("meta-briefing");
+  if (!box) return;
+  const groups = [["official", "공식경기"], ["manager", "감독모드"]].map(([rm, label]) => {
+    const data = briefingCache[rm];
+    const list = el("div", { class: "mb-list" });
+    if (!data) list.append(el("p", { class: "stat", text: "불러오는 중…" }));
+    else if (!data.lines?.length) list.append(el("p", { class: "stat", text: "아직 브리핑이 없어요." }));
+    for (const item of data?.lines || []) {
+      const go = el("span", { class: "mb-go", text: "→" });
+      go.setAttribute("aria-hidden", "true");
+      const row = el("button", { type: "button", class: "mb-row" },
+        el("span", { class: "mb-tag", text: item.tag || "메타" }),
+        el("span", { class: "mb-text", text: item.text || "" }),
+        go);
+      row.addEventListener("click", () => {
+        const act = item.action || {};
+        recordFeature("meta_briefing_click");
+        if ((act.type === "formation" || act.type === "team_color") && act.value) {
+          showSquad(null);
+          showComparison(null);
+          setMetaTab(false);
+          showDistribution(rm, act.type === "formation" ? "formation" : "team", null, null, act.value);
+        } else if (act.type === "chat" && act.prompt) {
+          if (NARROW.matches) document.querySelector(".side")?.scrollIntoView({ behavior: "smooth", block: "start" });
+          const m = $("msg"); // 바로 보내지 않고 입력창에 적어 둔다 (고쳐서 보내게)
+          m.value = act.prompt;
+          m.dispatchEvent(new Event("input"));
+          m.focus({ preventScroll: NARROW.matches });
+        }
+      });
+      list.append(row);
+    }
+    return el("div", { class: "mb-group" }, el("h3", { class: "mb-title", text: label }), list);
+  });
+  box.replaceChildren(...groups);
+}
+
+let metaTabOpen = false;
+function setMetaTab(open) {
+  metaTabOpen = open;
+  const metaTab = $("tab-meta");
+  metaTab.setAttribute("aria-selected", String(open));
+  metaTab.tabIndex = open ? 0 : -1;
+  for (const tab of rankTabs) {
+    const active = !open && tab.dataset.mode === rankMode;
+    tab.setAttribute("aria-selected", String(active));
+    tab.tabIndex = active ? 0 : -1;
+    $(`dist-${tab.dataset.mode}`).hidden = open || tab.dataset.mode !== rankMode;
+  }
+  $("meta-briefing").hidden = !open;
+  if (open) {
+    renderMetaBriefing();
+    loadMetaBriefing("official");
+    loadMetaBriefing("manager");
+  }
+}
+
+function loadMetaBriefing(rm = rankMode) {
+  if (briefingCache[rm]) return Promise.resolve(briefingCache[rm]);
+  if (briefingReq[rm]) return briefingReq[rm];
+  const req = api("/api/meta-briefing?mode=" + encodeURIComponent(rm))
+    .then((d) => {
+      briefingCache[rm] = d;
+      renderMetaBriefing();
+      return d;
+    })
+    .catch(() => null)
+    .finally(() => { briefingReq[rm] = null; });
+  briefingReq[rm] = req;
+  return req;
 }
 
 function highlightDistRow(rm, key) {
@@ -425,8 +502,9 @@ function openPlayerMenu(anchor, rawPlayer, rawTeamCtx) {
     subBits.length ? el("div", { class: "pm-sub", text: subBits.join(" · ") }) : null);
   const attachBtn = el("button", { type: "button", role: "menuitem", text: "선수 첨부" });
   const copyBtn = el("button", { type: "button", role: "menuitem", text: "선수명 복사" });
+  const detailBtn = norm.sp_id ? el("button", { type: "button", role: "menuitem", text: "선수 상세" }) : null;
   menu.className = "who-menu player-menu";
-  menu.replaceChildren(head, attachBtn, copyBtn);
+  menu.replaceChildren(...[head, detailBtn, attachBtn, copyBtn].filter(Boolean));
 
   activePlayerAnchor = anchor;
   anchor.classList.add("menu-open");
@@ -472,6 +550,10 @@ function openPlayerMenu(anchor, rawPlayer, rawTeamCtx) {
     attachBtn.textContent = "첨부됨 ✓";
     menu.classList.add("done");
     playerMenuCloseTimer = setTimeout(close, 420);
+  });
+  detailBtn?.addEventListener("click", () => {
+    close();
+    loadSquadMaker().then((v) => v.openPlayerDetail(norm.sp_id, norm.grade)).catch(() => {});
   });
   copyBtn.addEventListener("click", async () => {
     const copyName = [norm.season, norm.name].filter(Boolean).join(" ");
@@ -1095,7 +1177,7 @@ async function attachRankerTeam(nickname, rm, btn, { circle } = {}) {
     recordFeature("team_attach");
     sessionId = data.session_id;
     const mentionText = data.mode === "manager" ? `${data.mention} (감독모드)` : data.mention;
-    team = { view: data.view, mention: mentionText, label: data.label + (data.old ? " (30일 넘은 경기)" : "") };
+    team = { view: data.view, mention: mentionText, nickname: data.nickname || nickname, mode: data.mode || rm, label: data.label + (data.old ? " (30일 넘은 경기)" : "") };
     showTeam();
     $("msg").focus();
     btn.title = "";
@@ -1126,6 +1208,74 @@ async function sendToSquadMaker(nickname, rm, btn, { circle } = {}) {
   lb.done("보냄", { iconOnly: true });
   setNavView("squad-maker");
   return true;
+}
+
+let coachingBusy = false;
+async function requestCoachCoaching(nickname, rm = "official", btn = null) {
+  if (!nickname || inflight || coachingBusy) return false;
+  coachingBusy = true;
+  recordFeature("record_ai_coaching");
+  const sameAttached = Boolean(
+    team &&
+    team.nickname &&
+    team.nickname.toLowerCase() === nickname.toLowerCase() &&
+    team.mode === rm
+  );
+  const lb = !sameAttached && btn ? loadingButton(btn) : null;
+  if (lb && !lb.start()) {
+    coachingBusy = false;
+    return false;
+  }
+  try {
+    if (!sameAttached) {
+      try {
+        const res = await fetch("/api/team", {
+          method: "POST",
+          headers: headers(),
+          body: JSON.stringify({ nickname, session_id: sessionId, mode: rm }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok && res.status === 401 && beta) rejectedKey(data.detail);
+        if (res.ok) {
+          recordFeature("team_attach");
+          sessionId = data.session_id;
+          const mentionText = data.mode === "manager" ? `${data.mention} (감독모드)` : data.mention;
+          team = {
+            view: data.view,
+            mention: mentionText,
+            nickname: data.nickname || nickname,
+            mode: data.mode || rm,
+            label: data.label + (data.old ? " (30일 넘은 경기)" : ""),
+          };
+          showTeam();
+          lb?.done("입력창에 담음", { iconOnly: true });
+        } else {
+          if (team) {
+            if (sessionId) fetch("/api/team?session_id=" + encodeURIComponent(sessionId), { method: "DELETE", headers: headers() }).catch(() => {});
+            team = null;
+            showTeam();
+          }
+          lb?.done("입력창에 담음", { iconOnly: true });
+        }
+      } catch {
+        lb?.done("입력창에 담음", { iconOnly: true });
+      }
+    }
+    attachViewTag();
+    const modeLabel = rm === "manager" ? "감독모드" : "공식경기";
+    const prompt = `${nickname} 구단주의 최근 ${modeLabel} 전적·포메이션·플레이스타일을 분석해서 강점과 보완할 약점·추천 개선 포인트를 코칭해 줘.`;
+    if (NARROW.matches) document.querySelector(".side")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    const m = $("msg"); // 바로 보내지 않고 입력창에 적어 둔다 (엔터는 사용자가 누르게)
+    if (m) {
+      m.value = prompt;
+      m.dispatchEvent(new Event("input"));
+      m.focus({ preventScroll: NARROW.matches });
+      m.setSelectionRange(m.value.length, m.value.length);
+    }
+    return true;
+  } finally {
+    coachingBusy = false;
+  }
 }
 
 async function showDetail(name, rm = rankMode, { closePanels = true } = {}) {
@@ -1292,10 +1442,12 @@ const tc = (a) => (a.team_color ? a.team_color + " " : "");
 const TOOL_STATUS = {
   escalate: () => "공개 웹에서 FC온라인 자료를 조사하고 있어요…",
   resolve_terms: () => "팀컬러·포지션 이름을 확인하고 있어요…",
+  get_site_guide: () => "FCLM 사이트 안내를 확인하고 있어요…",
   list_available_data: () => "수집된 데이터 범위를 확인하고 있어요…",
   list_formations: (a) => `${tc(a)}포메이션 사용률을 세고 있어요…`,
   search_players: () => "데이터센터에서 조건에 맞는 선수를 찾고 있어요…",
   get_card_reviews: (a) => `${a.season ? a.season + " " : ""}${a.player || "선수"} 후기를 모으고 있어요…`,
+  get_official_info: (a) => (a.category === "훈련코치·특성" ? "포지션별 인기 훈련코치·특성을 확인하고 있어요…" : `넥슨 공식 ${a.category || "자료"}를 찾아보고 있어요…`),
   recommend_players: (a) => `${tc(a)}랭커들이 쓰는 선수를 추리고 있어요…`,
   recommend_squad: (a) => `${tc(a)}예산에 맞춰 스쿼드를 짜고 있어요…`,
   squad_candidates: (a) => `${tc(a)}자리별 후보와 기록을 모으고 있어요…`,
@@ -1966,6 +2118,7 @@ const teamModePills = mountPills($("team-mode"), [{ value: "official", label: "�
 });
 const teamInput = mountSpringInput($("team-name"));
 function openTeamBox(mark = "@") {
+  closeScreenshotBox({ focus: false });
   teamMark = mark;
   $("team-box").hidden = false; $("team-hint").textContent = ""; $("team-hint").className = "hint";
   if (mark === "@") {
@@ -2010,7 +2163,12 @@ async function loadTeam() {
     recordFeature("team_attach");
     sessionId = data.session_id;
     const mentionText = data.mode === "manager" ? `${data.mention} (감독모드)` : data.mention;
-    team = { view: data.view, mention: mentionText, label: data.label + (data.old ? " (30일 넘은 경기)" : "") };
+    team = {
+      view: data.view,
+      mention: mentionText,
+      ...(teamMark === "@" ? { nickname: data.nickname || value, mode: data.mode || teamMode } : {}),
+      label: data.label + (data.old ? " (30일 넘은 경기)" : ""),
+    };
     await teamInput.success();
     closeTeamBox();
   } catch {
@@ -2056,12 +2214,310 @@ $("msg").addEventListener("input", () => {
   else if (v === ">") { $("msg").value = ""; attachViewTag(); }
 });
 $("msg").addEventListener("input", updateSendButton);
+let screenshotEnabled = false;
+const screenshotListeners = new Set();
+const buildMainGooActions = () => {
+  const actions = [
+    { mark: "@", label: "구단주명으로 스쿼드 가져오기", run: () => openTeamBox("@") },
+    { mark: "#", label: "스쿼드 피드 ID로 스쿼드 가져오기", run: () => openTeamBox("#") },
+    { mark: ">", label: "보고 있는 화면 연결", run: () => attachViewTag() },
+  ];
+  if (screenshotEnabled) {
+    actions.push({
+      mark: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block;margin:auto"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.5"/><path d="m21 16-5-5-4 4-2-2-7 7"/></svg>',
+      label: "스크린샷으로 스쿼드 가져오기",
+      run: () => openScreenshotBox(),
+    });
+  }
+  return actions;
+};
 // 입력창의 + (구 메뉴): @·#·>를 몰라도 팀·화면 연결을 찾을 수 있게
-const gooMenu = mountGooMenu($("goo"), [
-  { mark: "@", label: "구단주명으로 스쿼드 가져오기", run: () => openTeamBox("@") },
-  { mark: "#", label: "스쿼드 피드 ID로 스쿼드 가져오기", run: () => openTeamBox("#") },
-  { mark: ">", label: "보고 있는 화면 연결", run: () => attachViewTag() },
-]);
+let gooMenu = mountGooMenu($("goo"), buildMainGooActions());
+fetch("/api/meta", { headers: adminHeader() })
+  .then((r) => (r.ok ? r.json() : null))
+  .then((d) => {
+    if (!d?.screenshot_enabled || screenshotEnabled) return;
+    screenshotEnabled = true;
+    gooMenu.destroy();
+    gooMenu = mountGooMenu($("goo"), buildMainGooActions());
+    for (const fn of screenshotListeners) fn(true);
+  })
+  .catch(() => {});
+
+let ssMode = "official";
+let ssImg = null;
+let ssCropNorm = null;
+let ssBusy = false;
+let ssFileMeta = { name: "", size: 0 };
+const ssModePills = mountPills($("ss-mode"), [{ value: "official", label: "공식경기" }, { value: "manager", label: "감독모드" }], {
+  ariaLabel: "불러올 팀 모드",
+  onChange: (v) => { ssMode = v; },
+});
+
+function syncSsFoot() {
+  $("ss-ok").hidden = !ssImg;
+  $("ss-foot").hidden = !ssImg && !$("ss-hint").textContent;
+}
+
+const ssDrop = mountFileDrop($("ss-drop"), {
+  idleTitle: "여기에 스크린샷을 놓아주세요",
+  idleSub: "클릭 · 드래그 · Ctrl+V · JPG, PNG, WEBP",
+  onFile: (file) => loadSsImageFile(file),
+  onError: (msg) => {
+    $("ss-hint").className = "hint err";
+    $("ss-hint").textContent = msg;
+    syncSsFoot();
+  },
+  onEscape: () => closeScreenshotBox(),
+});
+
+function syncSsCrop() {
+  const box = $("ss-crop-box");
+  const hasCrop = !!(ssCropNorm && ssCropNorm.w > 0.04 && ssCropNorm.h > 0.04);
+  box.hidden = !hasCrop;
+  $("ss-clear-crop").hidden = !hasCrop;
+  if (hasCrop) {
+    box.style.left = `${(ssCropNorm.x * 100).toFixed(2)}%`;
+    box.style.top = `${(ssCropNorm.y * 100).toFixed(2)}%`;
+    box.style.width = `${(ssCropNorm.w * 100).toFixed(2)}%`;
+    box.style.height = `${(ssCropNorm.h * 100).toFixed(2)}%`;
+  }
+}
+
+function resetSsImage() {
+  ssImg = null;
+  ssCropNorm = null;
+  ssFileMeta = { name: "", size: 0 };
+  ssDrop.reset();
+  $("ss-img").removeAttribute("src");
+  $("ss-preview-wrap").hidden = true;
+  $("ss-drop").hidden = false;
+  syncSsCrop();
+  $("ss-ok").disabled = true;
+  $("ss-hint").className = "hint";
+  $("ss-hint").textContent = "";
+  syncSsFoot();
+}
+
+function loadSsImageFile(file) {
+  if (!file || !file.type?.startsWith("image/")) {
+    ssDrop.reset();
+    $("ss-hint").className = "hint err";
+    $("ss-hint").textContent = "이미지 파일(JPEG·PNG·WEBP)만 올릴 수 있어요.";
+    syncSsFoot();
+    return;
+  }
+  ssFileMeta = { name: file.name || "클립보드 이미지.png", size: file.size || 0 };
+  $("ss-hint").className = "hint";
+  $("ss-hint").textContent = "";
+  syncSsFoot();
+  const reader = new FileReader();
+  reader.onload = () => {
+    const im = new Image();
+    im.onload = () => {
+      ssImg = im;
+      ssCropNorm = null;
+      $("ss-img").src = im.src;
+      $("ss-drop").hidden = true;
+      $("ss-preview-wrap").hidden = false;
+      syncSsCrop();
+      $("ss-ok").disabled = false;
+      syncSsFoot();
+    };
+    im.onerror = () => {
+      ssDrop.reset();
+      $("ss-hint").className = "hint err";
+      $("ss-hint").textContent = "이미지를 읽지 못했어요. 다른 파일로 시도해 주세요.";
+      syncSsFoot();
+    };
+    im.src = String(reader.result || "");
+  };
+  reader.readAsDataURL(file);
+}
+
+function sharpenScreenshotCanvas(ctx, w, h, amount = 0.32) {
+  if (w * h > 2_200_000 || w < 3 || h < 3) return;
+  try {
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const src = imgData.data;
+    const copy = new Uint8ClampedArray(src);
+    const row = w * 4;
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        const idx = (y * w + x) * 4;
+        for (let c = 0; c < 3; c++) {
+          const i = idx + c;
+          const blur = (copy[i - 4] + copy[i + 4] + copy[i - row] + copy[i + row]) * 0.25;
+          const v = copy[i] + amount * (copy[i] - blur);
+          src[i] = v < 0 ? 0 : v > 255 ? 255 : v;
+        }
+      }
+    }
+    ctx.putImageData(imgData, 0, 0);
+  } catch {}
+}
+
+function encodeScreenshotCanvas(img, cropNorm = null, maxSide = 1920) {
+  const nw = img.naturalWidth || img.width;
+  const nh = img.naturalHeight || img.height;
+  let sx = 0, sy = 0, sw = nw, sh = nh;
+  if (cropNorm && cropNorm.w > 0.04 && cropNorm.h > 0.04) {
+    sx = Math.max(0, Math.round(cropNorm.x * nw));
+    sy = Math.max(0, Math.round(cropNorm.y * nh));
+    sw = Math.max(1, Math.min(nw - sx, Math.round(cropNorm.w * nw)));
+    sh = Math.max(1, Math.min(nh - sy, Math.round(cropNorm.h * nh)));
+  }
+  const maxDim = Math.max(sw, sh);
+  const scale = maxDim < 1280 ? Math.min(1.5, 1440 / maxDim) : Math.min(1, maxSide / maxDim);
+  const dw = Math.max(1, Math.round(sw * scale));
+  const dh = Math.max(1, Math.round(sh * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = dw;
+  canvas.height = dh;
+  const ctx = canvas.getContext("2d");
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, dw, dh);
+  sharpenScreenshotCanvas(ctx, dw, dh, 0.32);
+  let dataUrl = canvas.toDataURL("image/jpeg", 0.88);
+  if (dataUrl.length > 2_800_000) dataUrl = canvas.toDataURL("image/jpeg", 0.76);
+  return dataUrl;
+}
+
+function openScreenshotBox() {
+  if (!screenshotEnabled) return;
+  closeTeamBox();
+  ssMode = rankMode;
+  ssModePills.set(ssMode);
+  resetSsImage();
+  $("ss-box").hidden = false;
+  ssDrop.focus();
+}
+
+function closeScreenshotBox({ focus = true } = {}) {
+  if ($("ss-box").hidden || ssBusy) return;
+  $("ss-box").hidden = true;
+  resetSsImage();
+  if (focus) $("msg").focus();
+}
+
+$("ss-close").addEventListener("click", () => closeScreenshotBox());
+$("ss-clear-crop").addEventListener("click", () => { ssCropNorm = null; syncSsCrop(); });
+$("ss-reset").addEventListener("click", () => { if (!ssBusy) resetSsImage(); });
+
+{
+  let ssDragStart = null;
+  const normPoint = (ev) => {
+    const r = $("ss-preview").getBoundingClientRect();
+    return {
+      x: Math.max(0, Math.min(1, (ev.clientX - r.left) / Math.max(1, r.width))),
+      y: Math.max(0, Math.min(1, (ev.clientY - r.top) / Math.max(1, r.height))),
+    };
+  };
+  $("ss-preview").addEventListener("pointerdown", (ev) => {
+    if (ssBusy || !ssImg || ev.button !== 0) return;
+    ev.preventDefault();
+    $("ss-preview").setPointerCapture?.(ev.pointerId);
+    ssDragStart = normPoint(ev);
+    ssCropNorm = { x: ssDragStart.x, y: ssDragStart.y, w: 0, h: 0 };
+    syncSsCrop();
+  });
+  $("ss-preview").addEventListener("pointermove", (ev) => {
+    if (!ssDragStart) return;
+    const cur = normPoint(ev);
+    ssCropNorm = {
+      x: Math.min(ssDragStart.x, cur.x),
+      y: Math.min(ssDragStart.y, cur.y),
+      w: Math.abs(cur.x - ssDragStart.x),
+      h: Math.abs(cur.y - ssDragStart.y),
+    };
+    syncSsCrop();
+  });
+  const endSsDrag = () => {
+    if (!ssDragStart) return;
+    ssDragStart = null;
+    if (!ssCropNorm || ssCropNorm.w <= 0.04 || ssCropNorm.h <= 0.04) ssCropNorm = null;
+    syncSsCrop();
+  };
+  $("ss-preview").addEventListener("pointerup", endSsDrag);
+  $("ss-preview").addEventListener("pointercancel", endSsDrag);
+}
+
+window.addEventListener("paste", (ev) => {
+  if ($("ss-box").hidden || ssBusy) return;
+  for (const it of ev.clipboardData?.items || []) {
+    if (it.type?.startsWith("image/")) {
+      const f = it.getAsFile();
+      if (f) {
+        ev.preventDefault();
+        if ($("ss-preview-wrap").hidden) ssDrop.absorbFile(f, (file) => loadSsImageFile(file));
+        else loadSsImageFile(f);
+        break;
+      }
+    }
+  }
+});
+
+$("ss-box").addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape") { ev.stopPropagation(); closeScreenshotBox(); }
+});
+
+$("ss-ok").addEventListener("click", async () => {
+  if (!ssImg || ssBusy) return;
+  ssBusy = true;
+  $("ss-ok").disabled = true;
+  $("ss-preview-wrap").hidden = true;
+  $("ss-hint").className = "hint";
+  $("ss-hint").textContent = "";
+  $("ss-foot").hidden = true;
+  $("ss-drop").hidden = false;
+  ssDrop.startProgress(ssFileMeta.name, ssFileMeta.size);
+  recordFeature("squad_screenshot");
+  try {
+    const dataUrl = encodeScreenshotCanvas(ssImg, ssCropNorm, ssCropNorm ? 1400 : 1920);
+    const res = await fetch("/api/squad-maker/import-screenshot", {
+      method: "POST",
+      headers: { ...headers(), ...adminHeader() },
+      body: JSON.stringify({ image: dataUrl, mode: ssMode, session_id: sessionId, surface: "main_chat" }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok && res.status === 401 && beta) rejectedKey(data.detail);
+    if (!res.ok) {
+      recordFeature("squad_screenshot_fail");
+      ssDrop.reset();
+      $("ss-drop").hidden = true;
+      $("ss-preview-wrap").hidden = false;
+      $("ss-hint").className = "hint err";
+      $("ss-hint").textContent = data.detail || "스쿼드 이미지를 읽지 못했어요.";
+      syncSsFoot();
+      return;
+    }
+    recordFeature("squad_screenshot_ok");
+    recordFeature("team_attach");
+    const count = data.matched_count || data.view?.players?.length || 0;
+    await ssDrop.complete({
+      title: "첨부 완료",
+      sub: `${ssFileMeta.name || "스크린샷"} · ${count}명 인식`,
+    });
+    sessionId = data.session_id || sessionId;
+    const mentionText = data.mode === "manager" ? `${data.mention} (감독모드)` : data.mention;
+    team = { view: data.view, mention: mentionText, label: data.label || "스크린샷 인식" };
+    showTeam();
+    ssBusy = false;
+    closeScreenshotBox();
+  } catch {
+    recordFeature("squad_screenshot_fail");
+    ssDrop.reset();
+    $("ss-drop").hidden = true;
+    $("ss-preview-wrap").hidden = false;
+    $("ss-hint").className = "hint err";
+    $("ss-hint").textContent = "연결이 끊겼어요. 인터넷 연결을 확인하고 다시 해 주세요.";
+    syncSsFoot();
+  } finally {
+    ssBusy = false;
+    $("ss-ok").disabled = !ssImg;
+  }
+});
 $("msg").addEventListener("keydown", (ev) => { // 빈 입력창에서 지우기 = 붙인 태그 떼기
   if (ev.key === "Backspace" && !$("msg").value) {
     if (playerTags.length) dropPlayerTag();
@@ -2072,6 +2528,7 @@ $("msg").addEventListener("keydown", (ev) => { // 빈 입력창에서 지우기 
 $("team-ok").addEventListener("click", loadTeam);
 document.addEventListener("pointerdown", (ev) => { // 칸 밖을 누르면 닫힌다
   if (!$("team-box").hidden && !$("team-box").contains(ev.target)) closeTeamBox();
+  if (!$("ss-box").hidden && !$("ss-box").contains(ev.target)) closeScreenshotBox();
 });
 $("team-off").addEventListener("click", dropTeam);
 $("team-name").addEventListener("keydown", (ev) => {
@@ -2303,7 +2760,7 @@ function startChatNotices() {
 }
 
 const svFilters = {};
-const rankTabs = [...$("rank-mode").querySelectorAll('[role="tab"]')];
+const rankTabs = [...$("rank-mode").querySelectorAll('[role="tab"][data-mode]')];
 let chartTransition = null;
 
 function chartRows(rm) {
@@ -2376,18 +2833,32 @@ function showDistribution(m, dm, min, max, selected = null, highlight = null, { 
 
 for (const [i, tab] of rankTabs.entries()) {
   tab.addEventListener("click", () => {
+    if (metaTabOpen) setMetaTab(false);
     if (tab.dataset.mode === rankMode) return;
     const { mode, svMin, svMax } = modeState[rankMode];
     showDistribution(tab.dataset.mode, mode, svMin, svMax);
   });
   tab.addEventListener("keydown", (ev) => {
-    const next = { ArrowLeft: 1 - i, ArrowRight: 1 - i, Home: 0, End: 1 }[ev.key];
+    if ((ev.key === "ArrowRight" && i === rankTabs.length - 1) || ev.key === "End") { // 맨 끝은 오늘의 메타 탭
+      ev.preventDefault();
+      $("tab-meta").focus();
+      $("tab-meta").click();
+      return;
+    }
+    const next = { ArrowLeft: 1 - i, ArrowRight: 1 - i, Home: 0 }[ev.key];
     if (next === undefined) return;
     ev.preventDefault();
     rankTabs[next].focus();
     rankTabs[next].click();
   });
 }
+$("tab-meta").addEventListener("click", () => { if (!metaTabOpen) setMetaTab(true); });
+$("tab-meta").addEventListener("keydown", (ev) => {
+  if (ev.key !== "ArrowLeft" && ev.key !== "Home") return;
+  ev.preventDefault();
+  rankTabs[ev.key === "Home" ? 0 : 1].focus();
+  rankTabs[ev.key === "Home" ? 0 : 1].click();
+});
 for (const [rm, f] of Object.entries(FACES)) {
   distModePills[rm] = mountPills($(f.distMode), [{ value: "formation", label: "포메이션 분포" }, { value: "team", label: "팀컬러 분포" }], {
     ariaLabel: "분포 보기 전환",
@@ -2412,7 +2883,7 @@ for (const [rm, f] of Object.entries(FACES)) {
 // --- 사이드바 네비게이션 + 왼쪽 칸 뷰 전환 (홈 / 전적검색 / 편의 기능 / 효율) ---
 const sharedDeps = {
   api, el, pct, toEok, plain, tile, pitch, photo, IMG,
-  renderSparkline, attachRankerTeam, sendToSquadMaker, rankerMenu, TIER_SHORT,
+  renderSparkline, attachRankerTeam, sendToSquadMaker, requestCoachCoaching, rankerMenu, TIER_SHORT,
 };
 function getPanel(id) {
   if (mountedViews[id]) return mountedViews[id];
@@ -2437,6 +2908,8 @@ function loadSquadMaker() {
       TRAIT_IMG,
       TRAIT_ICON,
       betaHeaders: () => (betaKey ? { "X-Beta-Key": betaKey } : {}),
+      isScreenshotEnabled: () => screenshotEnabled,
+      onScreenshotAccessChange: (fn) => { screenshotListeners.add(fn); if (screenshotEnabled) fn(true); },
       sendToMainChat: (sqView) => {
         setNavView("home");
         openSquad(sqView);
@@ -2512,7 +2985,8 @@ function setNavView(next, { skipOnShow = false } = {}) {
     let maker;
     try {
       maker = await loadSquadMaker();
-    } catch {
+    } catch (err) {
+      console.error("loadSquadMaker failed:", err);
       container.textContent = "스쿼드메이커를 불러오지 못했어요. 다른 메뉴로 이동한 뒤 다시 열어 주세요.";
       return;
     }
@@ -2572,6 +3046,8 @@ sidebar = mountSidebar({
 const firstPaint = Promise.race([Promise.allSettled([loadChart("official"), document.fonts.ready]), new Promise((r) => setTimeout(r, 8000))])
   .then(() => {
     document.documentElement.classList.remove("loading");
+    loadMetaBriefing("official");
+    loadMetaBriefing("manager");
     if (!modeState.manager.loadedKey && !modeState.manager.chartRequest) loadChart("manager", { closePanels: false });
   });
 

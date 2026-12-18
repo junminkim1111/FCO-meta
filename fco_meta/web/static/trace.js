@@ -40,9 +40,13 @@ const ICONS = {
 const TOOL_LABELS = {
   resolve_terms: "팀컬러·포지션 이름 확인", list_available_data: "데이터 범위 확인", list_formations: "포메이션 사용률 집계",
   search_players: "선수 검색", get_card_reviews: "카드 후기 조회", recommend_players: "선수 추천", recommend_squad: "스쿼드 구성", squad_candidates: "자리별 후보 수집", check_squad: "급여·조건 검사",
-  diagnose_team: "팀 진단", get_player_detail: "선수 기록 조회", query_squads: "랭커 스쿼드 집계", query_rankers: "랭킹 집계",
+  diagnose_team: "팀 진단", compare_players: "선수 비교", get_player_detail: "선수 기록 조회", query_squads: "랭커 스쿼드 집계", query_rankers: "랭킹 집계",
   get_formation_overview: "포메이션 전적 조회", get_team_color_overview: "팀컬러 랭커 조회", get_team_color_info: "팀컬러 정보 조회",
-  get_ranker_squad: "랭커 선발 조회", show_squad: "스쿼드 표시", get_meta_trends: "메타 흐름 비교", analyze_playstyle: "플레이스타일 분석",
+  get_ranker_squad: "랭커 선발 조회", search_rankers: "랭커 검색", get_ranker_profile: "구단주 전적 조회",
+  show_squad: "스쿼드 표시", get_current_view: "현재 화면 확인", control_panel: "화면 전환",
+  get_official_info: "공식 자료 조회", get_site_guide: "사이트 안내 조회", get_meta_trends: "메타 흐름 비교",
+  get_daily_chart: "데일리 차트 조회", analyze_playstyle: "플레이스타일 분석",
+  edit_squad_maker: "스쿼드 수정", get_previous_squad_context: "이전 조건 확인", show_team_import: "팀 불러오기 카드 준비", show_choice_card: "선택 카드 준비",
 };
 
 // 웹 조사: 서브에이전트가 검색·열람한 순서를 [검색|열람] 배지 · 내용 · 사이트 이름으로

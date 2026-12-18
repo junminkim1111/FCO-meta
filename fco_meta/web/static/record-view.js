@@ -6,7 +6,7 @@ import { glideSelect } from "/static/glide-select.js";
 export function mountRecordView(container, deps) {
   const {
     api, el, pct, toEok, plain, tile, pitch,
-    renderSparkline, attachRankerTeam, sendToSquadMaker, rankerMenu, TIER_SHORT,
+    renderSparkline, attachRankerTeam, sendToSquadMaker, requestCoachCoaching, rankerMenu, TIER_SHORT,
     onViewChange,
   } = deps;
 
@@ -304,12 +304,14 @@ export function mountRecordView(container, deps) {
     loadBtn.addEventListener("click", () => attachRankerTeam(d.nickname, mode, loadBtn));
     const makerBtn = el("button", { type: "button", class: "ranker-load-btn", text: "스쿼드메이커로 보내기" });
     makerBtn.addEventListener("click", () => sendToSquadMaker(d.nickname, mode, makerBtn));
+    const aiBtn = el("button", { type: "button", class: "ranker-load-btn is-ai-coach", text: "AI 약점 코칭" });
+    aiBtn.addEventListener("click", () => requestCoachCoaching?.(d.nickname, mode, aiBtn));
 
     out.push(el("div", { class: "fd-head ranker-head" },
       el("div", { class: "ranker-title" },
         el("h2", { text: d.nickname }),
         metaBits.length ? el("span", { class: "stat", text: metaBits.join(" · ") }) : null),
-      el("div", { class: "ranker-head-actions" }, loadBtn, makerBtn)));
+      el("div", { class: "ranker-head-actions" }, loadBtn, makerBtn, aiBtn)));
 
     out.push(el("div", { class: "rec-tier-grid" },
       renderTierCard(mode === "manager" ? "현재 티어 (감독모드)" : "현재 티어 (공식경기)", cur),

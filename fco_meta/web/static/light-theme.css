@@ -58,7 +58,7 @@
   & #send { background: var(--action); color: #101722; }
   & #send:disabled { background: var(--panel-strong); color: var(--muted); opacity: .74; }
   & :is(.sb-handle, .sb-rail) { background: var(--tip-bg); border-color: var(--line-strong); box-shadow: 0 8px 24px #5243291c; }
-  & :is(.ranker-load-btn, .tr-act-btn.primary, .eff-prob-badge, .rec-match-row.is-win .rec-res-pill) { color: #234e80; }
+  & :is(.ranker-load-btn:not(.is-ai-coach), .tr-act-btn.primary, .eff-prob-badge, .rec-match-row.is-win .rec-res-pill) { color: #234e80; }
   & :is(.pos, .tr-ovr-pill .pos, .tr-ovr-up, .tr-s-val small, .compare-role.mf) { color: #246244; }
   & :is(.rk-tier.tier-0, .shop-badge.partial) { color: #735006; }
   & :is(.rk-tier.tier-1, .rk-tier.tier-2, .compare-role.df) { color: #36536e; }

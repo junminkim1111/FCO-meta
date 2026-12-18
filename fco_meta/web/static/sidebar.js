@@ -19,6 +19,8 @@ const ICONS = {
   show: '<rect x="3.5" y="4" width="17" height="16" rx="2.5"/><path d="M9.5 4v16"/><path d="m13.5 9.5 2.5 2.5-2.5 2.5"/>',
   lite: '<path d="M13 3 5 13.5h6L10 21l8-10.5h-6z"/>',
   full: '<path d="M12 3.5 13.9 9l5.6 1.9-5.6 1.9L12 18.5l-1.9-5.7L4.5 10.9 10.1 9z"/>',
+  // 스쿼드메이커 설정 톱니(squad-maker-view.js GEAR_SVG)와 같은 모양
+  gear: '<path d="M9.65 5.55C10.03 5.33 10.22 5.05 10.28 4.62L10.38 3.97C10.5 3.19 10.89 2.86 11.67 2.86L12.33 2.86C13.11 2.86 13.5 3.19 13.62 3.97L13.72 4.62C13.78 5.05 13.97 5.33 14.35 5.55L16.41 6.74C16.79 6.96 17.12 6.98 17.53 6.82L18.15 6.58C18.88 6.3 19.36 6.47 19.75 7.14L20.08 7.72C20.47 8.39 20.38 8.89 19.77 9.38L19.25 9.8C18.91 10.07 18.76 10.38 18.76 10.81L18.76 13.19C18.76 13.63 18.91 13.93 19.25 14.2L19.77 14.62C20.38 15.11 20.47 15.61 20.08 16.28L19.75 16.86C19.36 17.53 18.88 17.7 18.15 17.42L17.53 17.18C17.12 17.02 16.79 17.04 16.41 17.26L14.35 18.45C13.97 18.67 13.78 18.95 13.72 19.38L13.62 20.03C13.5 20.8 13.11 21.14 12.33 21.14L11.67 21.14C10.89 21.14 10.5 20.8 10.38 20.03L10.28 19.38C10.22 18.95 10.03 18.67 9.65 18.45L7.59 17.26C7.21 17.04 6.88 17.02 6.47 17.18L5.85 17.42C5.12 17.7 4.64 17.53 4.25 16.86L3.92 16.28C3.53 15.61 3.63 15.11 4.24 14.62L4.75 14.2C5.09 13.93 5.24 13.63 5.24 13.19L5.24 10.81C5.24 10.38 5.09 10.07 4.75 9.8L4.24 9.38C3.63 8.89 3.53 8.39 3.92 7.72L4.25 7.14C4.64 6.47 5.12 6.3 5.85 6.58L6.47 6.82C6.88 6.98 7.21 6.96 7.59 6.74L9.65 5.55Z"/><circle cx="12" cy="12" r="3"/>',
 };
 
 const HIDE_KEY = "fclm-sb-autohide";
@@ -172,7 +174,33 @@ export function mountSidebar({
     syncLite();
     window.dispatchEvent(new Event("fclm-lite"));
   });
-  foot.append(hideBtn, liteBtn);
+  // 설정: 누르면 아래로 사이드바 숨기기·경량 모드 스위치가 펼쳐진다 (사이드바가 접히면 같이 닫힌다)
+  const setBtn = document.createElement("button");
+  setBtn.type = "button";
+  setBtn.className = "sb-hide";
+  setBtn.setAttribute("aria-label", "설정");
+  setBtn.setAttribute("aria-expanded", "false");
+  const setLabel = document.createElement("span");
+  setLabel.className = "sb-lb";
+  setLabel.textContent = "설정";
+  setBtn.append(svgIcon(ICONS.gear), setLabel);
+  const setPanel = document.createElement("div");
+  setPanel.className = "sb-set-panel";
+  setPanel.inert = true; // 닫힘: 높이 0 (스프링 P가 사이드바 폭·라벨과 같은 움직임으로 연다)
+  setPanel.append(hideBtn, liteBtn);
+  setBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    if (state !== "expanded") setState("expanded");
+    setSettings(setPanel.inert);
+  });
+  function setSettings(open) {
+    if (open !== setPanel.inert) return;
+    setPanel.inert = !open;
+    setBtn.setAttribute("aria-expanded", String(open));
+    P.t = open ? 1 : 0;
+    kick();
+  }
+  foot.append(setBtn, setPanel);
 
   aside.append(top, list, foot);
   wrap.append(hotzone, handle, aside);
@@ -199,7 +227,8 @@ export function mountSidebar({
   const X = makeS(autoHide ? -80 : 10, 260, 24);
   const Y = makeS(0, 380, 28);
   const H = makeS(autoHide ? 1 : 0, 320, 26);
-  const labels = [brand, ...navBtns.map((b) => b.querySelector(".sb-lb")), hideLabel, liteLabel].map((el) => ({
+  const P = makeS(0, 260, 24); // 설정 칸 펼침 (W와 같은 강도)
+  const labels = [brand, ...navBtns.map((b) => b.querySelector(".sb-lb")), setLabel, hideLabel, liteLabel].map((el) => ({
     el,
     s: makeS(0, 300, 26),
   }));
@@ -228,6 +257,9 @@ export function mountSidebar({
     });
 
     hl.style.transform = `translateY(${Y.x.toFixed(2)}px)`;
+    const p = clamp(P.x, 0, 1);
+    setPanel.style.height = `${(p * setPanel.scrollHeight).toFixed(2)}px`;
+    setPanel.style.opacity = p.toFixed(3);
   }
 
   function snapAll() {
@@ -235,6 +267,7 @@ export function mountSidebar({
     X.x = X.t; X.v = 0;
     Y.x = Y.t; Y.v = 0;
     H.x = H.t; H.v = 0;
+    P.x = P.t; P.v = 0;
     labels.forEach((l) => { l.s.x = l.s.t; l.s.v = 0; });
     render();
     if (raf) {
@@ -253,7 +286,7 @@ export function mountSidebar({
       return;
     }
 
-    const springs = [W, X, Y, H, ...labels.map((l) => l.s)];
+    const springs = [W, X, Y, H, P, ...labels.map((l) => l.s)];
     for (let k = 0; k < 4; k++) {
       springs.forEach((s) => step(s, dt / 4));
     }
@@ -315,6 +348,7 @@ export function mountSidebar({
       });
     } else {
       labels.forEach((l) => { l.s.t = 0; });
+      setSettings(false);
     }
     kick();
   }

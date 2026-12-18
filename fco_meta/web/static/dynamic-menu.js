@@ -102,6 +102,14 @@ export function dynamicMenu({ label, options, value = null, onChange, ariaLabel,
     } else {
       document.removeEventListener("pointerdown", outside, true);
       document.removeEventListener("keydown", onKey, true);
+      if (floating) { // 떠 있는 메뉴는 닫는 순간 바로 없앤다 (접히는 동안 알약이 잔상처럼 남지 않게)
+        timers.forEach(clearTimeout); // 줄마다 걸어 둔 가라앉기 타이머가 나중에 프레임을 다시 돌리지 않게
+        cancelAnimationFrame(raf);
+        raf = 0;
+        node.remove();
+        onRemove?.();
+        return;
+      }
     }
     if (instant && !o) { // 스프링을 끝 값으로 옮기고 한 프레임에 정리 (잔상 없이)
       for (const s of [W, H, X, ...items.map((i) => i.s)]) { s.x = s.t = s === W ? closedW() : s === H ? headH : 0; s.v = 0; }

@@ -1,9 +1,9 @@
-import { recordFeature } from "/static/feature-usage.js";
+import { recordFeature, adminHeader } from "/static/feature-usage.js";
 // Interactive Squad Maker workspace (Nexon Squad Maker parity):
 // - Left: squad maker (title·tabs → one-line summary → toolbar with ⋯ menu → pitch → collapsible bench)
 // - Right: squad AI chat, always shown; the search icon in its header swaps to the manual name search
 // - 11 starters + 7 bench subs + adapt level + affiliation/enhance/relation team colors
-// - Team tactics, player detail modal (stats/profile, season switch, personal tactics/traits/coaches), localStorage vault
+// - Team tactics, player detail (shared with compare) and season switch, localStorage vault
 
 import { warmTooltip } from "/static/warm-tooltip.js";
 import { mountStreamingChat, S as spring, step as springStep, settled as springSettled } from "/static/streaming-reply.js";
@@ -14,6 +14,7 @@ import { chipShow } from "/static/tag-chip.js"; // 메인 챗봇과 같은 칩 �
 import { mountGooMenu } from "/static/goo-menu.js"; // 메인 챗봇의 + 메뉴 (@ 구단주 · # 피드)
 import { electricBorder } from "/static/electric-border.js"; // 스쿼드봇 원 테두리
 import { pixelSwap } from "/static/pixel-swap.js"; // AI가 바꾼 자리 픽셀 교체
+import { mountFileDrop } from "/static/file-drop.js";
 
 const STORAGE_KEY = "fclm-squad-maker-v1";
 const VAULT_KEY = "fclm-squad-maker-vault-v1";
@@ -154,33 +155,20 @@ const DEFAULT_TEAM_TACTICS = {
   teammentality: 3,
 };
 
-
-const PERSONAL_AR = ["균형잡힌 공격", "뒤에서 침투", "타겟맨", "가짜 공격수", "공격 가담", "공격 시 후방 대기"];
-const PERSONAL_DP = ["기본 수비 지원", "항상 수비 지원", "전방에 대기", "사이드 커버", "센터 커버"];
-const PERSONAL_IN = ["일반적인 차단", "적극적 차단", "소극적 차단"];
-const PERSONAL_SR = ["균형잡힌 침투 지원", "측면에 머물기", "자유 역할", "수비수 돌파"];
-
-const COACH_PRESETS = [
-  "속력·가속력 향상",
-  "침투 패스 요청 시 퍼스트 터치 향상",
-  "능숙한 몸싸움",
-  "스피드 드리블러",
-  "중거리 슛 정확도 향상",
-  "크로스 정확도 향상",
-  "재정비",
-  "압박 수비 능력 향상",
-  "GK 반응 속도 향상",
-];
-
+// 메인 챗봇과 같은 가격 표시 규칙 (web-ui.js toMan·squadPrice)
+// 선수 가격: 만 단위 아래만 버린다 (예: 13억 6,000만, 1조 2,345억 6,000만)
 function formatBpClient(bp) {
   if (bp == null || bp <= 0) return "0 BP";
-  const jo = Math.floor(bp / 1e12);
-  const eok = Math.floor((bp % 1e12) / 1e8);
-  const man = Math.round((bp % 1e8) / 1e4);
-  if (jo) return eok ? `${jo}조 ${eok.toLocaleString()}억` : `${jo}조`;
-  if (eok) return man ? `${eok.toLocaleString()}억 ${man.toLocaleString()}만` : `${eok.toLocaleString()}억`;
-  if (man) return `${man.toLocaleString()}만`;
-  return `${Math.round(bp).toLocaleString()} BP`;
+  if (bp < 1e4) return `${Math.round(bp).toLocaleString()} BP`;
+  const man = Math.floor(bp / 1e4);
+  const jo = Math.floor(man / 1e8), eok = Math.floor((man % 1e8) / 1e4), rest = man % 1e4;
+  return [jo && `${jo}조`, eok && `${eok.toLocaleString()}억`, rest && `${rest.toLocaleString()}만`].filter(Boolean).join(" ");
+}
+// 스쿼드 총 가치: 100억 이상이면 억 단위로 반올림 (예: 194억 7,800만 → 195억, 1조 2,345억 6,000만 → 1조 2,346억)
+function formatSquadBp(bp) {
+  if (!(bp >= 1e10)) return formatBpClient(bp);
+  const eok = Math.round(bp / 1e8), jo = Math.floor(eok / 1e4), rest = eok % 1e4;
+  return jo ? `${jo}조${rest ? ` ${rest.toLocaleString()}억` : ""}` : `${eok.toLocaleString()}억`;
 }
 
 const TAG_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><g transform="translate(-1.32 1.32)"><path d="M7.02 18.54C5.93 18.54 5.46 18.07 5.46 16.98L5.46 10.95C5.46 10.57 5.57 10.29 5.84 10.03L11.87 4C13.45 2.42 14.8 2.42 16.37 4L20 7.63C21.58 9.2 21.58 10.55 20 12.13L13.97 18.16C13.71 18.43 13.43 18.54 13.05 18.54L7.02 18.54Z"/><circle cx="10.59" cy="13.41" r="1.5"/></g></svg>';
@@ -224,6 +212,7 @@ export function mountSquadMakerView(container, deps) {
   const {
     api, el, photo, eyeTracker, rubberSegment, roll, IMG,
     POS, POS_LINE, playerTip, hover, betaHeaders, sendToMainChat, TRAIT_IMG, TRAIT_ICON,
+    isScreenshotEnabled = () => false, onScreenshotAccessChange,
   } = deps;
 
   let meta = {
@@ -418,7 +407,7 @@ export function mountSquadMakerView(container, deps) {
         starter_price_bp: starterPriceBp,
         subs_price_bp: subsPriceBp,
         total_price_bp: totalPriceBp,
-        total_price: totalPriceBp > 0 ? formatBpClient(totalPriceBp) : "0 BP",
+        total_price: totalPriceBp > 0 ? formatSquadBp(totalPriceBp) : "0 BP",
         unpriced,
         avg_ovr: ovrs.length ? Number((ovrs.reduce((a, b) => a + b, 0) / ovrs.length).toFixed(1)) : null,
         line_ovr: lineAvg,
@@ -850,12 +839,19 @@ export function mountSquadMakerView(container, deps) {
 
   // 오른쪽 위 메뉴: 왼쪽 위(포메이션·설정)와 같은 펼침 메뉴
   const ICON = (p) => `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
-  const actions = [
-    { value: "grade", label: "일괄 강화", hint: "+1~13", icon: ICON('<path d="M7 11l5-5 5 5"/><path d="M7 18l5-5 5 5"/>') },
-    { value: "import", label: "팀 가져오기", icon: ICON('<circle cx="12" cy="12" r="3.5"/><path d="M15.5 12v1.5a2.5 2.5 0 0 0 5 0V12a8.5 8.5 0 1 0-3.4 6.8"/>') },
-    { value: "feed", label: "피드 ID로 가져오기", icon: ICON('<path d="M10 3 8 21M16 3l-2 18M4 8.5h16M3.5 15.5h16"/>') },
-    { node: priceRow },
-  ];
+  const buildActionOptions = () => {
+    const opts = [
+      { value: "grade", label: "일괄 강화", hint: "+1~13", icon: ICON('<path d="M7 11l5-5 5 5"/><path d="M7 18l5-5 5 5"/>') },
+      { value: "import", label: "팀 가져오기", icon: ICON('<circle cx="12" cy="12" r="3.5"/><path d="M15.5 12v1.5a2.5 2.5 0 0 0 5 0V12a8.5 8.5 0 1 0-3.4 6.8"/>') },
+      { value: "feed", label: "피드 ID로 가져오기", icon: ICON('<path d="M10 3 8 21M16 3l-2 18M4 8.5h16M3.5 15.5h16"/>') },
+    ];
+    if (isScreenshotEnabled()) {
+      opts.push({ value: "screenshot", label: "스크린샷으로 가져오기", icon: ICON('<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.8"/><path d="m21 16-5-5-4 4-2-2-7 7"/>') });
+    }
+    opts.push({ node: priceRow });
+    if (mobile.matches) opts.push({ value: "reset", label: "스쿼드 초기화", danger: true });
+    return opts;
+  };
   // 포메이션 아래 저장 메뉴 (다운로드 아이콘): 보관함·이미지 저장
   const saveActions = [
     { value: "vault", label: "보관함에 저장하기", icon: ICON('<path d="M12 3.5v10.85"/><path d="M7.5 10.5l3.12 3.12c.97.97 1.79.97 2.76 0l3.12-3.12"/><path d="M4 15.5v1.1C4 19.33 5.17 20.5 7.9 20.5h8.2c2.73 0 3.9-1.17 3.9-3.9v-1.1"/>') },
@@ -866,7 +862,7 @@ export function mountSquadMakerView(container, deps) {
     width: 220,
     headH: 38,
     ariaLabel: "설정",
-    options: actions,
+    options: buildActionOptions(),
     onChange: (key) => {
       if (key === "grade") {
         const r = actionMenu.getBoundingClientRect();
@@ -882,6 +878,7 @@ export function mountSquadMakerView(container, deps) {
       }
       else if (key === "import") askImport("@");
       else if (key === "feed") askImport("#");
+      else if (key === "screenshot") askScreenshotImport();
       else if (key === "reset") resetBtn.click();
     },
   });
@@ -978,312 +975,291 @@ export function mountSquadMakerView(container, deps) {
 
   // --- Player Detail Modal Dialog ---
   const detailDialog = el("dialog", { class: "sm-detail-dialog", ariaLabel: "선수 상세 정보" });
-  container.append(detailDialog);
+  document.body.append(detailDialog); // 메인 화면에서도 열리게 (스쿼드메이커 화면이 숨어 있어도)
 
+  let dialogSeq = 0; // 상세 창 내용이 바뀔 때마다 +1. 늦게 온 응답이 다른 창을 덮지 않게
   function closeDetailDialog() {
     if (detailDialog.open) detailDialog.close();
   }
 
-  // 검색 목록에서 누른 카드: 능력치·시세를 보고 "배치"로 지금 고른 자리에 넣는다
-  async function openCardPreview(c) {
+  // 능력치 값 색: 넥슨 데이터센터와 같은 규칙(10 단위로 내린 overNN, 170 이상은 over170). 상세·비교 창이 같이 쓴다
+  const statTier = (v) => `over${Math.max(0, Math.min(170, Math.floor(v / 10) * 10))}`;
+  // 특성: 신규특성(가장 중요)을 아이콘·이름으로 크게, 그 아래 나머지 특성
+  const traitIcon = (t) => (TRAIT_ICON[t] ? el("img", { class: "sm-card-tr", src: `${TRAIT_IMG}${TRAIT_ICON[t]}.png`, alt: "", loading: "lazy" }) : null);
+  const traitView = (d) => {
+    const fresh = d.new_traits || [];
+    const rest = (d.traits || []).filter((t) => !fresh.includes(t));
+    return el("div", { class: "sm-trait-box" },
+      ...fresh.map((t) => el("div", { class: "sm-trait-new" }, traitIcon(t), el("strong", { text: t }))),
+      rest.length ? el("div", { class: "sm-cmp-traits" }, ...rest.map((t) => el("span", { class: "sm-cmp-chip", text: t }))) : null,
+      !fresh.length && !rest.length ? el("span", { class: "sm-cmp-meta", text: "없음" }) : null);
+  };
+  // 클럽 경력: "레알 마드리드 ······ 2020 ~ 2021" (임대는 표시)
+  const clubList = (d) => {
+    const list = d.club_history?.length ? d.club_history : (d.clubs || []).map((club) => ({ club }));
+    return list.length
+      ? el("ul", { class: "sm-clubs" }, ...list.map((h) => el("li", {},
+        el("span", { class: "nm", text: h.club }), h.loan ? el("em", { class: "loan", text: "임대" }) : null,
+        el("span", { class: "dots", ariaHidden: "true" }), el("span", { class: "yr", text: h.years || "" }))))
+      : el("p", { class: "stat", text: "클럽 경력 정보가 없어요." });
+  };
+  const priceText = (prices, g) => { const bp = prices?.[g] ?? prices?.[String(g)]; return bp ? `${formatBpClient(bp)} BP` : "시세 없음"; };
+
+  // 검색 목록에서 누른 카드 상세 (공식 선수 정보 창처럼): 왼쪽 프로필·강화/팀컬러·요약 6개·탭(특징·클럽 경력),
+  // 오른쪽 세부 능력치. 적응도는 5 고정, 강화·팀컬러는 이 창 안에서만 바꾼다. "배치"로 지금 고른 자리에 넣는다
+  // fromMain: openPlayerDetail로 연 창 (d를 받아 오고, 배치 버튼은 없다)
+  async function openCardPreview(c, fromMain = null) {
     recordFeature("player_detail");
-    const g = c.grade || previewGrade || 8;
-    const boost = (OVR_INCREASE[g] ?? 0) + Math.max(0, (state.adap || 5) - 1);
+    let g = c.grade || previewGrade || 8, tc = 0, tab = "traits", d = fromMain;
+    const seq = ++dialogSeq;
+    const boost = () => (OVR_INCREASE[g] ?? 0) + 4 + tc;
     const where = targetName();
     const closeBtn = el("button", { type: "button", class: "sm-modal-close", text: "✕", ariaLabel: "닫기" });
     closeBtn.addEventListener("click", closeDetailDialog);
     const placeBtn = el("button", { type: "button", class: "sm-modal-place", text: `${where}에 배치` });
-    placeBtn.addEventListener("click", () => { closeDetailDialog(); placeCardInTarget(c, selectedTarget); });
-    const modalBody = el("div", { class: "sm-modal-body" }, el("p", { class: "stat", text: "상세 능력치를 불러오는 중…" }));
-    detailDialog.replaceChildren(
-      el("div", { class: "sm-modal-head" },
+    placeBtn.addEventListener("click", () => { closeDetailDialog(); placeCardInTarget({ ...c, grade: g }, selectedTarget); });
+    const line = (k, v) => el("div", { class: "sm-dt-line" }, el("span", { text: k }), v instanceof Node ? v : el("strong", { text: v ?? "-" }));
+    const sel = (key, label, opts, val, set) => {
+      const node = el("select", { class: "sm-act sm-cmp-sel", ariaLabel: label }, ...opts.map(([v, t]) => el("option", { value: v, text: t })));
+      node.value = String(val);
+      node.dataset.k = key;
+      node.addEventListener("change", () => { set(Number(node.value)); render(); });
+      return node;
+    };
+    const tabBody = () => {
+      if (!d) return el("p", { class: "stat", text: "불러오는 중…" });
+      if (tab === "traits") {
+        const sm = Number(d.skill_moves) || 0;
+        return el("div", {},
+          line("출생", d.birth?.replaceAll("-", ".")),
+          line("개인기", el("span", { class: "sm-dt-stars", ariaLabel: `개인기 ${sm}`, text: "★".repeat(sm) + "☆".repeat(Math.max(0, 5 - sm)) })),
+          line("명성", d.reputation),
+          el("div", { class: "sm-dt-line tall" }, el("span", { text: "특성" }), traitView(d)),
+          line("가격", priceText(d.prices || c.prices, g)));
+      }
+      return clubList(d);
+    };
+    function render() {
+      const focusKey = document.activeElement?.dataset?.k;
+      const pos = d?.positions || c.positions || {};
+      const base = pos[c.main_position] ?? d?.base_ovr ?? c.base_ovr;
+      const lf = Number(d?.left_foot ?? c.left_foot), rf = Number(d?.right_foot ?? c.right_foot);
+      const meta = [d?.season_full || c.season, d?.nation].filter(Boolean).join(" · ");
+      const body = [`급여 ${c.salary ?? "-"}`, d?.height && `${d.height}cm`, d?.weight && `${d.weight}kg`, d?.body_type, lf && rf && `L${lf}·R${rf}`].filter(Boolean).join(" · ");
+      const tabs = [["traits", "특징"], ["clubs", "클럽 경력"]];
+      detailDialog.replaceChildren(
+        el("div", { class: "sm-modal-head" }, el("div", { class: "sm-modal-title" }, el("strong", { text: "선수 정보" })), closeBtn),
+        el("div", { class: "sm-dt-grid" },
+          el("div", { class: "sm-dt-left" },
+            el("div", { class: "sm-dt-top" },
+              el("div", { class: "sm-dt-prof" },
+                el("div", { class: "sm-modal-title" },
+                  c.season_img ? el("img", { src: c.season_img, alt: c.season || "", class: "sm-ss-img" }) : null,
+                  el("strong", { text: c.name })),
+                el("div", { class: "sm-dt-ovr" }, el("span", { class: `sm-card-pos pos-${POS_LINE[(c.main_position || "").toUpperCase()] || "mf"}`, text: c.main_position || "-" }),
+                  el("strong", { text: base != null ? String(Number(base) + boost()) : "-" })),
+                meta ? el("span", { class: "sm-cmp-meta", text: meta }) : null,
+                el("span", { class: "sm-cmp-meta", text: body })),
+              el("div", { class: "sm-cmp-photo" }, photo({ ...c, grade: null }, { showSalary: false }))),
+            el("div", { class: "sm-cmp-sels" },
+              sel("g", "강화", gradeOptions.map(({ value, label }) => [value, label + "강"]), g, (v) => { g = v; }),
+              sel("tc", "팀컬러", Array.from({ length: 10 }, (_, v) => [v, v ? `팀컬러 +${v}` : "팀컬러 -"]), tc, (v) => { tc = v; })),
+            el("div", { class: "sm-cmp-sum" }, ...Object.entries(d?.summary || {}).map(([k, v]) => {
+              const tv = Number(v) + boost();
+              return el("div", {}, el("span", { text: k }), el("strong", { class: statTier(tv), text: String(tv) }));
+            })),
+            el("div", { class: "sm-modal-tabs sm-cmp-tabs", role: "tablist" }, ...tabs.map(([id, label]) => {
+              const btn = el("button", { type: "button", role: "tab", ariaSelected: String(id === tab), class: "sm-tab-btn" + (id === tab ? " on" : ""), text: label });
+              btn.addEventListener("click", () => { tab = id; render(); detailDialog.querySelector(".sm-cmp-tabs .on")?.focus(); });
+              return btn;
+            })),
+            el("div", { class: "sm-dt-tab" }, tabBody())),
+          el("div", { class: "sm-dt-right" },
+            el("strong", { class: "sm-dt-h", text: "능력치" }),
+            d ? (Object.keys(d.stats || {}).length
+              ? el("div", {}, ...Object.entries(d.stats).map(([k, v]) => {
+                const tv = Number(v) + boost();
+                return el("div", { class: "sm-dt-line" }, el("span", { text: k }), el("strong", { class: statTier(tv), text: String(tv) }));
+              }))
+              : el("p", { class: "stat", text: "세부 능력치를 가져오지 못했어요." }))
+              : el("p", { class: "stat", text: "상세 능력치를 불러오는 중…" }))),
+        ...(fromMain ? [] : [el("div", { class: "sm-modal-foot" }, placeBtn)]),
+      );
+      if (focusKey) detailDialog.querySelector(`[data-k="${focusKey}"]`)?.focus();
+    }
+    render();
+    detailDialog.className = "sm-detail-dialog is-wide";
+    if (!detailDialog.open) detailDialog.showModal();
+    if (fromMain) { closeBtn.focus(); return; }
+    placeBtn.focus();
+    try { d = await api(`/api/squad-maker/card/${c.sp_id}`); } catch { d = { summary: {}, stats: {}, prices: c.prices || {} }; }
+    if (!detailDialog.open || seq !== dialogSeq) return;
+    render();
+  }
+
+  // 메인 화면 선수 메뉴·경기장 선수 메뉴의 "상세": 이미 고른 선수라 배치 버튼 없이 연다
+  async function openPlayerDetail(spId, grade) {
+    const d = await api(`/api/squad-maker/card/${spId}`);
+    openCardPreview({ ...d, grade: grade || d.grade }, d);
+  }
+
+  // 선수 비교 (공식 스쿼드메이커 비교 창처럼): 위에 두 선수 프로필·강화/적응도·6개 요약,
+  // 아래 탭(능력치·특징·시세·클럽 경력). 같은 줄에서 높은 쪽에 ▲차이. 강화·팀컬러는 이 창 안에서만 바꾼다
+  async function openCompareDialog(a, b) {
+    recordFeature("player_detail");
+    const sides = [a, b].map((c) => ({ c, g: c.grade || 8, tc: 0, d: null })); // 적응도는 5 고정, 팀컬러(tc)는 +0~+9
+    let tab = "stats";
+    const boostOf = (s) => (OVR_INCREASE[s.g] ?? 0) + 4 + s.tc;
+    const ovrOf = (s) => {
+      const pos = s.d?.positions || s.c.positions || {};
+      const base = pos[s.c.main_position] ?? s.d?.base_ovr ?? s.c.base_ovr;
+      return base != null ? Number(base) + boostOf(s) : null;
+    };
+    const tier = statTier;
+    const up = (d) => (d > 0 ? el("em", { class: "sm-cmp-up", text: `▲${d}` }) : null);
+
+    const profile = (s, i) => {
+      const c = s.c, d = s.d || {};
+      const lf = Number(d.left_foot ?? c.left_foot), rf = Number(d.right_foot ?? c.right_foot);
+      const meta = [d.season_full || c.season, d.nation].filter(Boolean).join(" · ");
+      const body = [`급여 ${c.salary ?? "-"}`, d.height && `${d.height}cm`, d.weight && `${d.weight}kg`, d.body_type, lf && rf && `L${lf}·R${rf}`].filter(Boolean).join(" · ");
+      const sel = (key, label, opts, val) => {
+        const node = el("select", { class: "sm-act sm-cmp-sel", ariaLabel: `${c.name} ${label}` },
+          ...opts.map(([v, t]) => el("option", { value: v, text: t })));
+        node.dataset.k = `${i}-${key}`;
+        node.value = String(val);
+        node.addEventListener("change", () => { s[key] = Number(node.value); render(); });
+        return node;
+      };
+      return el("div", { class: "sm-cmp-prof" + (i ? " r" : "") },
         el("div", { class: "sm-modal-title" },
           c.season_img ? el("img", { src: c.season_img, alt: c.season || "", class: "sm-ss-img" }) : null,
           el("strong", { text: c.name }),
-          el("span", { class: "sm-modal-pos", text: `${c.main_position || "-"} · OVR ${c.ovr ?? "-"} (+${g})` }),
         ),
-        closeBtn,
-      ),
-      modalBody,
-      el("div", { class: "sm-modal-foot" }, placeBtn),
-    );
-    if (!detailDialog.open) detailDialog.showModal();
-    placeBtn.focus();
-    let d;
-    try { d = await api(`/api/squad-maker/card/${c.sp_id}`); } catch { d = { summary: {}, stats: {}, prices: c.prices || {} }; }
-    if (!detailDialog.open || !modalBody.isConnected) return;
-    const prof = [d.height && `${d.height}cm`, d.weight && `${d.weight}kg`, d.body_type,
-      d.left_foot && d.right_foot && `L${d.left_foot}/R${d.right_foot}`, d.nation].filter(Boolean).join(" · ");
-    const cell = (k, v, cls) => el("div", { class: cls }, el("span", { text: k }), el("strong", { text: String(Number(v) + boost) }));
-    const stats = Object.entries(d.stats || {});
-    const prices = Object.entries(d.prices || {}).sort((a, b) => Number(a[0]) - Number(b[0]));
-    modalBody.replaceChildren(
-      prof || d.traits?.length ? el("div", { class: "sm-modal-prof" },
-        prof ? el("div", { text: prof }) : null,
-        d.clubs?.length ? el("div", { class: "sm-clubs-line", text: `소속 경력: ${d.clubs.slice(0, 6).join(", ")}` }) : null,
-        d.traits?.length ? el("div", { class: "sm-traits-line", text: `고유 특성: ${d.traits.join(", ")}` }) : null,
-      ) : null,
-      Object.keys(d.summary || {}).length ? el("div", { class: "sm-sum-grid" }, ...Object.entries(d.summary).map(([k, v]) => cell(k, v, "sm-sum-item"))) : null,
-      prices.length ? el("div", { class: "sm-price-grid" }, ...prices.map(([gr, bp]) =>
-        el("span", { class: "sm-price-pill" + (Number(gr) === g ? " on" : ""), text: `+${gr}강 ${formatBpClient(bp)}` }))) : null,
-      stats.length ? el("div", { class: "sm-stat-grid" }, ...stats.map(([k, v]) => {
-        const tv = Number(v) + boost;
-        return cell(k, v, "sm-stat-cell " + (tv >= 130 ? "hi" : tv >= 115 ? "mid" : ""));
-      })) : el("p", { class: "stat", text: "세부 능력치를 가져오지 못했어요." }),
-    );
-  }
+        el("span", { class: "sm-modal-pos", text: `${c.main_position || "-"} ${ovrOf(s) ?? "-"}` }),
+        meta ? el("span", { class: "sm-cmp-meta", text: meta }) : null,
+        el("span", { class: "sm-cmp-meta", text: body }),
+        el("div", { class: "sm-cmp-sels" },
+          sel("g", "강화", gradeOptions.map(({ value, label }) => [value, label + "강"]), s.g),
+          sel("tc", "팀컬러", Array.from({ length: 10 }, (_, v) => [v, v ? `팀컬러 +${v}` : "팀컬러 -"]), s.tc),
+        ),
+      );
+    };
+    const summary = (s) => el("div", { class: "sm-cmp-sum" }, ...Object.entries(s.d?.summary || {}).map(([k, v]) => {
+      const tv = Number(v) + boostOf(s);
+      return el("div", {}, el("span", { text: k }), el("strong", { class: tier(tv), text: String(tv) }));
+    }));
 
-  async function openPlayerDetailModal(targetLoc, initialTab = "stats") {
-    recordFeature("player_detail");
-    const loc = targetLoc || selectedTarget || defaultTarget;
-    const slotObj = loc.type === "sub" ? state.subs[loc.index] : state.slots[loc.index];
-    const p = slotObj?.player;
-    if (!p) return;
-
-    let activeTab = initialTab; // stats | seasons | setup
-    let detailData = null;
+    // 같은 이름의 값을 한 줄에: [▲차이 왼쪽값] [이름] [오른쪽값 차이▲]
+    const rows = (ma = {}, mb = {}, fmt = (v) => v, num = true) => [...new Set([...Object.keys(ma), ...Object.keys(mb)])].map((k) => {
+      const l = ma[k], r = mb[k];
+      const both = num && l != null && r != null;
+      return el("div", { class: "sm-cmp-row" },
+        el("span", { class: "l" }, both ? up(l - r) : null, el("b", { class: num && l != null ? tier(l) : "", text: l != null ? fmt(l) : "-" })),
+        el("span", { class: "k", text: k }),
+        el("span", { class: "r" }, el("b", { class: num && r != null ? tier(r) : "", text: r != null ? fmt(r) : "-" }), both ? up(r - l) : null),
+      );
+    });
+    const boosted = (s) => Object.fromEntries(Object.entries(s.d?.stats || {}).map(([k, v]) => [k, Number(v) + boostOf(s)]));
+    const bigOvr = (s, o) => {
+      const v = ovrOf(s), w = ovrOf(o);
+      return el("div", { class: "sm-cmp-big" },
+        el("span", { text: s.c.main_position || "-" }),
+        el("strong", { text: v ?? "-" }),
+        v != null && w != null ? up(v - w) : null);
+    };
+    const tabBody = () => {
+      const [L, R] = sides;
+      if (!L.d || !R.d) return el("p", { class: "stat", text: "능력치를 불러오는 중…" });
+      if (tab === "stats") {
+        return el("div", { class: "sm-cmp-stats" }, bigOvr(L, R), el("div", { class: "sm-cmp-list" }, ...rows(boosted(L), boosted(R))), bigOvr(R, L));
+      }
+      if (tab === "traits") {
+        const info = (s) => ({
+          생년월일: s.d.birth?.replaceAll("-", "."),
+          개인기: s.d.skill_moves ? "★".repeat(s.d.skill_moves) : null,
+          평판: s.d.reputation,
+        });
+        const price = (s) => ({ 가격: priceText(s.d.prices || s.c.prices, s.g) });
+        return el("div", { class: "sm-cmp-list" }, ...rows(info(L), info(R), (v) => v, false),
+          el("div", { class: "sm-cmp-row tall" }, traitView(L.d), el("span", { class: "k", text: "특성" }), traitView(R.d)),
+          ...rows(price(L), price(R), (v) => v, false));
+      }
+      return el("div", { class: "sm-cmp-two" }, clubList(L.d), clubList(R.d));
+    };
 
     const closeBtn = el("button", { type: "button", class: "sm-modal-close", text: "✕", ariaLabel: "닫기" });
     closeBtn.addEventListener("click", closeDetailDialog);
+    const tabs = [["stats", "능력치"], ["traits", "특징"], ["clubs", "클럽 경력"]];
+    function render() {
+      const focusKey = document.activeElement?.dataset?.k;
+      const [L, R] = sides;
+      detailDialog.replaceChildren(
+        el("div", { class: "sm-modal-head" }, el("div", { class: "sm-modal-title" }, el("strong", { text: "선수 비교" })), closeBtn),
+        el("div", { class: "sm-cmp-top" },
+          profile(L, 0),
+          el("div", { class: "sm-cmp-faces" },
+            el("div", { class: "sm-cmp-photo" }, photo({ ...L.c, grade: null }, { showSalary: false })),
+            el("span", { class: "sm-cmp-vs", text: "VS" }),
+            el("div", { class: "sm-cmp-photo" }, photo({ ...R.c, grade: null }, { showSalary: false }))),
+          profile(R, 1),
+        ),
+        el("div", { class: "sm-cmp-sums" }, summary(L), summary(R)),
+        el("div", { class: "sm-modal-tabs sm-cmp-tabs", role: "tablist" }, ...tabs.map(([id, label]) => {
+          const btn = el("button", { type: "button", role: "tab", ariaSelected: String(id === tab), class: "sm-tab-btn" + (id === tab ? " on" : ""), text: label });
+          btn.addEventListener("click", () => { tab = id; render(); detailDialog.querySelector(".sm-cmp-tabs .on")?.focus(); });
+          return btn;
+        })),
+        el("div", { class: "sm-modal-body" }, tabBody()),
+      );
+      if (focusKey) detailDialog.querySelector(`[data-k="${focusKey}"]`)?.focus();
+    }
+    render();
+    detailDialog.className = "sm-detail-dialog is-compare";
+    const seq = ++dialogSeq;
+    if (!detailDialog.open) detailDialog.showModal();
+    closeBtn.focus();
+    const load = (c) => api(`/api/squad-maker/card/${c.sp_id}`).catch(() => ({}));
+    const [da, db] = await Promise.all([load(a), load(b)]);
+    if (!detailDialog.open || seq !== dialogSeq) return; // 그새 다른 창으로 바뀌었으면 그리지 않는다
+    sides[0].d = da; sides[1].d = db;
+    render();
+  }
 
-    const headerTitle = el("div", { class: "sm-modal-title" },
-      p.season_img ? el("img", { src: p.season_img, alt: p.season || "", class: "sm-ss-img" }) : null,
-      el("strong", { text: `${p.season ? p.season + " " : ""}${p.name}` }),
-      el("span", { class: "sm-modal-pos", text: `${loc.type === "sub" ? "후보" : slotObj.slot} · OVR ${p.final_ovr ?? p.ovr ?? "-"} (+${p.grade || 8})` }),
-    );
-    const tabBtns = [["stats", "능력치·시세"], ["seasons", "시즌 변경"], ["setup", "개인전술·특성·코치"]].map(([id, lbl]) => {
-      const b = el("button", { type: "button", class: "sm-tab-btn" + (id === activeTab ? " on" : ""), text: lbl });
+  // 시즌 변경: 같은 선수의 다른 시즌 카드 목록. 고르면 그 자리에 강화 단계 그대로 바꿔 넣는다
+  async function openSeasonPicker(loc) {
+    const slotObj = loc.type === "sub" ? state.subs[loc.index] : state.slots[loc.index];
+    const p = slotObj?.player;
+    if (!p) return;
+    detailDialog.className = "sm-detail-dialog";
+    const seq = ++dialogSeq;
+    const closeBtn = el("button", { type: "button", class: "sm-modal-close", text: "✕", ariaLabel: "닫기" });
+    closeBtn.addEventListener("click", closeDetailDialog);
+    const body = el("div", { class: "sm-modal-body" }, el("p", { class: "stat", text: "다른 시즌 카드를 불러오는 중…" }));
+    detailDialog.replaceChildren(
+      el("div", { class: "sm-modal-head" },
+        el("div", { class: "sm-modal-title" }, el("strong", { text: `${p.name} 시즌 변경` })), closeBtn),
+      body);
+    if (!detailDialog.open) detailDialog.showModal();
+    let list = [];
+    try { list = (await api(`/api/squad-maker/card/${p.sp_id}`)).other_seasons || []; } catch {}
+    if (!detailDialog.open || seq !== dialogSeq) return;
+    if (!list.length) { body.replaceChildren(el("p", { class: "stat", text: "다른 시즌 카드가 없어요." })); return; }
+    body.replaceChildren(el("div", { class: "sm-season-list" }, ...list.map((sc) => {
+      const isCur = sc.sp_id === p.sp_id;
+      const b = el("button", { type: "button", class: "sm-season-row" + (isCur ? " on" : "") },
+        sc.season_img ? el("img", { src: sc.season_img, alt: sc.season || "", class: "sm-ss-img" }) : null,
+        el("strong", { text: sc.season || "?" }),
+        el("span", { text: sc.main_position || "-" }),
+        el("span", { text: `OVR ${sc.ovr ?? "-"}` }),
+        el("span", { text: sc.salary != null ? `급여 ${sc.salary}` : "-" }),
+        el("span", { text: sc.price || (sc.ovr == null ? "선택 시 자동 조회" : "시세 없음") }));
       b.addEventListener("click", () => {
-        activeTab = id;
-        tabRow.querySelectorAll(".sm-tab-btn").forEach((n, idx) => n.classList.toggle("on", idx === [["stats", "seasons", "setup"].indexOf(activeTab)][0]));
-        renderBody();
+        if (!isCur) placeCardInTarget({ ...sc, grade: p.grade || sc.grade || 8 }, loc);
+        closeDetailDialog();
       });
       return b;
-    });
-    const tabRow = el("div", { class: "sm-modal-tabs" }, ...tabBtns);
-    const modalBody = el("div", { class: "sm-modal-body" }, el("p", { class: "stat", text: "상세 정보를 불러오는 중…" }));
-
-    detailDialog.replaceChildren(
-      el("div", { class: "sm-modal-head" }, headerTitle, closeBtn),
-      tabRow,
-      modalBody,
-    );
-    if (mobile.matches) {
-      notice.hidden = true;
-      const grade = el("select", { class: "sm-act", ariaLabel: "강화 단계" },
-        ...gradeOptions.map(({ value, label }) => el("option", { value, text: label + "강" })));
-      grade.value = String(p.grade || 8);
-      grade.onchange = () => { closeDetailDialog(); changeGrade(loc, Number(grade.value)); };
-      const remove = el("button", { type: "button", class: "sm-act sm-act-danger", text: "비우기" });
-      const replace = el("button", { type: "button", class: "sm-act sm-act-primary", text: "선수 교체" });
-      remove.onclick = () => { closeDetailDialog(); setPlayerAt(loc, () => null); };
-      replace.onclick = () => { closeDetailDialog(); selectedTarget = loc; openPicker(); };
-      detailDialog.append(el("div", { class: "sm-modal-foot" }, grade, remove, replace));
-    }
-    if (!detailDialog.open) detailDialog.showModal();
-
-    const renderBody = () => {
-      const curSlot = loc.type === "sub" ? state.subs[loc.index] : state.slots[loc.index];
-      const curP = curSlot?.player || p;
-      const g = curP.grade || 8;
-      const bTotal = curP.bonus_detail?.total ?? Math.max(0, (state.adap || 5) - 1);
-      const relStats = curP.relation_stats || {};
-      const statBoost = (OVR_INCREASE[g] ?? 0) + bTotal;
-
-      if (activeTab === "stats") {
-        if (!detailData) {
-          modalBody.replaceChildren(el("p", { class: "stat", text: "상세 능력치를 불러오는 중…" }));
-          return;
-        }
-        const summ = Object.entries(detailData.summary || {}).map(([k, v]) => {
-          const val = Number(v) + statBoost;
-          return el("div", { class: "sm-sum-item" },
-            el("span", { text: k }),
-            el("strong", { text: String(val) }),
-          );
-        });
-        const profBits = [
-          detailData.height && `${detailData.height}cm`,
-          detailData.weight && `${detailData.weight}kg`,
-          detailData.body_type,
-          detailData.skill_moves && `개인기 ★${detailData.skill_moves}`,
-          detailData.left_foot && detailData.right_foot && `L${detailData.left_foot}/R${detailData.right_foot}`,
-          detailData.nation,
-          detailData.reputation,
-        ].filter(Boolean).join(" · ");
-
-        const statGrid = el("div", { class: "sm-stat-grid" });
-        for (const [k, rawV] of Object.entries(detailData.stats || {})) {
-          const extraRel = relStats[k] || 0;
-          const totalV = Number(rawV) + statBoost + extraRel;
-          const rowCls = totalV >= 130 ? "hi" : totalV >= 115 ? "mid" : "";
-          statGrid.append(
-            el("div", { class: "sm-stat-cell " + rowCls },
-              el("span", { text: k }),
-              el("strong", { text: extraRel ? `${totalV} (+${extraRel})` : String(totalV) }),
-            ),
-          );
-        }
-
-        const bonusBreakdown = curP.bonus_detail
-          ? `기본 ${curP.ovr ?? "-"} + 적응도 +${curP.bonus_detail.adapt} + 소속 +${curP.bonus_detail.affiliation} + 강화 +${curP.bonus_detail.enhance}${curP.bonus_detail.relation_all ? ` + 특성 +${curP.bonus_detail.relation_all}` : ""} = ${curP.final_ovr}`
-          : "";
-
-        const pricePills = Object.entries(detailData.prices || {}).sort((a, b) => Number(a[0]) - Number(b[0])).map(([grKey, bp]) => {
-          const pill = el("button", { type: "button", class: "sm-price-pill" + (Number(grKey) === g ? " on" : ""), text: `+${grKey}강 ${formatBpClient(bp)}` });
-          pill.addEventListener("click", () => {
-            const nextSlots = state.slots.map((s) => ({ ...s }));
-            const nextSubs = state.subs.map((s) => ({ ...s }));
-            if (loc.type === "sub") {
-              const pos = (curP.main_position || "ST").toUpperCase();
-              nextSubs[loc.index].player = refreshPlayerStats(curP, pos, curP.code ?? 25, Number(grKey));
-            } else {
-              nextSlots[loc.index].player = refreshPlayerStats(curP, curSlot.slot, curSlot.code, Number(grKey));
-            }
-            commitState({ ...state, slots: nextSlots, subs: nextSubs });
-            renderBody();
-          });
-          return pill;
-        });
-
-        const clubs = detailData.clubs?.length ? detailData.clubs : curP.clubs;
-        const traits = detailData.traits?.length ? detailData.traits : curP.traits;
-        modalBody.replaceChildren(
-          el("div", { class: "sm-modal-prof" },
-            el("div", { text: profBits || "신체 정보 없음" }),
-            bonusBreakdown ? el("div", { class: "sm-bonus-line", text: bonusBreakdown }) : null,
-            clubs?.length ? el("div", { class: "sm-clubs-line", text: `소속 경력: ${clubs.slice(0, 6).join(", ")}` }) : null,
-            traits?.length ? el("div", { class: "sm-traits-line", text: `고유 특성: ${traits.join(", ")}` }) : null,
-          ),
-          summ.length ? el("div", { class: "sm-sum-grid" }, ...summ) : null,
-          pricePills.length ? el("div", { class: "sm-price-grid" }, ...pricePills) : null,
-          Object.keys(detailData.stats || {}).length ? statGrid : el("p", { class: "stat", text: "세부 능력치가 아직 수집되지 않은 카드예요." }),
-        );
-      } else if (activeTab === "seasons") {
-        if (!detailData) {
-          modalBody.replaceChildren(el("p", { class: "stat", text: "다른 시즌 카드를 불러오는 중…" }));
-          return;
-        }
-        const seasonsList = detailData.other_seasons || [];
-        if (!seasonsList.length) {
-          modalBody.replaceChildren(el("p", { class: "stat", text: "다른 시즌 카드가 없어요." }));
-          return;
-        }
-        const rows = seasonsList.map((sc) => {
-          const isCur = sc.sp_id === curP.sp_id;
-          const b = el("button", { type: "button", class: "sm-season-row" + (isCur ? " on" : "") },
-            sc.season_img ? el("img", { src: sc.season_img, alt: sc.season || "", class: "sm-ss-img" }) : null,
-            el("strong", { text: sc.season || "?" }),
-            el("span", { text: sc.main_position || "-" }),
-            el("span", { text: `OVR ${sc.ovr ?? "-"}` }),
-            el("span", { text: sc.salary != null ? `급여 ${sc.salary}` : "-" }),
-            el("span", { text: sc.price || (sc.ovr == null ? "선택 시 자동 조회" : "시세 없음") }),
-          );
-          b.addEventListener("click", () => {
-            if (!isCur) {
-              placeCardInTarget({ ...sc, grade: curP.grade || sc.grade || 8 }, loc);
-            }
-            closeDetailDialog();
-          });
-          return b;
-        });
-        modalBody.replaceChildren(el("div", { class: "sm-season-list" }, ...rows));
-      } else {
-        // 개인전술 · 획득 특성 · 훈련 코치
-        const setup = {
-          tactics: { ar: "균형잡힌 공격", dp: "기본 수비 지원", in: "일반적인 차단", sr: "균형잡힌 침투 지원", att: 2, def: 2, ...(curP.tactics || {}) },
-          acquired_traits: [...(curP.acquired_traits || [])],
-          coaches: [...(curP.coaches || [])],
-        };
-        const saveSetup = () => {
-          const nextSlots = state.slots.map((s) => ({ ...s }));
-          const nextSubs = state.subs.map((s) => ({ ...s }));
-          const targetObj = loc.type === "sub" ? nextSubs[loc.index] : nextSlots[loc.index];
-          if (targetObj?.player) {
-            targetObj.player = { ...targetObj.player, ...setup };
-            commitState({ ...state, slots: nextSlots, subs: nextSubs }, { pushHistory: false, evalServer: false });
-          }
-        };
-
-        const mkSel = (label, opts, curVal, onPick) => {
-          const sel = el("select", { class: "sm-mini-select" },
-            ...opts.map((o) => el("option", { value: String(o), text: String(o), selected: o === curVal })));
-          sel.addEventListener("change", () => { onPick(sel.value); saveSetup(); });
-          return el("label", { class: "sm-setup-field" }, el("span", { text: label }), sel);
-        };
-
-        const traitOptions = (meta.new_traits?.length ? meta.new_traits : [
-          "라인 브레이커", "트릭스터", "파이터", "체이서", "2개의 심장", "아크로바틱 피니셔", "스피드스터", "타이탄", "레이저 슈터", "프레데터", "블로커", "커맨더",
-        ]);
-        const traitWrap = el("div", { class: "sm-trait-chips" });
-        for (const trName of traitOptions) {
-          const on = setup.acquired_traits.includes(trName);
-          const chip = el("button", { type: "button", class: "sm-pos-chip" + (on ? " on" : ""), text: trName });
-          chip.addEventListener("click", () => {
-            if (setup.acquired_traits.includes(trName)) {
-              setup.acquired_traits = setup.acquired_traits.filter((x) => x !== trName);
-            } else {
-              if (setup.acquired_traits.length >= 2) setup.acquired_traits.shift();
-              setup.acquired_traits.push(trName);
-            }
-            chip.classList.toggle("on", setup.acquired_traits.includes(trName));
-            saveSetup();
-          });
-          traitWrap.append(chip);
-        }
-
-        const coachWrap = el("div", { class: "sm-coach-list" });
-        const renderCoaches = () => {
-          const pills = setup.coaches.map((cName, ci) => {
-            const rm = el("button", { type: "button", class: "sm-coach-rm", text: "✕", ariaLabel: "코치 제거" });
-            rm.addEventListener("click", () => { setup.coaches.splice(ci, 1); saveSetup(); renderCoaches(); });
-            return el("span", { class: "sm-coach-pill" }, el("span", { text: cName }), rm);
-          });
-          const coachSel = el("select", { class: "sm-mini-select" },
-            el("option", { value: "", text: setup.coaches.length >= 3 ? "훈련 코치 최대 3개 적용됨" : "+ 훈련 코치 특성 추가" }),
-            ...COACH_PRESETS.filter((c) => !setup.coaches.includes(c)).map((c) => el("option", { value: c, text: c })));
-          coachSel.disabled = setup.coaches.length >= 3;
-          coachSel.addEventListener("change", () => {
-            if (!coachSel.value || setup.coaches.length >= 3) return;
-            setup.coaches.push(coachSel.value);
-            saveSetup();
-            renderCoaches();
-          });
-          coachWrap.replaceChildren(el("div", { class: "sm-coach-pills" }, ...pills), coachSel);
-        };
-        renderCoaches();
-
-        modalBody.replaceChildren(
-          el("div", { class: "sm-setup-group" },
-            el("h4", { text: "개인 전술" }),
-            el("div", { class: "sm-setup-grid" },
-              mkSel("공격 참여도", [1, 2, 3], setup.tactics.att, (v) => { setup.tactics.att = Number(v); }),
-              mkSel("수비 참여도", [1, 2, 3], setup.tactics.def, (v) => { setup.tactics.def = Number(v); }),
-              mkSel("공격 가담", PERSONAL_AR, setup.tactics.ar, (v) => { setup.tactics.ar = v; }),
-              mkSel("수비 지원", PERSONAL_DP, setup.tactics.dp, (v) => { setup.tactics.dp = v; }),
-              mkSel("차단", PERSONAL_IN, setup.tactics.in, (v) => { setup.tactics.in = v; }),
-              mkSel("침투 지원", PERSONAL_SR, setup.tactics.sr, (v) => { setup.tactics.sr = v; }),
-            ),
-          ),
-          el("div", { class: "sm-setup-group" },
-            el("h4", { text: "획득 특성 (5·8강 최대 2개)" }),
-            traitWrap,
-          ),
-          el("div", { class: "sm-setup-group" },
-            el("h4", { text: "훈련 코치 (최대 3개)" }),
-            coachWrap,
-          ),
-        );
-      }
-    };
-
-    try {
-      detailData = await api(`/api/squad-maker/card/${p.sp_id}`);
-      renderBody();
-    } catch {
-      detailData = { summary: {}, stats: {}, prices: p.prices || {}, other_seasons: [] };
-      renderBody();
-    }
+    })));
   }
 
   // --- Right Panel DOM: Search + Adv Filters + Avatar FAB + Chat Overlay ---
@@ -1413,9 +1389,25 @@ export function mountSquadMakerView(container, deps) {
   backToChatBtn.addEventListener("pointerleave", () => { fabBolt?.setColor(fabAccent); fabBolt?.setActive(false); });
   backToChatBtn.title = "스쿼드 봇 열기";
   const searchTitle = el("h3", { class: "sm-search-title", text: "선수 검색" });
+  const searchControls = el("div", { class: "sm-search-controls" }, searchForm, advBox);
+  const searchTabs = rubberSegment({
+    items: [{ value: "search", label: "선수 검색" }, { value: "fav", label: "관심 선수" }],
+    value: "search",
+    ariaLabel: "선수 목록 종류",
+    className: "sm-search-tabs",
+    onChange: (v) => {
+      favTab = v === "fav";
+      searchControls.hidden = favTab;
+      if (favTab) renderFavTab();
+      else if (searchResults.length) renderSearchResults(searchResults);
+      else runSearch();
+    },
+  });
+
   const searchPane = el("div", { class: "sm-search-pane" },
     searchTitle,
-    el("div", { class: "sm-search-controls" }, searchForm, advBox),
+    searchTabs,
+    searchControls,
     resultsStatus,
     resultsList,
   );
@@ -1672,7 +1664,7 @@ export function mountSquadMakerView(container, deps) {
   noticeUndo.onclick = undoLast;
   const notice = el("div", { class: "sm-notice", role: "status", hidden: true }, noticeText, noticeUndo);
   let noticeTimer = 0;
-  container.replaceChildren(layout, detailDialog, picker, notice);
+  container.replaceChildren(layout, picker, notice);
 
   function targetName() {
     const { type, index } = selectedTarget || defaultTarget;
@@ -1696,12 +1688,12 @@ export function mountSquadMakerView(container, deps) {
     toastStack.replaceChildren();
     notice.hidden = true;
     if (mobile.matches) {
-      actionMenu.setOptions([...actions, { value: "reset", label: "스쿼드 초기화", danger: true }]);
+      actionMenu.setOptions(buildActionOptions());
       picker.append(closePicker, searchPane);
       headRow.insertBefore(backToChatBtn, subTabsBar);
     } else {
       picker.close();
-      actionMenu.setOptions(actions);
+      actionMenu.setOptions(buildActionOptions());
       searchTitle.textContent = "선수 검색";
       rightPane.prepend(searchPane);
       rightPane.append(backToChatBtn);
@@ -2225,7 +2217,7 @@ export function mountSquadMakerView(container, deps) {
     setOdo(sumVals.sal, `${t.total_salary || 0}/${t.salary_cap || SALARY_CAP}`);
     sumVals.sal.classList.toggle("is-over", !!t.over_salary);
     setOdo(sumVals.ovr, t.avg_ovr != null ? String(Math.round(t.avg_ovr)) : "–");
-    setOdo(sumVals.price, (t.filled || t.subs_filled) ? t.total_price : "–");
+    setOdo(sumVals.price, (t.filled || t.subs_filled) ? (t.total_price_bp != null ? formatSquadBp(t.total_price_bp) : t.total_price) : "–");
   }
 
   function applyTcHighlight(indices) {
@@ -2252,7 +2244,7 @@ export function mountSquadMakerView(container, deps) {
     if (seasonIcon) {
       seasonIcon.classList.add("sm-season-btn");
       seasonIcon.title = "시즌 바꾸기";
-      seasonIcon.addEventListener("click", (ev) => { ev.stopPropagation(); openPlayerDetailModal(loc, "seasons"); });
+      seasonIcon.addEventListener("click", (ev) => { ev.stopPropagation(); openSeasonPicker(loc); });
     }
     const rm = el("button", { type: "button", class: "sm-slot-rm", text: "✕", ariaLabel: removeLabel, title: "빼기" });
     rm.addEventListener("click", (ev) => { ev.stopPropagation(); setPlayerAt(loc, () => null); });
@@ -2345,7 +2337,7 @@ export function mountSquadMakerView(container, deps) {
           attachSmItem(loc.type === "sub" ? buildAttachFromSub(state.subs[loc.index], loc.index) : buildAttachFromSlot(state.slots[loc.index], loc.index));
           if (!chatOpen) setChatOpen(true);
           setTimeout(() => chatInput.focus(), 40);
-        } else if (k === "detail") openPlayerDetailModal(loc);
+        } else if (k === "detail") openPlayerDetail(p.sp_id, p.grade);
         else setTimeout(() => float({ // 메뉴가 닫힌 뒤 같은 자리에서 다시 열린다
           label: "변경하기",
           options: [
@@ -2358,7 +2350,7 @@ export function mountSquadMakerView(container, deps) {
               if (mobile.matches) openPicker();
               else { setChatOpen(false); searchInput.focus({ preventScroll: true }); }
             } else if (k2 === "grade") setTimeout(() => openGradeMenu(anchor, loc), 120);
-            else openPlayerDetailModal(loc, "seasons");
+            else openSeasonPicker(loc);
           },
         }), 120);
       },
@@ -2969,6 +2961,363 @@ export function mountSquadMakerView(container, deps) {
     if (!mobile.matches) input.focus({ preventScroll: true });
   }
 
+  function sharpenCanvas(ctx, w, h, amount = 0.32) {
+    if (w * h > 2_200_000 || w < 3 || h < 3) return;
+    try {
+      const imgData = ctx.getImageData(0, 0, w, h);
+      const src = imgData.data;
+      const copy = new Uint8ClampedArray(src);
+      const row = w * 4;
+      for (let y = 1; y < h - 1; y++) {
+        for (let x = 1; x < w - 1; x++) {
+          const idx = (y * w + x) * 4;
+          for (let c = 0; c < 3; c++) {
+            const i = idx + c;
+            const blur = (copy[i - 4] + copy[i + 4] + copy[i - row] + copy[i + row]) * 0.25;
+            const v = copy[i] + amount * (copy[i] - blur);
+            src[i] = v < 0 ? 0 : v > 255 ? 255 : v;
+          }
+        }
+      }
+      ctx.putImageData(imgData, 0, 0);
+    } catch {}
+  }
+
+  function encodeCanvasImage(img, cropNorm = null, maxSide = 1920) {
+    const nw = img.naturalWidth || img.width;
+    const nh = img.naturalHeight || img.height;
+    let sx = 0, sy = 0, sw = nw, sh = nh;
+    if (cropNorm && cropNorm.w > 0.04 && cropNorm.h > 0.04) {
+      sx = Math.max(0, Math.round(cropNorm.x * nw));
+      sy = Math.max(0, Math.round(cropNorm.y * nh));
+      sw = Math.max(1, Math.min(nw - sx, Math.round(cropNorm.w * nw)));
+      sh = Math.max(1, Math.min(nh - sy, Math.round(cropNorm.h * nh)));
+    }
+    const maxDim = Math.max(sw, sh);
+    const scale = maxDim < 1280 ? Math.min(1.5, 1440 / maxDim) : Math.min(1, maxSide / maxDim);
+    const dw = Math.max(1, Math.round(sw * scale));
+    const dh = Math.max(1, Math.round(sh * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = dw;
+    canvas.height = dh;
+    const ctx = canvas.getContext("2d");
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, dw, dh);
+    sharpenCanvas(ctx, dw, dh, 0.32);
+    let dataUrl = canvas.toDataURL("image/jpeg", 0.88);
+    if (dataUrl.length > 2_800_000) dataUrl = canvas.toDataURL("image/jpeg", 0.76);
+    return dataUrl;
+  }
+
+  function addAmbiguousFixCard(ambiguous) {
+    if (!Array.isArray(ambiguous) || !ambiguous.length) return;
+    const list = el("div", { class: "sm-ss-amb-list" });
+    for (const amb of ambiguous) {
+      const candsWrap = el("div", { class: "sm-ss-cands" });
+      let activeSpid = amb.chosen_spid;
+      const btns = [];
+      const syncBtns = () => {
+        for (const [spid, b] of btns) b.classList.toggle("is-active", spid === activeSpid);
+      };
+      for (const cand of amb.candidates || []) {
+        const sImg = cand.season_img ? el("img", { class: "sm-ss-simg", src: cand.season_img, alt: cand.season || "" }) : null;
+        const lbl = [cand.season || "", cand.salary != null ? `급여 ${cand.salary}` : null, cand.price_text || cand.price || null].filter(Boolean).join(" · ");
+        const btn = el("button", { type: "button", class: "sm-ss-cand" }, sImg, el("span", { text: lbl || cand.name }));
+        btn.addEventListener("click", async () => {
+          if (btn.disabled) return;
+          recordFeature("squad_screenshot_pick");
+          activeSpid = cand.sp_id;
+          syncBtns();
+          if (cand.player) {
+            placeCardInTarget({ ...cand.player, grade: cand.grade || cand.player.grade || 8 }, { type: "starter", index: amb.slot_index });
+            return;
+          }
+          btn.disabled = true;
+          try {
+            const detail = await api(`/api/squad-maker/card/${cand.sp_id}`);
+            placeCardInTarget({ ...(detail.card || detail), sp_id: cand.sp_id, grade: cand.grade || 8 }, { type: "starter", index: amb.slot_index });
+          } catch {} finally { btn.disabled = false; }
+        });
+        btns.push([cand.sp_id, btn]);
+        candsWrap.append(btn);
+      }
+      syncBtns();
+      const row = el("div", { class: "sm-ss-amb-row" },
+        el("div", { class: "sm-ss-amb-head" },
+          el("span", { class: "sm-ss-slot-pill", text: amb.slot }),
+          el("strong", { text: amb.extracted?.name || amb.candidates?.[0]?.name || "" })),
+        candsWrap);
+      list.append(row);
+    }
+    const card = el("div", { class: "sm-import-card sm-ss-amb-card" },
+      el("div", { class: "sm-ss-amb-top" },
+        el("strong", { text: `헷갈리는 시즌 확인 (${ambiguous.length}자리)` }),
+        el("span", { text: "가장 유력한 카드로 먼저 채웠어요. 다르면 눌러서 바꿔 주세요." })),
+      list);
+    chatLogBox.append(card);
+    scrollChatLog({ force: true });
+  }
+
+  function addScreenshotImportCard({ mode = null } = {}) {
+    let importMode = mode || state.mode;
+    let loadedImg = null;
+    let cropNorm = null;
+    let loadedFileMeta = { name: "", size: 0 };
+    let busy = false;
+
+    const title = el("strong", { text: "스크린샷으로 가져오기" });
+    const icon = el("span", { class: "sm-ic-icon", ariaHidden: "true" });
+    icon.innerHTML = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.8"/><path d="m21 16-5-5-4 4-2-2-7 7"/></svg>';
+    const chev = el("span", { class: "sm-xc-chev sm-ic-chev", ariaHidden: "true" });
+    chev.style.transform = "rotate(180deg)";
+    chev.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+    const head = el("div", { class: "sm-ic-head", role: "button", tabIndex: 0, ariaExpanded: "true", ariaLabel: "스크린샷으로 가져오기 접기" },
+      icon, title, chev);
+
+    const tabs = rubberSegment({
+      items: [{ value: "official", label: "공식경기" }, { value: "manager", label: "감독모드" }],
+      value: importMode, ariaLabel: "불러올 팀 모드", onChange: (v) => { importMode = v; },
+    });
+
+    const dropMount = el("div", { class: "sm-ss-drop-mount" });
+    const imgEl = el("img", { class: "sm-ss-img", alt: "업로드한 스쿼드 스크린샷", draggable: false });
+    const cropBox = el("div", { class: "sm-ss-crop-box", hidden: true });
+    const previewBox = el("div", { class: "sm-ss-preview" }, imgEl, cropBox);
+    const clearCropBtn = el("button", { type: "button", class: "sm-ss-tool-btn", text: "선택 해제", hidden: true });
+    const resetImgBtn = el("button", { type: "button", class: "sm-ss-tool-btn", text: "다른 이미지" });
+    const toolsRow = el("div", { class: "sm-ss-tools" }, clearCropBtn, resetImgBtn);
+    const tip = el("p", { class: "sm-ss-tip", text: "전체 화면 스샷은 선수들이 있는 경기장 영역만 드래그해 자르면 더 정확해요." });
+    const previewWrap = el("div", { class: "sm-ss-preview-wrap", hidden: true }, previewBox, toolsRow, tip);
+    const hint = el("span", { class: "sm-ic-error", role: "alert" });
+    const go = el("button", { type: "submit", class: "sm-ic-go", text: "스쿼드 복구하기", hidden: true, disabled: true });
+    const body = el("div", { class: "sm-ic-body" }, tabs, dropMount, previewWrap, hint, go);
+    const card = el("form", { class: "sm-import-card sm-screenshot-card" }, head, body);
+
+    const syncCrop = () => {
+      const hasCrop = !!(cropNorm && cropNorm.w > 0.04 && cropNorm.h > 0.04);
+      cropBox.hidden = !hasCrop;
+      clearCropBtn.hidden = !hasCrop;
+      if (hasCrop) {
+        cropBox.style.left = `${(cropNorm.x * 100).toFixed(2)}%`;
+        cropBox.style.top = `${(cropNorm.y * 100).toFixed(2)}%`;
+        cropBox.style.width = `${(cropNorm.w * 100).toFixed(2)}%`;
+        cropBox.style.height = `${(cropNorm.h * 100).toFixed(2)}%`;
+      }
+    };
+
+    let fileDrop = null;
+    const loadImageFile = (file) => {
+      if (!file || !file.type.startsWith("image/")) {
+        fileDrop?.reset();
+        hint.textContent = "이미지 파일(JPEG·PNG·WEBP)만 올릴 수 있어요.";
+        card.style.height = "";
+        return;
+      }
+      loadedFileMeta = { name: file.name || "클립보드 이미지.png", size: file.size || 0 };
+      hint.textContent = "";
+      const reader = new FileReader();
+      reader.onload = () => {
+        const im = new Image();
+        im.onload = () => {
+          loadedImg = im;
+          cropNorm = null;
+          imgEl.src = im.src;
+          dropMount.hidden = true;
+          previewWrap.hidden = false;
+          syncCrop();
+          go.hidden = false;
+          go.disabled = false;
+          card.style.height = "";
+          scrollChatLog({ force: true });
+        };
+        im.onerror = () => {
+          fileDrop?.reset();
+          hint.textContent = "이미지를 읽지 못했어요. 다른 파일로 시도해 주세요.";
+          card.style.height = "";
+        };
+        im.src = String(reader.result || "");
+      };
+      reader.readAsDataURL(file);
+    };
+
+    fileDrop = mountFileDrop(dropMount, {
+      idleTitle: "여기에 스크린샷을 놓아주세요",
+      idleSub: "클릭 · 드래그 · Ctrl+V · JPG, PNG, WEBP",
+      onFile: (file) => loadImageFile(file),
+      onError: (msg) => {
+        hint.textContent = msg;
+        card.style.height = "";
+      },
+    });
+
+    // Drag-to-crop inside previewBox
+    let dragStart = null;
+    const normPoint = (ev) => {
+      const r = previewBox.getBoundingClientRect();
+      return {
+        x: Math.max(0, Math.min(1, (ev.clientX - r.left) / Math.max(1, r.width))),
+        y: Math.max(0, Math.min(1, (ev.clientY - r.top) / Math.max(1, r.height))),
+      };
+    };
+    previewBox.addEventListener("pointerdown", (ev) => {
+      if (busy || card.classList.contains("is-done") || !loadedImg || ev.button !== 0) return;
+      ev.preventDefault();
+      previewBox.setPointerCapture?.(ev.pointerId);
+      dragStart = normPoint(ev);
+      cropNorm = { x: dragStart.x, y: dragStart.y, w: 0, h: 0 };
+      syncCrop();
+    });
+    previewBox.addEventListener("pointermove", (ev) => {
+      if (!dragStart) return;
+      const cur = normPoint(ev);
+      cropNorm = {
+        x: Math.min(dragStart.x, cur.x),
+        y: Math.min(dragStart.y, cur.y),
+        w: Math.abs(cur.x - dragStart.x),
+        h: Math.abs(cur.y - dragStart.y),
+      };
+      syncCrop();
+    });
+    const endDrag = () => {
+      if (!dragStart) return;
+      dragStart = null;
+      if (!cropNorm || cropNorm.w <= 0.04 || cropNorm.h <= 0.04) cropNorm = null;
+      syncCrop();
+    };
+    previewBox.addEventListener("pointerup", endDrag);
+    previewBox.addEventListener("pointercancel", endDrag);
+
+    clearCropBtn.addEventListener("click", () => { cropNorm = null; syncCrop(); });
+    resetImgBtn.addEventListener("click", () => {
+      if (busy || card.classList.contains("is-done")) return;
+      loadedImg = null;
+      cropNorm = null;
+      loadedFileMeta = { name: "", size: 0 };
+      fileDrop.reset();
+      imgEl.removeAttribute("src");
+      previewWrap.hidden = true;
+      dropMount.hidden = false;
+      syncCrop();
+      go.hidden = true;
+      go.disabled = true;
+      hint.textContent = "";
+      card.style.height = "";
+    });
+
+    const onPaste = (ev) => {
+      if (!card.isConnected || card.classList.contains("is-done")) {
+        window.removeEventListener("paste", onPaste);
+        return;
+      }
+      if (busy) return;
+      const items = ev.clipboardData?.items || [];
+      for (const it of items) {
+        if (it.type && it.type.startsWith("image/")) {
+          const f = it.getAsFile();
+          if (f) {
+            ev.preventDefault();
+            if (previewWrap.hidden) fileDrop.absorbFile(f, (file) => loadImageFile(file));
+            else loadImageFile(f);
+            break;
+          }
+        }
+      }
+    };
+    window.addEventListener("paste", onPaste);
+
+    const p = spring(1, 240, 21), a = spring(1, 260, 28);
+    let raf = 0, last = 0, aTimer = 0;
+    const closedH = () => head.offsetHeight + 24;
+    const render = () => {
+      const q = Math.max(0, Math.min(1, p.x));
+      head.style.setProperty("--g", (1 - q).toFixed(3));
+      card.style.height = `${(closedH() + p.x * (body.offsetHeight + 4)).toFixed(2)}px`;
+      chev.style.transform = `rotate(${(180 * q).toFixed(1)}deg)`;
+      body.style.opacity = Math.max(0, Math.min(1, a.x)).toFixed(3);
+      body.style.transform = `translateY(${((1 - a.x) * 10).toFixed(2)}px)`;
+    };
+    const tick = (now) => {
+      const dt = Math.min((now - (last || now)) / 1000, 1 / 30);
+      last = now;
+      for (let k = 0; k < 4; k++) { springStep(p, dt / 4); springStep(a, dt / 4); }
+      render();
+      if (springSettled(p) && springSettled(a)) { raf = 0; last = 0; if (p.t === 1) card.style.height = ""; }
+      else raf = requestAnimationFrame(tick);
+    };
+    const setOpen = (open) => {
+      clearTimeout(aTimer);
+      p.t = open ? 1 : 0;
+      if (open) aTimer = setTimeout(() => { a.t = 1; if (!raf) raf = requestAnimationFrame(tick); }, 160);
+      else a.t = 0;
+      body.inert = !open;
+      card.classList.toggle("is-closed", !open);
+      head.ariaExpanded = String(open);
+      head.ariaLabel = `${title.textContent} ${open ? "접기" : "펼치기"}`;
+      if (matchMedia("(prefers-reduced-motion: reduce)").matches) { p.x = p.t; a.x = a.t = p.t; render(); if (open) card.style.height = ""; return; }
+      if (!raf) raf = requestAnimationFrame(tick);
+    };
+    head.addEventListener("click", () => { if (!busy) setOpen(p.t < .5); });
+    head.addEventListener("keydown", (ev) => { if ((ev.key === "Enter" || ev.key === " ") && !busy) { ev.preventDefault(); setOpen(p.t < .5); } });
+
+    card.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      if (!loadedImg || busy || card.classList.contains("is-done")) return;
+      recordFeature("squad_screenshot");
+      const before = state;
+      busy = true;
+      hint.textContent = "";
+      previewWrap.hidden = true;
+      go.hidden = true;
+      go.disabled = true;
+      dropMount.hidden = false;
+      card.style.height = "";
+      fileDrop.startProgress(loadedFileMeta.name, loadedFileMeta.size);
+      scrollChatLog({ force: true });
+      try {
+        const dataUrl = encodeCanvasImage(loadedImg, cropNorm, cropNorm ? 1400 : 1920);
+        const res = await api("/api/squad-maker/import-screenshot", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...betaHeaders(), ...adminHeader() },
+          body: JSON.stringify({ image: dataUrl, mode: importMode, session_id: smSessionId || null }),
+        });
+        recordFeature("squad_screenshot_ok");
+        attachedTeam = null;
+        updateSessionTeamBadge();
+        applyRemoteState(res.squad_state, { highlightChanged: true });
+        await fileDrop.complete({
+          title: "복구 완료",
+          sub: `${loadedFileMeta.name || "스크린샷"} · ${res.matched_count}명 인식`,
+        });
+        busy = false;
+        card.classList.add("is-done");
+        window.removeEventListener("paste", onPaste);
+        title.textContent = "스크린샷 불러오기 완료";
+        go.textContent = "불러오기 완료";
+        if (tabs) tabs.inert = true;
+        setOpen(false);
+        const after = state;
+        const missMsg = res.unmatched?.length ? ` (${res.unmatched.join(", ")}은 직접 배치해 주세요)` : "";
+        await botSay(`${res.formation || state.formation} 스쿼드에서 ${res.matched_count}명을 캔버스에 복구했어요.${missMsg} 확인 후 바꿀 자리나 조건을 말씀해 주세요.`);
+        streamer.addStaticTurn({ changes: squadChanges(before, after), snapshot: after, onUndo: cardSync(after), fullTitle: "스크린샷 스쿼드" });
+        if (res.ambiguous?.length) addAmbiguousFixCard(res.ambiguous);
+      } catch (err) {
+        recordFeature("squad_screenshot_fail");
+        busy = false;
+        fileDrop.reset();
+        dropMount.hidden = true;
+        previewWrap.hidden = false;
+        go.hidden = false;
+        go.disabled = false;
+        hint.textContent = err?.message || "이미지를 분석하지 못했어요.";
+        card.style.height = "";
+      }
+    });
+
+    chatLogBox.append(card);
+    scrollChatLog({ force: true });
+  }
+
   // 채팅 안의 선택 카드 (모델의 show_choice_card가 띄운다). 단일(택 1) · 복수 선택 + 기타 직접 입력 지원
   function addChoiceCard({ title = "선택해 주세요", choices = [], multi = false, placeholder = "" } = {}) {
     if (!Array.isArray(choices) || !choices.length) return;
@@ -3155,6 +3504,21 @@ export function mountSquadMakerView(container, deps) {
     askingImport = false;
   }
 
+  async function askScreenshotImport() {
+    if (!isScreenshotEnabled()) return;
+    setChatOpen(true);
+    if (askingImport) return;
+    askingImport = true;
+    streamer.addUserBubble("스크린샷으로 스쿼드를 가져오고 싶어요");
+    await botSay("스크린샷 업로드 카드 바로 열어드릴게요!");
+    const think = streamer.beginAiReply({ statusLabel: "생각 중" }); // 카드도 점 세 개 뒤에 (1.5초)
+    await new Promise((r) => setTimeout(r, 1500));
+    think.el.remove();
+    addScreenshotImportCard();
+    await botSay("스크린샷 업로드 카드 열어드렸어요. 이미지를 올리거나 붙여넣고 필요하면 선수 영역만 드래그해 자른 뒤 복구하기를 눌러 주세요. 지금 캔버스는 바뀌지만 되돌릴 수 있어요.", 1500);
+    askingImport = false;
+  }
+
   importBtn.addEventListener("click", (ev) => {
     ev.stopPropagation();
     popOpen = !popOpen;
@@ -3206,10 +3570,26 @@ export function mountSquadMakerView(container, deps) {
     compPopOpen = true;
     syncCompPop();
   }
-  const gooMenu = mountGooMenu(gooRoot, [
-    { mark: "@", label: "구단주명으로 스쿼드 가져오기", run: () => openCompPop("@") },
-    { mark: "#", label: "스쿼드 피드 ID로 스쿼드 가져오기", run: () => openCompPop("#") },
-  ]);
+  const buildGooActions = () => {
+    const opts = [
+      { mark: "@", label: "구단주명으로 스쿼드 가져오기", run: () => { closeCompPop(); askImport("@"); } },
+      { mark: "#", label: "스쿼드 피드 ID로 스쿼드 가져오기", run: () => { closeCompPop(); askImport("#"); } },
+    ];
+    if (isScreenshotEnabled()) {
+      opts.push({
+        mark: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block;margin:auto"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.5"/><path d="m21 16-5-5-4 4-2-2-7 7"/></svg>',
+        label: "스크린샷으로 스쿼드 가져오기",
+        run: () => { closeCompPop(); askScreenshotImport(); },
+      });
+    }
+    return opts;
+  };
+  let gooMenu = mountGooMenu(gooRoot, buildGooActions());
+  onScreenshotAccessChange?.(() => {
+    actionMenu.setOptions(buildActionOptions());
+    gooMenu.destroy();
+    gooMenu = mountGooMenu(gooRoot, buildGooActions());
+  });
 
   compPopOk.addEventListener("click", () => {
     const val = compPopInput.value.trim();
@@ -3321,6 +3701,31 @@ export function mountSquadMakerView(container, deps) {
     return [text.slice(0, i), el("mark", { class: "sm-hl", text: text.slice(i, i + q.length) }), text.slice(i + q.length)];
   }
 
+  // 관심 선수: 이 브라우저(localStorage)에만 저장. 카드 정보를 통째로 담아 두어 검색 없이도 목록을 그린다
+  const FAV_KEY = "sm-fav-cards";
+  let favs = [];
+  try { favs = JSON.parse(localStorage.getItem(FAV_KEY) || "[]"); if (!Array.isArray(favs)) favs = []; } catch { favs = []; }
+  const isFav = (id) => favs.some((f) => f.sp_id === id);
+  function toggleFav(c) {
+    favs = isFav(c.sp_id) ? favs.filter((f) => f.sp_id !== c.sp_id) : [JSON.parse(JSON.stringify(c)), ...favs].slice(0, 60);
+    try { localStorage.setItem(FAV_KEY, JSON.stringify(favs)); } catch {}
+  }
+  let favTab = false;
+  const favEmpty = () => el("div", { class: "sm-empty-search", text: "선수 옆 ☆를 눌러 관심 선수를 담아 보세요." });
+  function favTabEmptyCheck() { if (!favs.length) resultsList.replaceChildren(favEmpty()); }
+  function renderFavTab() {
+    resultsStatus.textContent = "";
+    if (!favs.length) return resultsList.replaceChildren(favEmpty());
+    resultsList.replaceChildren(resultsHl, ...favs.map((c) => buildCardRow({ ...c })));
+    resultsHl.classList.remove("on");
+  }
+  // 비교 기준 카드: 데스크톱에서 행을 눌러 고르면 다른 행의 돋보기가 VS로 바뀐다
+  let compareBase = null;
+  function togglePick(c) {
+    compareBase = compareBase?.sp_id === c.sp_id ? null : c;
+    resultsList.querySelectorAll(".sm-card-row").forEach((r) => r._syncPick?.());
+  }
+
   // 검색 결과는 행을 눌러 미리보고 강화와 배치는 별도 버튼으로 처리한다.
   function buildCardRow(c) {
     c.grade = c.grade || previewGrade || 8;
@@ -3358,7 +3763,35 @@ export function mountSquadMakerView(container, deps) {
     infoBtn.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9.25"/><path d="M12 11V16.5"/><circle cx="12" cy="7.75" r="1" fill="currentColor" stroke="none"/></svg>';
     infoBtn.addEventListener("click", (ev) => { ev.stopPropagation(); openCardPreview(c); });
 
+    const place = () => placeCardInTarget(c, selectedTarget);
+    const favBtn = el("button", { type: "button", class: "sm-card-fav", ariaLabel: `${c.name} 관심 선수` });
+    const paintFav = () => {
+      const on = isFav(c.sp_id);
+      favBtn.classList.toggle("on", on);
+      favBtn.ariaPressed = String(on);
+      favBtn.textContent = on ? "★" : "☆";
+      favBtn.title = on ? "관심 선수 해제" : "관심 선수로 담기";
+    };
+    paintFav();
+    favBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      toggleFav(c);
+      paintFav();
+      if (favTab) { row.remove(); favTabEmptyCheck(); }
+    });
+    const SVG = (inner) => `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
+    const detailBtn = el("button", { type: "button", class: "sm-card-act", ariaLabel: `${c.name} 상세정보`, title: "상세" });
+    detailBtn.innerHTML = SVG('<circle cx="10.5" cy="10.5" r="7"/><path d="M15.6 15.6L20.5 20.5"/><path d="M7.5 10.5A3 3 0 0 1 10.5 7.5"/>').replace("<svg", '<svg class="ic-zoom"')
+      + SVG('<path d="M19.67 17.17A9.25 9.25 0 1 0 17.44 19.48"/><path d="M6.4 8.8L8.6 15.2L10.8 8.8"/><path d="M17.6 9.6C16.9 8.9 15.9 8.6 15.2 8.7C14.1 8.8 13.4 9.5 13.5 10.4C13.6 11.2 14.3 11.6 15.4 12C16.6 12.4 17.6 12.9 17.6 13.9C17.6 14.8 16.7 15.4 15.6 15.4C14.7 15.4 13.9 15 13.3 14.3"/>').replace("<svg", '<svg class="ic-vs"');
+    const isVs = () => compareBase && compareBase.sp_id !== c.sp_id;
+    detailBtn.addEventListener("click", (ev) => { ev.stopPropagation(); if (isVs()) openCompareDialog(compareBase, c); else openCardPreview(c); });
+    const placeBtn = el("button", { type: "button", class: "sm-card-act primary", ariaLabel: `${c.name} 배치`, title: "배치" });
+    placeBtn.innerHTML = SVG('<circle cx="12" cy="12" r="9.25"/><path d="M12 8V16"/><path d="M8 12H16"/>');
+    placeBtn.addEventListener("click", (ev) => { ev.stopPropagation(); place(); });
+
+    // 영상처럼: [포지션·★] [사진] [시즌·이름 / 급여·OVR·강화·발·특성] [가격 ↔ 호버 버튼]
     const row = el("div", { class: "sm-card-row", tabIndex: 0 },
+      el("div", { class: "sm-card-lead" }, el("span", { class: `sm-card-pos pos-${lineCls}`, text: c.main_position || "-" }), favBtn),
       thumb,
       el("div", { class: "sm-card-info" },
         el("div", { class: "sm-card-top" },
@@ -3367,18 +3800,28 @@ export function mountSquadMakerView(container, deps) {
           infoBtn,
         ),
         el("div", { class: "sm-card-meta" },
-          el("span", { class: `sm-card-pos pos-${lineCls}`, text: c.main_position || "-" }),
-          ovrEl, sal, foot,
+          sal, ovrEl, gradeSel, foot,
           el("div", { class: "sm-card-trs" }, ...traitIcons),
         ),
-        el("div", { class: "sm-card-acts" }, gradeSel, priceEl),
       ),
+      el("div", { class: "sm-card-side" }, priceEl, el("div", { class: "sm-card-hover-acts" }, detailBtn, placeBtn)),
     );
 
-    // 행을 누르면 선택한 자리에 바로 배치 (상세정보는 이름 옆 ⓘ)
-    const place = () => placeCardInTarget(c, selectedTarget);
-    row.addEventListener("click", () => { if (performance.now() < suppressClickUntil) return; place(); });
-    row.addEventListener("keydown", (ev) => { if (ev.target === row && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); place(); } });
+    row._syncPick = () => {
+      row.classList.toggle("is-picked", compareBase?.sp_id === c.sp_id);
+      const vs = isVs();
+      detailBtn.classList.toggle("vs", !!vs);
+      detailBtn.title = vs ? "비교" : "상세";
+      detailBtn.ariaLabel = vs ? `${compareBase.name}와 ${c.name} 비교` : `${c.name} 상세정보`;
+    };
+    row._syncPick();
+
+    // 데스크톱: 행을 누르면 비교 기준으로 고르고(다시 누르면 해제), 배치는 호버 버튼의 +로만.
+    // 호버가 없는 화면(모바일 선택창·터치)은 행을 누르면 배치
+    const hoverUi = matchMedia("(min-width: 981px) and (hover: hover)");
+    const onRow = () => (hoverUi.matches ? togglePick(c) : place());
+    row.addEventListener("click", () => { if (performance.now() < suppressClickUntil) return; onRow(); });
+    row.addEventListener("keydown", (ev) => { if (ev.target === row && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); onRow(); } });
     wireFloatingSourceDrag(
       row,
       buildAttachFromCard(c),
@@ -3389,6 +3832,7 @@ export function mountSquadMakerView(container, deps) {
   }
 
   async function runSearch({ immediateLive = false } = {}) {
+    if (favTab) return; // 관심 선수 탭을 보는 중엔 검색 결과로 덮지 않는다
     clearTimeout(liveTimer);
     syncAdvBadge();
     const seq = ++searchSeq;
@@ -3602,6 +4046,7 @@ export function mountSquadMakerView(container, deps) {
               get_team_color_info: "팀컬러 확인 중",
               get_ranker_squad: "랭커 스쿼드 확인 중",
               resolve_terms: "용어 확인 중",
+              get_site_guide: "사이트 안내 확인 중",
               show_team_import: "가져오기 준비 중",
               show_choice_card: "선택지 정리 중",
             };
@@ -3699,6 +4144,8 @@ export function mountSquadMakerView(container, deps) {
   renderSquadSide();
 
   return {
+    // 메인 화면 선수 메뉴의 "선수 상세": 스쿼드메이커 선수 정보 창을 그대로 연다
+    openPlayerDetail,
     onShow() {
       ensureMeta();
       renderSquadSide();

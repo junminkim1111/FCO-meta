@@ -102,7 +102,8 @@ def test_guide_pages_and_their_files(client):
 def test_meta(client):
     meta = client.get("/api/meta").json()
     assert meta["backend"] == "rules"
-    assert set(meta) == {"backend", "daily_scope"}
+    assert meta["screenshot_enabled"] is False
+    assert set(meta) == {"backend", "daily_scope", "screenshot_enabled"}
 
 
 def test_formations_and_errors(client):
@@ -1532,6 +1533,71 @@ def test_playstyle_tool_summarizes_the_attached_teams_recent_matches(db, monkeyp
     assert mr["mode"] == "감독모드" and mr["match_types"] == {"감독모드": 2}
     assert mr["record"]["오류"] == 1 and mr["record"]["승부차기"] == 1
     assert mr["record"]["승률"] == "100%"  # 오류 경기 1건은 승률 분모에서 제외
+
+
+def test_playstyle_falls_back_to_view_context_and_nickname_and_coach_stats(db, monkeypatch):  # noqa: F811
+    import copy
+    import json
+    import threading
+    from pathlib import Path
+
+    import fco_meta.web.app as web_app
+
+    detail = json.loads((Path(__file__).parent / "fixtures/openapi/match_detail.json").read_text())
+    me = "00000000000000000000000000000001"
+
+    class CoachFallbackApi:
+        ouid_calls = []
+        match_calls = []
+
+        def get_ouid(self, nickname):
+            CoachFallbackApi.ouid_calls.append(nickname)
+            return me
+
+        def user_matches(self, ouid, matchtype=50, offset=0, limit=10):
+            CoachFallbackApi.match_calls.append(matchtype)
+            return ["m1"] if matchtype in (50, 52) else []
+
+        def match_detail(self, match_id):
+            return copy.deepcopy(detail)
+
+    monkeypatch.setenv("NEXON_API_KEY", "test")
+    monkeypatch.setattr(web_app, "_nexon", CoachFallbackApi)
+    monkeypatch.setattr(web_app, "_PLAYSTYLE", {})
+    monkeypatch.setattr(web_app, "_OUID_CACHE", {})
+
+    # 1) @팀이 없어도 연결된 전적 화면(view_context)에서 닉네임·모드를 이어받아 분석
+    session = web_app._Session()
+    session.view_context = {"nav": "record", "mode": "official", "coach": "랭커1"}
+    tools = web_app._SessionTools(web_app._LockedTools(Toolbox(db.conn), threading.Lock()), session)
+    vc_content, vc_err = tools.run("analyze_playstyle", {})
+    vc_res = json.loads(vc_content)
+    assert not vc_err and vc_res["owner"] == "@랭커1" and vc_res["matches"] == 1
+    assert CoachFallbackApi.ouid_calls == ["랭커1"] and CoachFallbackApi.match_calls == [50, 60, 30]
+
+    # 2) 명시적 nickname + mode="manager" 호출 (cached ouid 재사용 + matchtype=52 조회)
+    mgr_content, mgr_err = tools.run("analyze_playstyle", {"nickname": "랭커1", "mode": "manager"})
+    mgr_res = json.loads(mgr_content)
+    assert not mgr_err and mgr_res["mode"] == "감독모드" and mgr_res["match_types"] == {"감독모드": 1}
+    assert CoachFallbackApi.ouid_calls == ["랭커1"]
+    assert CoachFallbackApi.match_calls == [50, 60, 30, 52]
+
+    # 3) _coach_for_model이 shooting·etc·match_types·how_to_read를 보존
+    model_coach = web_app._coach_for_model({
+        "nickname": "랭커1",
+        "mode": "official",
+        "stats": {
+            "matches": 1,
+            "match_types": {"공식경기": 1},
+            "shooting": {"경기당 슈팅": 5},
+            "etc": {"컨트롤러": {"키보드": 1}},
+            "how_to_read": "guide",
+        },
+    })
+    assert model_coach["stats"]["match_types"] == {"공식경기": 1}
+    assert model_coach["stats"]["shooting"] == {"경기당 슈팅": 5}
+    assert model_coach["stats"]["etc"] == {"컨트롤러": {"키보드": 1}}
+    assert model_coach["stats"]["how_to_read"] == "guide"
 
 
 def test_web_mode_and_squad_value_endpoints_and_team_cache(tmp_path, fixture_html, monkeypatch):
@@ -3261,3 +3327,287 @@ def test_poster_image_proxy_caches_and_serves_png_urls(client, monkeypatch):
     assert client.get("/api/squad-maker/poster-image/playersAction/2.png").status_code == 404
     assert client.get("/api/squad-maker/poster-image/bad/2.png").status_code == 404
     assert calls == ["p1.png", "p2.png"]
+
+
+def _enable_unfiltered_snapshot(db):
+    as_of = db.conn.execute("SELECT MAX(data_as_of) FROM ranker_snapshot WHERE mode = '1vs1'").fetchone()[0]
+    db.conn.execute(
+        "UPDATE crawl_run SET status = 'ok', data_as_of = ?, rows_saved = 4 WHERE id = 1",
+        (as_of,),
+    )
+    db.conn.commit()
+
+
+def test_meta_briefing_rules_and_disk_cache(db, tmp_path):  # noqa: F811
+    empty_c = TestClient(create_app(tmp_path / "db.sqlite"))
+    empty_res = empty_c.get("/api/meta-briefing?mode=official")
+    assert empty_res.status_code == 200 and empty_res.json()["lines"] == []
+
+    _enable_unfiltered_snapshot(db)
+    c = TestClient(create_app(tmp_path / "db.sqlite"))
+    res = c.get("/api/meta-briefing?mode=official")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["mode"] == "official"
+    assert data["source"] == "rules"
+    assert len(data["lines"]) == 3
+    assert data["lines"][0]["action"] == {"type": "formation", "value": "4-2-3-1"}
+    assert data["lines"][1]["action"] == {"type": "team_color", "value": "아스널"}
+    assert data["lines"][2]["action"]["type"] == "chat" and data["lines"][2]["action"]["prompt"]
+    assert (tmp_path / "db.meta_briefing.json").exists()
+
+
+def test_meta_briefing_llm_sanitizes_and_persists_across_restart(db, tmp_path, monkeypatch):  # noqa: F811
+    import fco_meta.web.app as web_app
+
+    _enable_unfiltered_snapshot(db)
+    calls = []
+
+    class FakeHttp:
+        def post(self, url, **kw):
+            calls.append(url)
+            body = {
+                "lines": [
+                    {"tag": "포메이션", "text": "4-2-3-1 포메이션이 75.0% 점유율로 1위", "action": {"type": "formation", "value": "4-2-3-1"}},
+                    {"tag": "팀컬러", "text": "아스널 중심 조합 강세", "action": {"type": "team_color", "value": "없는팀컬러"}},
+                    {"tag": "주목 선수", "text": "핵심 볼란치 조합이 상위권을 지배", "action": {"type": "chat", "prompt": "4-2-3-1 핵심 볼란치 추천해 줘"}},
+                ]
+            }
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": json.dumps(body, ensure_ascii=False)}}]},
+                request=httpx.Request("POST", url),
+            )
+
+    monkeypatch.setattr(web_app, "_http", lambda: FakeHttp())
+    c1 = TestClient(create_app(tmp_path / "db.sqlite", backend="llm"))
+    r1 = c1.get("/api/meta-briefing?mode=official")
+    assert r1.status_code == 200
+    d1 = r1.json()
+    assert d1["source"] == "llm"
+    assert d1["lines"][0]["action"] == {"type": "formation", "value": "4-2-3-1"}
+    assert d1["lines"][1]["action"]["type"] == "chat"  # 환각된 팀컬러는 chat fallback으로 정화
+    assert len(calls) == 1
+
+    # 서버 재시작(새 app 인스턴스) 시 디스크 캐시에서 재사용해 LLM을 다시 부르지 않는다
+    c2 = TestClient(create_app(tmp_path / "db.sqlite", backend="llm"))
+    r2 = c2.get("/api/meta-briefing?mode=official")
+    assert r2.status_code == 200
+    assert r2.json()["lines"] == d1["lines"]
+    assert len(calls) == 1
+
+
+def test_meta_briefing_llm_failure_fallback_and_cooldown(db, tmp_path, monkeypatch):  # noqa: F811
+    import fco_meta.web.app as web_app
+
+    _enable_unfiltered_snapshot(db)
+    calls = []
+
+    class BrokenHttp:
+        def post(self, url, **kw):
+            calls.append(url)
+            raise RuntimeError("llm down")
+
+    monkeypatch.setattr(web_app, "_http", lambda: BrokenHttp())
+    c = TestClient(create_app(tmp_path / "db.sqlite", backend="llm"))
+    r1 = c.get("/api/meta-briefing?mode=official")
+    r2 = c.get("/api/meta-briefing?mode=official")
+    assert r1.status_code == 200 and r2.status_code == 200
+    assert r1.json()["source"] == "rules" and len(r1.json()["lines"]) == 3
+    assert len(calls) == 1
+    assert not (tmp_path / "db.meta_briefing.json").exists()
+
+
+def test_feature_usage_accepts_ai_coaching_and_meta_briefing(client):
+    for ev in (
+        "record_ai_coaching",
+        "meta_briefing_click",
+        "squad_screenshot",
+        "squad_screenshot_ok",
+        "squad_screenshot_fail",
+        "squad_screenshot_pick",
+    ):
+        assert client.post("/api/feature-usage", json={"event": ev}).status_code == 204
+
+
+def test_squad_screenshot_import_caches_validates_and_rate_limits(db, tmp_path, monkeypatch):  # noqa: F811
+    import base64
+    import fco_meta.web.app as web_app
+
+    Toolbox(db.conn)
+    db.conn.execute("INSERT OR REPLACE INTO meta_season (season_id, class_name) VALUES (290, '25UCL (25 UCL)')")
+    db.conn.execute(
+        "INSERT OR REPLACE INTO card (spid, pid, season_id, season_code, name, main_position, ovr, salary, rating, rating_count, updated_at)"
+        " VALUES (290999001, 999001, 290, '25UCL', '테스트선수', 'CDM', 118, 28, 4.9, 50, '2026-12-10T00:00:00+00:00')"
+    )
+    db.conn.commit()
+
+    bad_url = "data:image/jpeg;base64," + base64.b64encode(b"NOT_A_REAL_JPEG").decode()
+    fake_jpg_1 = "data:image/jpeg;base64," + base64.b64encode(b"\xff\xd8\xff\xe0" + b"img1" * 16).decode()
+    fake_jpg_2 = "data:image/jpeg;base64," + base64.b64encode(b"\xff\xd8\xff\xe0" + b"img2" * 16).decode()
+    fake_jpg_3 = "data:image/jpeg;base64," + base64.b64encode(b"\xff\xd8\xff\xe0" + b"img3" * 16).decode()
+
+    calls = []
+    mode_payload = [
+        {"formation": "4-1-4-1", "players": [{"pos": "CDM", "name": "테스트선수", "season": "25", "grade": 10, "salary": 28, "ovr": 145}]}
+    ]
+
+    class FakeVisionHttp:
+        def post(self, url, **kw):
+            calls.append(url)
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": json.dumps(mode_payload[0], ensure_ascii=False)}}]},
+                request=httpx.Request("POST", url),
+            )
+
+    monkeypatch.setattr(web_app, "_http", lambda: FakeVisionHttp())
+    monkeypatch.setenv("SCREENSHOT_PUBLIC", "1")
+    monkeypatch.setenv("SCREENSHOT_PER_HOUR", "2")
+    c = TestClient(create_app(tmp_path / "db.sqlite", backend="llm"))
+
+    # 1) 위조 바이트 400 거절
+    r_bad = c.post("/api/squad-maker/import-screenshot", json={"image": bad_url})
+    assert r_bad.status_code == 400
+
+    # 2) 정상 복구 + SHA-256 동일 이미지 2회차 캐시 히트
+    r1 = c.post("/api/squad-maker/import-screenshot", json={"image": fake_jpg_1, "mode": "official"})
+    assert r1.status_code == 200
+    d1 = r1.json()
+    assert d1["cached"] is False and d1["formation"] == "4-1-4-1" and d1["matched_count"] == 1
+    assert any((s.get("player") or {}).get("sp_id") == 290999001 for s in d1["squad_state"]["slots"])
+
+    r2 = c.post("/api/squad-maker/import-screenshot", json={"image": fake_jpg_1, "mode": "official"})
+    assert r2.status_code == 200 and r2.json()["cached"] is True
+    assert len(calls) == 1  # 캐시 적중으로 추가 비전 호출 없음
+
+    # 3) 매칭 선수 0명이면 422 반환
+    mode_payload[0] = {"formation": "4-2-3-1", "players": [{"pos": "ST", "name": "없는선수이름xyz", "season": "PTG"}]}
+    r_miss = c.post("/api/squad-maker/import-screenshot", json={"image": fake_jpg_2})
+    assert r_miss.status_code == 422
+
+    # 4) 시간당 한도(2회) 초과 시 429 차단
+    r_lim = c.post("/api/squad-maker/import-screenshot", json={"image": fake_jpg_3})
+    assert r_lim.status_code == 429
+
+
+def test_squad_screenshot_adaptive_fallback_triggers_on_suspect_parse(db, tmp_path, monkeypatch):  # noqa: F811
+    import base64
+    import fco_meta.web.app as web_app
+
+    Toolbox(db.conn)
+    db.conn.execute("INSERT OR REPLACE INTO meta_season (season_id, class_name) VALUES (290, '25UCL (25 UCL)')")
+    players = [
+        (290998001, 998001, "공격수일", "ST", 30, 118),
+        (290998002, 998002, "미드일", "LM", 28, 117),
+        (290998003, 998003, "미드이", "RM", 27, 116),
+        (290998004, 998004, "수미일", "LDM", 26, 116),
+        (290998005, 998005, "수미이", "RDM", 25, 115),
+        (290998006, 998006, "풀백일", "LB", 24, 114),
+        (290998007, 998007, "센터백일", "LCB", 23, 114),
+        (290998008, 998008, "센터백이", "RCB", 22, 113),
+        (290998009, 998009, "풀백이", "RB", 21, 112),
+        (290998010, 998010, "키퍼일", "GK", 15, 110),
+    ]
+    for sp, pid, nm, pos, sal, ovr in players:
+        db.conn.execute(
+            "INSERT OR REPLACE INTO card (spid, pid, season_id, season_code, name, main_position, ovr, salary, rating, rating_count, updated_at)"
+            " VALUES (?, ?, 290, '25UCL', ?, ?, ?, ?, 4.8, 100, '2026-12-10T00:00:00+00:00')",
+            (sp, pid, nm, pos, ovr, sal),
+        )
+    db.conn.commit()
+
+    called_models = []
+
+    class EscalatingHttp:
+        def post(self, url, **kw):
+            model_id = (kw.get("json") or {}).get("model")
+            called_models.append(model_id)
+            if model_id == web_app.SQUAD_VISION_MODEL:
+                # 급여 전부 33으로 반복 + 4명 누락 (이상치 → 폴백 에스컬레이션 유발)
+                payload = {
+                    "formation": None,
+                    "players": [{"pos": pos, "name": nm, "season": "25UCL", "salary": 33, "grade": 10} for _, _, nm, pos, _, _ in players[:6]],
+                }
+            else:
+                payload = {
+                    "formation": None,
+                    "players": [{"pos": pos, "name": nm, "season": "25UCL", "salary": sal, "grade": 10} for _, _, nm, pos, sal, _ in players],
+                }
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": json.dumps(payload, ensure_ascii=False)}}]},
+                request=httpx.Request("POST", url),
+            )
+
+    monkeypatch.setattr(web_app, "_http", lambda: EscalatingHttp())
+    c = TestClient(create_app(tmp_path / "db.sqlite", backend="llm", admin_key="secret123"))
+    fake_jpg = "data:image/jpeg;base64," + base64.b64encode(b"\xff\xd8\xff\xe0" + b"esc" * 20).decode()
+    res = c.post(
+        "/api/squad-maker/import-screenshot",
+        headers={"x-admin-key": "secret123"},
+        json={"image": fake_jpg, "mode": "official"},
+    )
+    assert res.status_code == 200
+    d = res.json()
+    assert called_models == [web_app.SQUAD_VISION_MODEL, web_app.SQUAD_VISION_FALLBACK]
+    assert d["model"] == web_app.SQUAD_VISION_FALLBACK and d["matched_count"] == 10
+
+
+def test_squad_screenshot_main_chat_attaches_team_and_paid_gate(db, tmp_path, monkeypatch):  # noqa: F811
+    import base64
+    import fco_meta.web.app as web_app
+
+    Toolbox(db.conn)
+    db.conn.execute("INSERT OR REPLACE INTO meta_season (season_id, class_name) VALUES (290, '25UCL (25 UCL)')")
+    db.conn.execute(
+        "INSERT OR REPLACE INTO card (spid, pid, season_id, season_code, name, main_position, ovr, salary, rating, rating_count, updated_at)"
+        " VALUES (290997001, 997001, 290, '25UCL', '메인이미지', 'ST', 119, 29, 4.9, 80, '2026-12-10T00:00:00+00:00')"
+    )
+    db.conn.commit()
+
+    class MainVisionHttp:
+        def post(self, url, **kw):
+            payload = {
+                "formation": "4-1-4-1",
+                "players": [{"pos": "ST", "name": "메인이미지", "season": "25", "salary": 29, "grade": 10}],
+            }
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": json.dumps(payload, ensure_ascii=False)}}]},
+                request=httpx.Request("POST", url),
+            )
+
+    monkeypatch.setattr(web_app, "_http", lambda: MainVisionHttp())
+    fake_jpg = "data:image/jpeg;base64," + base64.b64encode(b"\xff\xd8\xff\xe0" + b"main" * 16).decode()
+
+    # 1) 기본: ADMIN KEY 없으면 /api/meta False + 업로드 403, 틀린 키 403, 올바른 키만 200 (main_chat 첨부 포함)
+    gated = TestClient(create_app(tmp_path / "db.sqlite", backend="llm", admin_key="secret123"))
+    assert gated.get("/api/meta").json()["screenshot_enabled"] is False
+    assert gated.get("/api/meta", headers={"x-admin-key": "wrong"}).json()["screenshot_enabled"] is False
+    assert gated.get("/api/meta", headers={"x-admin-key": "secret123"}).json()["screenshot_enabled"] is True
+
+    assert gated.post("/api/squad-maker/import-screenshot", json={"image": fake_jpg}).status_code == 403
+    assert gated.post(
+        "/api/squad-maker/import-screenshot",
+        headers={"x-admin-key": "wrong"},
+        json={"image": fake_jpg},
+    ).status_code == 403
+
+    res = gated.post(
+        "/api/squad-maker/import-screenshot",
+        headers={"x-admin-key": "secret123"},
+        json={"image": fake_jpg, "mode": "official", "surface": "main_chat"},
+    )
+    assert res.status_code == 200
+    d = res.json()
+    assert d["session_id"] and d["mention"] == "스크린샷 스쿼드"
+    assert d["view"]["formation"] == "4-1-4-1" and len(d["view"]["players"]) == 1
+    assert d["view"]["players"][0]["sp_id"] == 290997001
+
+    # 2) SCREENSHOT_PUBLIC=1 설정 시 비관리자도 /api/meta True 및 업로드 200 허용
+    monkeypatch.setenv("SCREENSHOT_PUBLIC", "1")
+    pub = TestClient(create_app(tmp_path / "db.sqlite", backend="llm", admin_key="secret123"))
+    assert pub.get("/api/meta").json()["screenshot_enabled"] is True
+    ok_res = pub.post("/api/squad-maker/import-screenshot", json={"image": fake_jpg, "surface": "main_chat"})
+    assert ok_res.status_code == 200 and ok_res.json()["mention"] == "스크린샷 스쿼드"
