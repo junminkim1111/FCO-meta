@@ -1063,6 +1063,7 @@
   /* 경량 모드 스위치 (Origin UI comp-172): 36×20 알약, 손잡이 16px이 16px 건너간다. 접힌 사이드바에서는 폭이 모자라 잘려 아이콘만 남는다 */
   .sb-sw__track { flex: none; margin-left: auto; width: 36px; height: 20px; padding: 2px; border-radius: 999px; box-sizing: border-box;
                   background: var(--line-strong); transition: background-color .2s; }
+  .sb-sw .sb-lb { margin-right: 10px; }
   .sb-sw[aria-checked="true"] .sb-sw__track { background: var(--accent); }
   .sb-sw__knob { display: block; width: 16px; height: 16px; border-radius: 50%; background: var(--on-text); box-shadow: 0 1px 2px rgba(0, 0, 0, .25);
                  transition: transform .15s; }
@@ -1072,7 +1073,6 @@
   /* 경량 모드 (sidebar.js가 html에 data-lite를 단다): 움직임은 그대로 두고 흐림(backdrop-filter)만 끈다 */
   html[data-lite] { --panel: #191a21; }
   html[data-lite] *, html[data-lite] *::before, html[data-lite] *::after { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
-  .sb-hide[aria-pressed="true"] { background: var(--panel-strong); border-color: var(--line-strong); color: var(--text); }
   @media (hover: hover) { .sb-hide:hover { opacity: 1; color: var(--text); background: var(--panel); } }
   @media (prefers-reduced-motion: reduce) { main, footer.foot { transition: none; } }
 

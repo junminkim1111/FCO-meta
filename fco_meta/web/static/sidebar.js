@@ -128,13 +128,18 @@ export function mountSidebar({
 
   const hideBtn = document.createElement("button");
   hideBtn.type = "button";
-  hideBtn.className = "sb-hide";
+  hideBtn.className = "sb-hide sb-sw"; // 경량 모드와 같은 ON/OFF 스위치 줄
+  hideBtn.role = "switch";
+  hideBtn.setAttribute("aria-label", "사이드바 숨기기");
 
   const hideIconSvg = svgIcon(ICONS.hide);
   const hideLabel = document.createElement("span");
   hideLabel.className = "sb-lb";
 
-  hideBtn.append(hideIconSvg, hideLabel);
+  const hideTrack = document.createElement("span");
+  hideTrack.className = "sb-sw__track";
+  hideTrack.append(Object.assign(document.createElement("span"), { className: "sb-sw__knob" }));
+  hideBtn.append(hideIconSvg, hideLabel, hideTrack);
 
   // 경량 모드: [아이콘] 경량 모드(ON) [스위치]. 스위치는 Origin UI comp-172 (coss.com/origin) 모양, 글자 뒤에 ON/OFF가 붙고 아이콘이 바뀐다
   const liteBtn = document.createElement("button");
@@ -292,7 +297,7 @@ export function mountSidebar({
     handle.setAttribute("aria-expanded", String(isExpanded));
 
     X.t = isVisible ? 10 : -80;
-    W.t = isExpanded ? 250 : 76;
+    W.t = isExpanded ? 262 : 76;
     H.t = autoHide && !isVisible ? 1 : 0;
 
     if (isExpanded) {
@@ -315,9 +320,8 @@ export function mountSidebar({
   }
 
   function syncHideUI() {
-    hideBtn.setAttribute("aria-pressed", String(autoHide));
-    hideBtn.setAttribute("aria-label", autoHide ? "사이드바 숨기기 해제" : "사이드바 숨기기");
-    hideLabel.textContent = autoHide ? "숨기기 해제" : "사이드바 숨기기";
+    hideBtn.setAttribute("aria-checked", String(autoHide));
+    hideLabel.textContent = autoHide ? "사이드바 숨기기 ON" : "사이드바 숨기기 OFF";
     hideIconSvg.innerHTML = autoHide ? ICONS.show : ICONS.hide;
     wrap.classList.toggle("is-autohide", autoHide);
     document.body.classList.toggle("sb-autohide", autoHide);
