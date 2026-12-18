@@ -2220,7 +2220,6 @@ const buildMainGooActions = () => {
   const actions = [
     { mark: "@", label: "구단주명으로 스쿼드 가져오기", run: () => openTeamBox("@") },
     { mark: "#", label: "스쿼드 피드 ID로 스쿼드 가져오기", run: () => openTeamBox("#") },
-    { mark: ">", label: "보고 있는 화면 연결", run: () => attachViewTag() },
   ];
   if (screenshotEnabled) {
     actions.push({
@@ -2229,6 +2228,8 @@ const buildMainGooActions = () => {
       run: () => openScreenshotBox(),
     });
   }
+  // 메뉴는 + 위로 쌓이므로 마지막 항목이 맨 위: 화면 연결을 맨 위, 그 아래 스쿼드 가져오기들
+  actions.push({ mark: ">", label: "보고 있는 화면 연결", run: () => attachViewTag() });
   return actions;
 };
 // 입력창의 + (구 메뉴): @·#·>를 몰라도 팀·화면 연결을 찾을 수 있게

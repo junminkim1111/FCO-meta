@@ -3821,6 +3821,10 @@ export function mountSquadMakerView(container, deps) {
     const hoverUi = matchMedia("(min-width: 981px) and (hover: hover)");
     const onRow = () => (hoverUi.matches ? togglePick(c) : place());
     row.addEventListener("click", () => { if (performance.now() < suppressClickUntil) return; onRow(); });
+    row.addEventListener("dblclick", (ev) => { // 넓은 화면: 한 번 클릭은 비교 선택, 더블클릭은 배치 (두 클릭의 선택 토글은 서로 상쇄된다)
+      if (!hoverUi.matches || ev.target.closest("button, select")) return;
+      place();
+    });
     row.addEventListener("keydown", (ev) => { if (ev.target === row && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); onRow(); } });
     wireFloatingSourceDrag(
       row,
