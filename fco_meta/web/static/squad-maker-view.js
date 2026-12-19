@@ -3014,51 +3014,199 @@ export function mountSquadMakerView(container, deps) {
     return dataUrl;
   }
 
+  // 스크린샷 복구 후 헷갈리는 시즌 확인 카드: 기존 선택 카드(.sm-choice-card) + 담백한 스테퍼 UI
   function addAmbiguousFixCard(ambiguous) {
     if (!Array.isArray(ambiguous) || !ambiguous.length) return;
-    const list = el("div", { class: "sm-ss-amb-list" });
-    for (const amb of ambiguous) {
-      const candsWrap = el("div", { class: "sm-ss-cands" });
+    const multiStep = ambiguous.length > 1;
+    let step = 0;
+
+    const icon = el("span", { class: "sm-cc-icon", ariaHidden: "true" });
+    icon.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5 9.5 17 19 7.5"/></svg>';
+    const titleEl = el("strong", { text: "헷갈리는 시즌 확인" });
+    const tagEl = el("span", { class: "sm-cc-tag", text: `${ambiguous.length}자리` });
+    const subEl = el("span", { class: "sm-cc-sub" });
+    const headCopy = el("span", { class: "sm-cc-head-copy" },
+      el("span", { class: "sm-cc-title-row" }, titleEl, tagEl),
+      subEl,
+    );
+    const chev = el("span", { class: "sm-xc-chev sm-cc-chev", ariaHidden: "true" });
+    chev.style.transform = "rotate(180deg)";
+    chev.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+
+    const head = el("button", {
+      type: "button",
+      class: "sm-cc-head",
+      ariaExpanded: "true",
+      ariaLabel: "헷갈리는 시즌 확인 접기",
+    }, icon, headCopy, chev);
+
+    const hintEl = el("p", { class: "sm-cc-hint", text: "가장 유력한 카드로 먼저 채웠어요. 다르면 눌러서 바꿔 주세요." });
+    const groupsWrap = el("div", { class: "sm-cc-groups" });
+    const groupEls = [];
+    const allOptBtns = [];
+    const pickedMap = new Map();
+
+    for (let gi = 0; gi < ambiguous.length; gi++) {
+      const amb = ambiguous[gi];
+      const lineCls = POS_LINE[String(amb.slot || "").toUpperCase()] || "";
+      const list = el("div", { class: "sm-cc-list" });
       let activeSpid = amb.chosen_spid;
-      const btns = [];
-      const syncBtns = () => {
-        for (const [spid, b] of btns) b.classList.toggle("is-active", spid === activeSpid);
+      const groupBtns = [];
+      const syncGroup = () => {
+        for (const [spid, b] of groupBtns) {
+          const on = spid === activeSpid;
+          b.classList.toggle("is-picked", on);
+          b.setAttribute("aria-pressed", String(on));
+        }
       };
+      const initialCand = (amb.candidates || []).find((c) => c.sp_id === activeSpid) || amb.candidates?.[0] || null;
+      if (initialCand) pickedMap.set(amb.slot_index, { slot: amb.slot, cand: initialCand });
+
       for (const cand of amb.candidates || []) {
-        const sImg = cand.season_img ? el("img", { class: "sm-ss-simg", src: cand.season_img, alt: cand.season || "" }) : null;
-        const lbl = [cand.season || "", cand.salary != null ? `급여 ${cand.salary}` : null, cand.price_text || cand.price || null].filter(Boolean).join(" · ");
-        const btn = el("button", { type: "button", class: "sm-ss-cand" }, sImg, el("span", { text: lbl || cand.name }));
-        btn.addEventListener("click", async () => {
-          if (btn.disabled) return;
+        const sImg = cand.season_img ? el("img", { class: "sm-cc-simg", src: cand.season_img, alt: cand.season || "" }) : null;
+        const label = [cand.season || "", cand.name || ""].filter(Boolean).join(" ").trim() || cand.name || "";
+        const priceVal = cand.price_text || cand.price || "";
+        const textWrap = el("span", { class: "sm-cc-opt-text" }, el("span", { class: "sm-cc-label", text: label }));
+        if (priceVal) textWrap.append(el("span", { class: "sm-cc-desc", text: priceVal }));
+        const salEl = cand.salary != null && cand.salary !== ""
+          ? el("span", { class: "sal sm-cc-sal", text: String(cand.salary), title: `급여 ${cand.salary}`, ariaLabel: `급여 ${cand.salary}` })
+          : null;
+        const checkWrap = el("span", { class: "sm-cc-check", ariaHidden: "true" });
+        checkWrap.innerHTML = '<span class="sm-cc-radio-dot"></span>';
+        const optBtn = el("button", { type: "button", class: "sm-cc-opt" }, sImg, textWrap);
+        if (salEl) optBtn.append(salEl);
+        optBtn.append(checkWrap);
+
+        optBtn.addEventListener("click", async () => {
+          if (card.classList.contains("is-done") || optBtn.disabled) return;
           recordFeature("squad_screenshot_pick");
           activeSpid = cand.sp_id;
-          syncBtns();
+          pickedMap.set(amb.slot_index, { slot: amb.slot, cand });
+          syncGroup();
           if (cand.player) {
             placeCardInTarget({ ...cand.player, grade: cand.grade || cand.player.grade || 8 }, { type: "starter", index: amb.slot_index });
             return;
           }
-          btn.disabled = true;
+          optBtn.disabled = true;
           try {
             const detail = await api(`/api/squad-maker/card/${cand.sp_id}`);
             placeCardInTarget({ ...(detail.card || detail), sp_id: cand.sp_id, grade: cand.grade || 8 }, { type: "starter", index: amb.slot_index });
-          } catch {} finally { btn.disabled = false; }
+          } catch {} finally { optBtn.disabled = false; }
         });
-        btns.push([cand.sp_id, btn]);
-        candsWrap.append(btn);
+
+        groupBtns.push([cand.sp_id, optBtn]);
+        allOptBtns.push(optBtn);
+        list.append(optBtn);
       }
-      syncBtns();
-      const row = el("div", { class: "sm-ss-amb-row" },
-        el("div", { class: "sm-ss-amb-head" },
-          el("span", { class: "sm-ss-slot-pill", text: amb.slot }),
-          el("strong", { text: amb.extracted?.name || amb.candidates?.[0]?.name || "" })),
-        candsWrap);
-      list.append(row);
+      syncGroup();
+      const groupEl = el("div", { class: "sm-cc-group" },
+        el("div", { class: "sm-cc-group-head" },
+          el("span", { class: `sm-ss-slot-pill${lineCls ? ` pos-${lineCls}` : ""}`, text: amb.slot }),
+          el("strong", { text: amb.extracted?.name || amb.candidates?.[0]?.name || "" }),
+          multiStep ? el("span", { class: "sm-cc-step-count", text: `${gi + 1} / ${ambiguous.length}` }) : null),
+        list);
+      groupEls.push(groupEl);
+      groupsWrap.append(groupEl);
     }
-    const card = el("div", { class: "sm-import-card sm-ss-amb-card" },
-      el("div", { class: "sm-ss-amb-top" },
-        el("strong", { text: `헷갈리는 시즌 확인 (${ambiguous.length}자리)` }),
-        el("span", { text: "가장 유력한 카드로 먼저 채웠어요. 다르면 눌러서 바꿔 주세요." })),
-      list);
+
+    let prevBtn = null;
+    const go = el("button", { type: "submit", class: "sm-cc-go", text: multiStep ? "다음" : "확인 완료" });
+
+    const goStep = (nextIdx) => {
+      const clamped = Math.max(0, Math.min(ambiguous.length - 1, nextIdx));
+      if (clamped === step && groupEls.some((g) => !g.hidden)) return;
+      const dir = clamped >= step ? "is-enter-next" : "is-enter-prev";
+      step = clamped;
+      groupEls.forEach((g, i) => {
+        const show = i === step;
+        g.hidden = !show;
+        g.classList.remove("is-enter-next", "is-enter-prev");
+        if (show) {
+          void g.offsetWidth;
+          g.classList.add(dir);
+        }
+      });
+      if (multiStep && prevBtn) prevBtn.disabled = step === 0;
+      go.textContent = step < ambiguous.length - 1 ? "다음" : "확인 완료";
+      if (p.t === 1) card.style.height = "";
+    };
+
+    if (multiStep) {
+      prevBtn = el("button", { type: "button", class: "sm-cc-prev", text: "이전", disabled: true });
+      prevBtn.addEventListener("click", () => goStep(step - 1));
+      groupEls.forEach((g, i) => { g.hidden = i !== 0; });
+    }
+
+    const foot = el("div", { class: "sm-cc-foot" }, prevBtn, go);
+    const body = el("div", { class: "sm-cc-body" }, hintEl, groupsWrap, foot);
+    const card = el("form", { class: "sm-choice-card sm-ss-amb-choice" }, head, body);
+    card.dataset.multi = "false";
+
+    // 접기·펼치기: 선택 카드와 같은 스프링
+    const p = spring(1, 240, 21), a = spring(1, 260, 28);
+    let raf = 0, last = 0, aTimer = 0;
+    const closedH = () => head.offsetHeight + 24;
+    const render = () => {
+      const q = Math.max(0, Math.min(1, p.x));
+      head.style.setProperty("--g", (1 - q).toFixed(3));
+      card.style.height = `${(closedH() + p.x * (body.offsetHeight + 4)).toFixed(2)}px`;
+      chev.style.transform = `rotate(${(180 * q).toFixed(1)}deg)`;
+      body.style.opacity = Math.max(0, Math.min(1, a.x)).toFixed(3);
+      body.style.transform = `translateY(${((1 - a.x) * 10).toFixed(2)}px)`;
+    };
+    const tick = (now) => {
+      const dt = Math.min((now - (last || now)) / 1000, 1 / 30);
+      last = now;
+      for (let k = 0; k < 4; k++) { springStep(p, dt / 4); springStep(a, dt / 4); }
+      render();
+      if (springSettled(p) && springSettled(a)) { raf = 0; last = 0; if (p.t === 1) card.style.height = ""; }
+      else raf = requestAnimationFrame(tick);
+    };
+    const setOpen = (open) => {
+      clearTimeout(aTimer);
+      p.t = open ? 1 : 0;
+      if (open) aTimer = setTimeout(() => { a.t = 1; if (!raf) raf = requestAnimationFrame(tick); }, 160);
+      else a.t = 0;
+      body.inert = !open;
+      card.classList.toggle("is-closed", !open);
+      head.ariaExpanded = String(open);
+      head.ariaLabel = `${titleEl.textContent} ${open ? "접기" : "펼치기"}`;
+      if (matchMedia("(prefers-reduced-motion: reduce)").matches) { p.x = p.t; a.x = a.t = p.t; render(); if (open) card.style.height = ""; return; }
+      if (!raf) raf = requestAnimationFrame(tick);
+    };
+    head.addEventListener("click", () => setOpen(p.t < .5));
+
+    const summaryText = () => [...pickedMap.values()]
+      .map(({ slot, cand }) => [slot, cand.season || "", cand.name || ""].filter(Boolean).join(" "))
+      .join(" · ");
+
+    const finalize = () => {
+      activeChoiceCards.delete(finalize);
+      if (card.classList.contains("is-done")) return;
+      card.classList.add("is-done");
+      titleEl.textContent = "시즌 확인 완료";
+      subEl.textContent = summaryText();
+      allOptBtns.forEach((b) => { b.disabled = true; });
+      if (prevBtn) prevBtn.disabled = true;
+      go.disabled = true;
+      setOpen(false);
+    };
+    activeChoiceCards.add(finalize);
+
+    card.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      if (card.classList.contains("is-done")) return;
+      if (step < ambiguous.length - 1) goStep(step + 1);
+      else finalize();
+    });
+    card.addEventListener("keydown", (ev) => {
+      if (!multiStep || ev.isComposing || ev.altKey || ev.ctrlKey || ev.metaKey) return;
+      if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") {
+        ev.preventDefault();
+        goStep(step + (ev.key === "ArrowRight" ? 1 : -1));
+      }
+    });
+
     chatLogBox.append(card);
     scrollChatLog({ force: true });
   }

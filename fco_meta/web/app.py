@@ -20,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, closing, contextmanager
 from copy import deepcopy
 from datetime import datetime
+from html import escape as html_escape
 from urllib.parse import urlsplit
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -30,7 +31,7 @@ import httpx
 from ..chatbot import research
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.exception_handlers import http_exception_handler
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -101,6 +102,25 @@ log = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).parent / "static"
 GUIDE_TOPICS = ("screen", "ask", "team", "feed", "send", "record", "squad", "etc", "data")  # /guide/<주제> → static/guide-<주제>.html
+SPA_PAGES: dict[str, dict[str, str]] = {
+    "/record": {
+        "title": "전적검색 | FCLM",
+        "description": "FC온라인 구단주 전적검색 — 공식경기·감독모드 티어, 30일 랭킹 추이, 최근 15경기 득실점 경로와 플레이스타일 분석을 확인하세요.",
+    },
+    "/tools": {
+        "title": "편의 기능 | FCLM",
+        "description": "FC온라인 이적시장 수수료 계산기(PC방·TOP CLASS·쿠폰)와 선수 스탯 집중훈련 계산기를 한곳에서 이용하세요.",
+    },
+    "/efficiency": {
+        "title": "효율 분석 | FCLM",
+        "description": "FC온라인 강화 단계별 회수율·기대 손익 시뮬레이터와 넥슨 공식 확률표 기반 웹상점 패키지 효율 순위를 확인하세요.",
+    },
+    "/squad-maker": {
+        "title": "스쿼드메이커 | FCLM",
+        "description": "FC온라인 11명 스쿼드를 직접 구성하고 AI 코치와 대화하며 선수 보강·급여 최적화·넥슨 스쿼드메이커 내보내기까지 한 번에 해결하세요.",
+    },
+}
+SPA_PATHS: tuple[str, ...] = tuple(SPA_PAGES)
 SITE = "https://fclm.kr"  # 검색엔진에 알리는 대표 주소 (fclm.onrender.com도 같은 앱이라 canonical은 이쪽으로)
 MAX_SESSIONS = 200
 MAX_CACHED = 500  # 캐시에 두는 첫 질문 답 수
@@ -233,7 +253,7 @@ class BetaGate:
         raise HTTPException(status_code=401, detail="베타 키가 맞지 않아요")
 
 
-VISIT_PATHS = {"/", "/guide", "/send", "/changelog", *(f"/guide/{t}" for t in GUIDE_TOPICS)}
+VISIT_PATHS = {"/", *SPA_PATHS, "/guide", "/send", "/changelog", *(f"/guide/{t}" for t in GUIDE_TOPICS)}
 VISIT_DEDUPE = 1800  # 초: 같은 방문자·페이지는 이만큼에 한 번만 기록
 MOBILE_UA = re.compile(r"Mobi|Android|iPhone|iPad", re.I)
 
@@ -1147,12 +1167,18 @@ class AttachedPlayer(BaseModel):
     team: AttachedTeamContext | None = None
 
 
+class RestoreTurn(BaseModel):
+    q: str = Field(min_length=1, max_length=2000)
+    a: str = Field(min_length=1, max_length=8000)
+
+
 class ChatRequest(BaseModel):
     visible_squad: str | None = Field(default=None, max_length=64)
     view_context: ViewContext | None = None
     selected_players: list[AttachedPlayer] | None = Field(default=None, max_length=4)
     message: str = Field(min_length=1, max_length=500)
     session_id: str | None = Field(default=None, max_length=64)
+    restore_history: list[RestoreTurn] | None = Field(default=None, max_length=20)
     # auto(/model 없이: Jev 판단으로 GPT-6 Luna 생각 끔·켬) · deep(DeepSeek 생각 끔) · deep_r(DeepSeek + think)
     # · luna(GPT-6 Luna 생각 끔) · luna_r(GPT-6 Luna + think)
     mode: Literal["auto", "deep", "deep_r", "luna", "luna_r"] = "auto"
@@ -1319,7 +1345,7 @@ def create_app(
 
     @app.api_route("/sitemap.xml", methods=["GET", "HEAD"], include_in_schema=False)
     def sitemap() -> Response:
-        urls = "".join(f"  <url>\n    <loc>{SITE}{p}</loc>\n  </url>\n" for p in ("/", "/guide", *(f"/guide/{t}" for t in GUIDE_TOPICS)))
+        urls = "".join(f"  <url>\n    <loc>{SITE}{p}</loc>\n  </url>\n" for p in ("/", *SPA_PATHS, "/guide", *(f"/guide/{t}" for t in GUIDE_TOPICS)))
         body = f'<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n{urls}</urlset>\n'
         return Response(body, media_type="application/xml")
 
@@ -1369,9 +1395,45 @@ def create_app(
 
     app.state.warm = warm
 
-    @app.get("/", include_in_schema=False)
+    spa_cache: dict[str, Any] = {"sig": None, "pages": {}}
+
+    def _render_spa_html(path: str) -> str:
+        index_file = STATIC_DIR / "index.html"
+        st = index_file.stat()
+        sig = (st.st_mtime_ns, st.st_size)
+        if spa_cache["sig"] != sig:
+            base = index_file.read_text(encoding="utf-8")
+            spa_cache["sig"] = sig
+            spa_cache["pages"] = {"/": base}
+        if path in spa_cache["pages"]:
+            return spa_cache["pages"][path]
+        html = spa_cache["pages"]["/"]
+        meta_info = SPA_PAGES.get(path)
+        if meta_info:
+            title = html_escape(meta_info["title"], quote=True)
+            desc = html_escape(meta_info["description"], quote=True)
+            url = f"{SITE}{path}"
+            html = re.sub(r"<title>.*?</title>", lambda _: f"<title>{title}</title>", html, count=1, flags=re.S)
+            html = re.sub(r'<meta name="description" content="[^"]*">', lambda _: f'<meta name="description" content="{desc}">', html, count=1)
+            html = re.sub(r'<meta property="og:title" content="[^"]*">', lambda _: f'<meta property="og:title" content="{title}">', html, count=1)
+            html = re.sub(r'<meta property="og:description" content="[^"]*">', lambda _: f'<meta property="og:description" content="{desc}">', html, count=1)
+            html = re.sub(r'<link rel="canonical" href="[^"]*">', lambda _: f'<link rel="canonical" href="{url}">', html, count=1)
+            html = re.sub(r'<meta property="og:url" content="[^"]*">', lambda _: f'<meta property="og:url" content="{url}">', html, count=1)
+        spa_cache["pages"][path] = html
+        return html
+
+    @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
     def index() -> FileResponse:
         return FileResponse(STATIC_DIR / "index.html")
+
+    for _spa_path in SPA_PATHS:
+        def _make_spa_handler(p: str):
+            def _spa_page() -> HTMLResponse:
+                return HTMLResponse(_render_spa_html(p))
+            _spa_page.__name__ = f"spa_{p.lstrip('/').replace('-', '_')}"
+            return _spa_page
+
+        app.add_api_route(_spa_path, _make_spa_handler(_spa_path), methods=["GET", "HEAD"], include_in_schema=False)
 
     @app.get("/api/meta")
     def meta(request: Request) -> dict[str, Any]:
@@ -1381,6 +1443,7 @@ def create_app(
             "backend": backend,
             "daily_scope": data.get("daily_scope"),
             "screenshot_enabled": _screenshot_enabled_for(request),
+            "sessions_enabled": _sessions_enabled_for(request),
         }
 
     @app.get("/api/beta")
@@ -1406,6 +1469,10 @@ def create_app(
     def _screenshot_enabled_for(request: Request) -> bool:
         """스쿼드 스크린샷 복구 권한: 기본은 관리자(ADMIN_KEY) 전용. 공개 전환 시 SCREENSHOT_PUBLIC=1로 연다."""
         return os.environ.get("SCREENSHOT_PUBLIC") == "1" or from_admin(request)
+
+    def _sessions_enabled_for(request: Request) -> bool:
+        """대화 세션 저장·복원 권한: 기본은 관리자(ADMIN_KEY) 전용. 공개 전환 시 SESSIONS_PUBLIC=1로 연다."""
+        return os.environ.get("SESSIONS_PUBLIC") == "1" or from_admin(request)
 
     @app.post("/api/feature-usage", status_code=204, include_in_schema=False)
     def feature_usage(req: FeatureUsage, request: Request) -> Response:
@@ -2238,6 +2305,7 @@ def create_app(
 
         session_id = req.session_id or uuid.uuid4().hex
         session = session_for(session_id)
+        can_restore = _sessions_enabled_for(request)
         research_enabled = research_available and session.labs and (is_admin or labs_count(ident) < LABS_PER_DAY)
 
         cancel = threading.Event()  # 연결이 끊기면 _close_on_disconnect가 켠다 → 모델 요청·도구가 다음 줄에서 멈춘다
@@ -2273,6 +2341,9 @@ def create_app(
             # 모델을 기다리는 동안 DB 잠금을 잡지 않는다 (도구 실행 때만 locked_tools가 잡는다).
             # 같은 대화의 질문은 차례로. 사용자가 정지하면 이 생성기가 닫히고 그 질문은 기록에서 빠진다
             with _held(session.lock, SESSION_WAIT):
+                if req.restore_history and not session.history and can_restore:
+                    session.history.extend((t.q, t.a) for t in req.restore_history)
+                    session.last = req.restore_history[-1].q
                 vc_dict = req.view_context.model_dump(exclude_none=True) if req.view_context else None
                 sp_list = [p.model_dump(exclude_none=True) for p in req.selected_players] if req.selected_players else None
                 ask, team = session.take(req.message, req.visible_squad, view_context=vc_dict, selected_players=sp_list)

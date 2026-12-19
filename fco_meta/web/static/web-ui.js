@@ -13,6 +13,7 @@ import { mountWordRoll } from "/static/word-roll.js";
 import { mountFileDrop } from "/static/file-drop.js";
 import { mountSquadValueFilter, formatSvRange } from "/static/range-slider.js";
 import { mountSidebar } from "/static/sidebar.js";
+import { createSessionStore, formatRelativeTime, sessionDateBucket, sessionPreview } from "/static/chat-sessions.js";
 import { mountRecordView } from "/static/record-view.js";
 import { mountToolsView } from "/static/tools-view.js";
 import { mountEfficiencyView } from "/static/efficiency-view.js";
@@ -116,8 +117,21 @@ const FACES = {
   official: { distMode: "dist-mode", sv: "sv-filter", chart: "fchart", detail: "fdetail" },
   manager: { distMode: "dist-mode-manager", sv: "sv-filter-manager", chart: "fchart-manager", detail: "fdetail-manager" },
 };
-let activeNav = "home";
-recordFeature("home");
+const NAV_META = {
+  home: { path: "/", title: "FCLM | FC Online 랭커 데이터 기반 AI" },
+  record: { path: "/record", title: "전적검색 | FCLM" },
+  tools: { path: "/tools", title: "편의 기능 | FCLM" },
+  efficiency: { path: "/efficiency", title: "효율 분석 | FCLM" },
+  "squad-maker": { path: "/squad-maker", title: "스쿼드메이커 | FCLM" },
+};
+const PATH_TO_NAV = Object.fromEntries(Object.entries(NAV_META).map(([id, m]) => [m.path, id]));
+const navFromPath = (pathname = location.pathname) => {
+  const norm = (pathname || "/").replace(/\/+$/, "") || "/";
+  return PATH_TO_NAV[norm] || "home";
+};
+const reportedVisits = new Set();
+let activeNav = navFromPath();
+recordFeature(activeNav);
 const mountedViews = {};
 const distModePills = {};
 let team = null; // 붙인 팀 { view, mention, label }
@@ -1339,6 +1353,309 @@ async function showDetail(name, rm = rankMode, { closePanels = true } = {}) {
 
 // --- chat ---
 let sessionId = null;
+let snowFall = null;
+let snowUsed = false; // 첫 질문을 보내거나 세션을 연 뒤에는 경량 모드를 꺼도 다시 내리지 않는다
+function stopSnow() {
+  snowUsed = true;
+  snowFall?.destroy();
+  snowFall = null;
+}
+const mainSessions = createSessionStore("main", { maxSessions: 30 });
+let sessionsEnabled = false;
+let activeSessionId = null;
+let needsHistoryRestore = false;
+let sessDrawerOpen = false;
+let sessFocusTimer = 0;
+let editingSessionId = null;
+let sessSearchQuery = "";
+let pendingDeleteSession = null;
+
+function openDeleteConfirm(item) {
+  const modal = $("sess-confirm"), desc = $("sess-confirm-desc");
+  if (!modal || !item) return;
+  pendingDeleteSession = item;
+  if (desc) desc.textContent = `"${item.title || "새 세션"}" 세션의 대화 기록이 삭제되며 되돌릴 수 없어요.`;
+  modal.hidden = false;
+  $("sess-confirm-no")?.focus({ preventScroll: true });
+}
+
+function closeDeleteConfirm() {
+  const modal = $("sess-confirm");
+  pendingDeleteSession = null;
+  if (modal) modal.hidden = true;
+}
+
+function setSessDrawer(open) {
+  const layer = $("chat-sess-layer"), drawer = $("chat-sess-drawer"), listBtn = $("sess-list-btn");
+  if (!layer || !sessionsEnabled) return;
+  clearTimeout(sessFocusTimer);
+  sessDrawerOpen = !!open;
+  layer.classList.toggle("is-open", sessDrawerOpen);
+  if (drawer) drawer.inert = !sessDrawerOpen;
+  listBtn?.classList.toggle("is-open", sessDrawerOpen);
+  listBtn?.setAttribute("aria-expanded", String(sessDrawerOpen));
+  if (sessDrawerOpen) {
+    renderSessionList();
+    sessFocusTimer = setTimeout(() => {
+      if (sessDrawerOpen) $("sess-close-btn")?.focus({ preventScroll: true });
+    }, 240);
+  } else {
+    editingSessionId = null;
+    sessSearchQuery = "";
+    const inp = $("sess-search"), clr = $("sess-search-clear");
+    if (inp) inp.value = "";
+    if (clr) clr.hidden = true;
+    closeDeleteConfirm();
+  }
+}
+
+function resetChatSurface() {
+  if (inflight) inflight.abort();
+  pinned = null; pinFree = false; pinReady = false;
+  const log = $("log");
+  log.style.paddingBottom = "";
+  log.replaceChildren();
+  $("jump").hidden = true;
+  closeTeamBox?.();
+  if (!$("ss-box").hidden) closeScreenshotBox?.({ focus: false });
+  if (team) { team = null; showTeam(); }
+  if (viewTag) { viewTag = null; showViewTag(); }
+  if (playerTags.length) { playerTags = []; showPlayerTags(); }
+  if (shownSquad) showSquad(null);
+  if (shownComparison) showComparison(null);
+}
+
+function renderSessionList() {
+  const box = $("chat-sess-list");
+  if (!box) return;
+  const allItems = mainSessions.list();
+  const countEl = $("sess-total-count");
+  if (countEl) countEl.textContent = String(allItems.length);
+  if (!allItems.length) {
+    box.replaceChildren(el("div", { class: "csd-empty", text: "저장된 세션이 아직 없어요. 질문을 보내면 자동으로 저장돼요." }));
+    return;
+  }
+  const q = sessSearchQuery.trim().toLowerCase();
+  const filtered = q
+    ? allItems.filter((item) => {
+        const hay = [
+          item.title,
+          item.subtitle,
+          sessionPreview(item),
+          ...(item.turns || []).map((t) => t.q),
+        ].filter(Boolean).join(" ").toLowerCase();
+        return hay.includes(q);
+      })
+    : allItems;
+  if (!filtered.length) {
+    box.replaceChildren(el("div", { class: "csd-empty", text: "검색 결과가 없어요." }));
+    return;
+  }
+
+  const bucketOrder = ["오늘", "어제", "최근 7일", "이전"];
+  const grouped = new Map();
+  for (const item of filtered) {
+    const b = sessionDateBucket(item.updatedAt);
+    if (!grouped.has(b)) grouped.set(b, []);
+    grouped.get(b).push(item);
+  }
+
+  const groupNodes = [];
+  for (const bucket of bucketOrder) {
+    const items = grouped.get(bucket);
+    if (!items?.length) continue;
+    const rows = items.map((item) => {
+      const isActive = item.id === activeSessionId;
+      const row = el("div", {
+        class: `csd-row${isActive ? " is-active" : ""}`,
+        role: "button",
+        tabIndex: 0,
+        ariaCurrent: isActive ? "true" : null,
+      });
+      const status = el("span", { class: "csd-status", ariaHidden: "true" }, el("span", { class: "csd-status-ring" }));
+      const copy = el("div", { class: "csd-copy" });
+
+      if (editingSessionId === item.id) {
+        const inp = el("input", {
+          type: "text",
+          class: "csd-rename-input",
+          value: item.title || "새 세션",
+          maxLength: 60,
+          ariaLabel: "세션 제목 수정",
+        });
+        let committed = false;
+        const finish = (save) => {
+          if (committed) return;
+          committed = true;
+          const val = inp.value.trim();
+          editingSessionId = null;
+          if (save && val) mainSessions.rename(item.id, val);
+          renderSessionList();
+        };
+        inp.addEventListener("click", (ev) => ev.stopPropagation());
+        inp.addEventListener("keydown", (ev) => {
+          if (ev.isComposing) return;
+          if (ev.key === "Enter") { ev.preventDefault(); finish(true); }
+          else if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); finish(false); }
+        });
+        inp.addEventListener("blur", () => finish(true));
+        copy.append(inp);
+        requestAnimationFrame(() => { inp.focus(); inp.select(); });
+      } else {
+        const editBtn = el("button", { type: "button", class: "csd-act", title: "제목 수정", ariaLabel: "제목 수정" });
+        editBtn.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+        editBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          editingSessionId = item.id;
+          renderSessionList();
+        });
+
+        const delBtn = el("button", { type: "button", class: "csd-act is-del", title: "세션 삭제", ariaLabel: "세션 삭제" });
+        delBtn.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4.5A1.5 1.5 0 0 1 9.5 3h5A1.5 1.5 0 0 1 16 4.5V6"/><path d="M6 6l1 14a1.5 1.5 0 0 0 1.5 1.5h7A1.5 1.5 0 0 0 17 20l1-14"/></svg>';
+        delBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          openDeleteConfirm(item);
+        });
+
+        const timeText = formatRelativeTime(item.updatedAt);
+        const topRow = el("div", { class: "csd-top" },
+          el("span", { class: "csd-title", text: item.title || "새 세션", title: item.title || "새 세션" }),
+          el("span", { class: "csd-right" },
+            timeText ? el("span", { class: "csd-time", text: timeText }) : null,
+            el("span", { class: "csd-acts" }, editBtn, delBtn)));
+
+        const lastMention = [...(item.turns || [])].reverse().find((t) => t.mention)?.mention || "";
+        const preview = sessionPreview(item);
+        const turnsCount = (item.turns || []).length;
+        const subRow = el("div", { class: "csd-sub" },
+          lastMention ? el("span", { class: "csd-team-tag", text: lastMention }) : null,
+          preview ? el("span", { class: "csd-preview", text: preview }) : null,
+          turnsCount ? el("span", { class: "csd-turns", text: `${turnsCount}턴` }) : null);
+        copy.append(topRow, subRow);
+      }
+
+      const open = () => {
+        if (editingSessionId === item.id) return;
+        loadSavedSession(item.id);
+      };
+      row.addEventListener("click", open);
+      row.addEventListener("keydown", (ev) => {
+        if (ev.target !== row) return;
+        if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(); }
+      });
+      row.append(status, copy);
+      return row;
+    });
+    groupNodes.push(el("div", { class: "csd-group" },
+      el("div", { class: "csd-group-label", text: bucket }),
+      ...rows));
+  }
+  box.replaceChildren(...groupNodes);
+}
+
+function startNewSession({ focus = true, keepDrawer = false } = {}) {
+  resetChatSurface();
+  sessionId = null;
+  activeSessionId = null;
+  needsHistoryRestore = false;
+  mainSessions.setActiveId(null);
+  if (!keepDrawer) setSessDrawer(false);
+  renderSessionList();
+  if (focus) $("msg").focus({ preventScroll: true });
+}
+
+function renderSavedTurn(turn) {
+  const log = $("log");
+  const me = el("div", { class: "msg me", text: turn.q || "" });
+  if (Array.isArray(turn.players)) {
+    for (let i = turn.players.length - 1; i >= 0; i--) {
+      const p = turn.players[i];
+      const lbl = (p.position ? `[${p.position}] ` : "") + (p.label || p.name || "");
+      me.prepend(el("span", { class: "mention is-player", text: lbl, title: p.teamTitle || lbl }), " ");
+    }
+  }
+  if (turn.viewLabel) {
+    me.prepend(el("span", { class: "mention is-view", text: turn.viewLabel, title: turn.viewLabel.slice(1) }), " ");
+  }
+  if (turn.mention) {
+    const chip = turn.teamView
+      ? el("button", { type: "button", class: "mention", text: turn.mention, title: `${turn.mention} 스쿼드 보기` })
+      : el("span", { class: "mention", text: turn.mention });
+    if (turn.teamView) chip.addEventListener("click", () => openSquad(turn.teamView));
+    me.prepend(chip, " ");
+  }
+  log.append(me);
+
+  const bot = el("div", { class: "msg bot md" });
+  renderMarkdown(bot, turn.a || "", new Set(turn.links || []), new Set(turn.reviewSources || []));
+  log.append(bot);
+
+  if (turn.modelLabel) bot.after(el("div", { class: "applied", text: turn.modelLabel }));
+  if (turn.squad || (Array.isArray(turn.views) && turn.views.length)) {
+    bot.after(feedRow(turn.answerId || null, turn.squad || null, turn.views || []));
+  }
+  if (turn.comparison) {
+    const button = el("button", { type: "button", class: "comparison-toggle" });
+    button.comparison = turn.comparison;
+    button.setAttribute("aria-controls", "comparison-panel");
+    button.onclick = () => showComparison(shownComparison === turn.comparison ? null : turn.comparison, true);
+    syncComparisonButtons(button);
+    bot.after(el("div", { class: "rate feed" }, button));
+  }
+  if (Array.isArray(turn.uiActions) && turn.uiActions.length) {
+    const row = el("div", { class: "rate feed" },
+      ...turn.uiActions.map((spec) => {
+        const btn = el("button", { type: "button", text: spec.label || "이 조건 다시 보기" });
+        btn.addEventListener("click", () => applyUiAction(spec, { fromClick: true }));
+        return btn;
+      }));
+    bot.after(row);
+  }
+}
+
+function loadSavedSession(id) {
+  const sess = mainSessions.get(id);
+  if (!sess) return;
+  resetChatSurface();
+  stopSnow();
+  stopWordRoll();
+  startChatNotices();
+  sessionId = sess.id;
+  activeSessionId = sess.id;
+  needsHistoryRestore = true;
+  mainSessions.setActiveId(sess.id);
+  for (const turn of sess.turns || []) renderSavedTurn(turn);
+  const log = $("log");
+  log.scrollTop = log.scrollHeight;
+  setSessDrawer(false);
+  renderSessionList();
+}
+
+function saveCompletedTurn(turn) {
+  if (!sessionsEnabled) return;
+  const now = Date.now();
+  const id = sessionId || activeSessionId || (globalThis.crypto?.randomUUID?.() || `sess-${now}-${Math.random().toString(36).slice(2, 8)}`);
+  sessionId = id;
+  activeSessionId = id;
+  const existing = mainSessions.get(id);
+  const sess = existing || {
+    id,
+    title: mainSessions.makeAutoTitle(turn.q),
+    customTitle: false,
+    createdAt: now,
+    updatedAt: now,
+    subtitle: "",
+    turns: [],
+  };
+  sess.turns = [...(sess.turns || []), turn];
+  sess.updatedAt = now;
+  const lastMention = [...sess.turns].reverse().find((t) => t.mention)?.mention || "";
+  sess.subtitle = lastMention ? `${lastMention} · ${sess.turns.length}턴` : `대화 ${sess.turns.length}턴`;
+  mainSessions.save(sess);
+  mainSessions.setActiveId(id);
+  needsHistoryRestore = false;
+  renderSessionList();
+}
 function appendChatMessage(node) {
   const log = $("log");
   if (log.childElementCount) {
@@ -1346,6 +1663,7 @@ function appendChatMessage(node) {
     return;
   }
   const sub = $("chat-sub");
+  stopSnow();
   stopWordRoll();
   gooMenu.close();
   startChatNotices();
@@ -1487,7 +1805,13 @@ let beta = false, betaClosed = false, betaKey = "";
 try { betaKey = localStorage.getItem("fclm-beta-key") || ""; } catch {}
 const setBetaKey = (v) => { betaKey = v; try { v ? localStorage.setItem("fclm-beta-key", v) : localStorage.removeItem("fclm-beta-key"); } catch {} };
 const headers = () => ({ "Content-Type": "application/json", ...(betaKey && { "X-Beta-Key": betaKey }) });
-fetch("/api/visit", { method: "POST", keepalive: true, headers: { ...headers(), ...adminHeader() }, body: JSON.stringify({ path: location.pathname, ref: document.referrer }) }).catch(() => {}); // 방문 통계 (IP·UA는 서버가 해시로만)
+function reportVisit(path, ref = "") {
+  const norm = (path || "/").split("?")[0].split("#")[0].replace(/\/+$/, "") || "/";
+  if (reportedVisits.has(norm)) return;
+  reportedVisits.add(norm);
+  fetch("/api/visit", { method: "POST", keepalive: true, headers: { ...headers(), ...adminHeader() }, body: JSON.stringify({ path: norm, ref }) }).catch(() => {}); // 방문 통계 (IP·UA는 서버가 해시로만)
+}
+reportVisit(location.pathname, document.referrer);
 function askKey(note = "") {
   const dialog = $("beta-dialog");
   $("beta-note").textContent = note; $("beta-key").value = "";
@@ -1552,7 +1876,7 @@ function orbStatus(box) {
 // 서버는 답을 몇 단어씩 묶어 보낸다(/api/chat, 한 줄에 JSON 이벤트 하나). 받은 글은 프레임마다 몇 글자씩 풀어 그린다
 async function send(text) {
   if (inflight) return;
-  snowFall?.destroy(); snowFall = null; snowUsed = true;
+  stopSnow();
   const ctrl = new AbortController();
   setBusy(ctrl);
   document.querySelector("#log .quiz:not(.leaving)")?.remove(); // 카드에서 보낸 것이면 카드가 스스로 접히며 사라진다
@@ -1560,6 +1884,14 @@ async function send(text) {
   const activeVc = activeTag ? (({ tagLabel, ...rest }) => rest)(activeTag) : null;
   const activePlayers = playerTags.map(({ _key, label, ...rest }) => rest);
   const activePlayerTags = [...playerTags];
+  const activeTeam = team ? { mention: team.mention, view: team.view || null } : null;
+  const restorePayload = sessionsEnabled && needsHistoryRestore && activeSessionId
+    ? (() => {
+        const saved = mainSessions.get(activeSessionId);
+        const h = mainSessions.buildRestoreHistory(saved);
+        return h.length ? h : null;
+      })()
+    : null;
   const question = mention(say("me", text), activeTag, activePlayerTags);
   const used = model, mode = modeOf(used); // 답 도중에 모델을 바꿔도 이 답의 표시는 그대로
   const trace = traceOn ? traceBox() : null;
@@ -1620,6 +1952,7 @@ async function send(text) {
                                              visible_squad: shownSquad?.ref,
                                              ...(activeVc ? { view_context: activeVc } : {}),
                                              ...(activePlayers.length ? { selected_players: activePlayers } : {}),
+                                             ...(restorePayload ? { restore_history: restorePayload } : {}),
                                              mode,
                                              trace: !!trace,
                                            }) });
@@ -1740,6 +2073,31 @@ async function send(text) {
     bubble.after(row);
   }
   if (choices && !ctrl.signal.aborted) bubble.after(choiceRow(choices));
+  if (!ctrl.signal.aborted && answer && sessionsEnabled) {
+    saveCompletedTurn({
+      q: text,
+      a: splitNext(body)[0].trim(),
+      ts: Date.now(),
+      ...(activeTeam?.mention ? { mention: activeTeam.mention } : {}),
+      ...(activeTeam?.view ? { teamView: activeTeam.view } : {}),
+      ...(activeTag?.tagLabel ? { viewLabel: activeTag.tagLabel } : {}),
+      ...(activePlayerTags.length ? {
+        players: activePlayerTags.map((p) => ({
+          label: p.label,
+          position: p.position || null,
+          teamTitle: p.team?.title || p.team?.source || null,
+        })),
+      } : {}),
+      ...(used ? { modelLabel: modelText(used) } : {}),
+      ...(answerId ? { answerId } : {}),
+      ...(squad && built ? { squad: built } : {}),
+      ...(views.size ? { views: [...views.values()] } : {}),
+      ...(comparison ? { comparison } : {}),
+      ...(uiActions.length ? { uiActions: uiActions.map((u) => u.spec) } : {}),
+      ...(links.size ? { links: [...links] } : {}),
+      ...(reviewSources.size ? { reviewSources: [...reviewSources] } : {}),
+    });
+  }
   if (!frame) finishTrace();
 }
 // 되묻는 답 아래 선택지 카드(Questionnaire): 라디오 목록 + 맨 끝 "기타" 인라인 입력 + 보내기. 1~n 단축키는 카드 안에 포커스가 있을 때만.
@@ -2207,7 +2565,7 @@ function dropTeam() {
   if (!team) return;
   if (sessionId) fetch("/api/team?session_id=" + encodeURIComponent(sessionId), { method: "DELETE", headers: headers() }).catch(() => {});
   team = null; showTeam();
-  document.querySelector("#log .ss-amb-card")?.remove();
+  document.querySelector("#log .ss-amb-quiz")?.remove();
   $("msg").focus();
 }
 $("msg").addEventListener("input", () => {
@@ -2236,14 +2594,68 @@ const buildMainGooActions = () => {
 };
 // 입력창의 + (구 메뉴): @·#·>를 몰라도 팀·화면 연결을 찾을 수 있게
 let gooMenu = mountGooMenu($("goo"), buildMainGooActions());
+$("sess-list-btn")?.addEventListener("click", () => setSessDrawer(!sessDrawerOpen));
+$("sess-close-btn")?.addEventListener("click", () => setSessDrawer(false));
+$("chat-sess-scrim")?.addEventListener("click", () => setSessDrawer(false));
+$("sess-drawer-new")?.addEventListener("click", () => startNewSession());
+$("sess-search")?.addEventListener("input", (ev) => {
+  sessSearchQuery = ev.target.value || "";
+  const clr = $("sess-search-clear");
+  if (clr) clr.hidden = !sessSearchQuery;
+  renderSessionList();
+});
+$("sess-search-clear")?.addEventListener("click", () => {
+  sessSearchQuery = "";
+  const inp = $("sess-search"), clr = $("sess-search-clear");
+  if (inp) { inp.value = ""; inp.focus({ preventScroll: true }); }
+  if (clr) clr.hidden = true;
+  renderSessionList();
+});
+$("sess-confirm-no")?.addEventListener("click", () => closeDeleteConfirm());
+$("sess-confirm")?.addEventListener("click", (ev) => { if (ev.target === $("sess-confirm")) closeDeleteConfirm(); });
+$("sess-confirm-yes")?.addEventListener("click", () => {
+  const target = pendingDeleteSession;
+  closeDeleteConfirm();
+  if (!target) return;
+  const deletingActive = target.id === activeSessionId;
+  mainSessions.remove(target.id);
+  if (deletingActive) startNewSession({ focus: false, keepDrawer: true });
+  else renderSessionList();
+});
+window.addEventListener("keydown", (ev) => {
+  if (ev.key !== "Escape") return;
+  if ($("sess-confirm") && !$("sess-confirm").hidden) {
+    ev.preventDefault();
+    closeDeleteConfirm();
+    return;
+  }
+  if (sessDrawerOpen && !editingSessionId) {
+    setSessDrawer(false);
+    $("sess-list-btn")?.focus({ preventScroll: true });
+  }
+});
 fetch("/api/meta", { headers: adminHeader() })
   .then((r) => (r.ok ? r.json() : null))
   .then((d) => {
-    if (!d?.screenshot_enabled || screenshotEnabled) return;
-    screenshotEnabled = true;
-    gooMenu.destroy();
-    gooMenu = mountGooMenu($("goo"), buildMainGooActions());
-    for (const fn of screenshotListeners) fn(true);
+    if (d?.screenshot_enabled && !screenshotEnabled) {
+      screenshotEnabled = true;
+      gooMenu.destroy();
+      gooMenu = mountGooMenu($("goo"), buildMainGooActions());
+      for (const fn of screenshotListeners) fn(true);
+    }
+    if (d?.sessions_enabled && !sessionsEnabled) {
+      sessionsEnabled = true;
+      $("chat-sess-bar").hidden = false;
+      $("chat-sess-layer").hidden = false;
+      $("chat").classList.add("has-sessions");
+      const lastId = mainSessions.getActiveId();
+      const saved = lastId ? mainSessions.get(lastId) : null;
+      if (saved && saved.turns?.length && !$("log").childElementCount && !inflight) {
+        loadSavedSession(saved.id);
+      } else {
+        renderSessionList();
+      }
+    }
   })
   .catch(() => {});
 
@@ -2470,30 +2882,63 @@ $("ss-box").addEventListener("keydown", (ev) => {
 });
 
 function addScreenshotAmbiguousCard(ambiguous, unmatched = []) {
-  document.querySelector("#log .ss-amb-card")?.remove();
+  document.querySelector("#log .ss-amb-quiz")?.remove();
   if (!Array.isArray(ambiguous) || !ambiguous.length) return;
-  const list = el("div", { class: "ss-amb-list" });
-  const errEl = el("div", { class: "ss-amb-err", role: "alert" });
-  for (const amb of ambiguous) {
-    const candsWrap = el("div", { class: "ss-amb-cands" });
+  const multiStep = ambiguous.length > 1;
+  let step = 0;
+  const form = el("form", { class: "quiz ss-amb-quiz", noValidate: true, ariaLabel: "헷갈리는 시즌 확인" });
+  const err = el("div", { role: "alert" });
+  const clearErr = () => form.classList.remove("has-err");
+  const fail = (msg) => { err.textContent = ""; void err.offsetWidth; err.textContent = msg; form.classList.add("has-err"); };
+  const stepRadios = [];
+  const groups = [];
+
+  for (let gi = 0; gi < ambiguous.length; gi++) {
+    const amb = ambiguous[gi];
     let activeSpid = amb.chosen_spid;
-    const btns = [];
-    const syncBtns = () => {
-      for (const [spid, b] of btns) b.classList.toggle("is-active", spid === activeSpid);
-    };
-    for (const cand of amb.candidates || []) {
-      const sImg = cand.season_img ? el("img", { class: "ss-amb-simg", src: cand.season_img, alt: cand.season || "" }) : null;
-      const lbl = [cand.season || "", cand.salary != null ? `급여 ${cand.salary}` : null, cand.price_text || cand.price || null].filter(Boolean).join(" · ");
-      const btn = el("button", { type: "button", class: "ss-amb-cand" }, sImg, el("span", { text: lbl || cand.name }));
-      btn.addEventListener("click", async () => {
-        if (btn.disabled || !sessionId) return;
+    let busy = false;
+    const radios = [];
+    const curRadios = [];
+    const lineCls = posLineOf(String(amb.slot || "").toUpperCase());
+    const group = el("fieldset", { class: "q-group" },
+      el("legend", {},
+        el("span", { class: `q-slot-pill${lineCls ? ` pos-${lineCls}` : ""}`, text: amb.slot }),
+        el("span", { class: "q-slot-name", text: amb.extracted?.name || amb.candidates?.[0]?.name || "" }),
+        multiStep ? el("span", { class: "q-step-count", text: `${gi + 1} / ${ambiguous.length}` }) : null));
+
+    (amb.candidates || []).forEach((cand, ci) => {
+      const radio = el("input", {
+        type: "radio",
+        name: `ss-amb-${amb.slot_index}`,
+        value: String(cand.sp_id),
+        checked: cand.sp_id === activeSpid,
+      });
+      const sImg = cand.season_img ? el("img", { class: "q-simg", src: cand.season_img, alt: cand.season || "" }) : null;
+      const priceVal = cand.price_text || cand.price || "";
+      const salEl = cand.salary != null && cand.salary !== ""
+        ? el("span", { class: "sal q-sal", text: String(cand.salary), title: `급여 ${cand.salary}`, ariaLabel: `급여 ${cand.salary}` })
+        : null;
+      const label = [cand.season || "", cand.name || ""].filter(Boolean).join(" ").trim() || cand.name || "";
+      const row = el("label", { class: "q-row" },
+        radio,
+        el("span", { class: "q-dot", ariaHidden: "true" }),
+        el("kbd", { text: String(ci + 1) }),
+        sImg,
+        el("span", { class: "q-text" },
+          el("span", { class: "q-label", text: label }),
+          priceVal ? el("span", { class: "q-desc", text: priceVal }) : null),
+        salEl);
+      radios.push({ spid: cand.sp_id, radio });
+      curRadios.push(radio);
+
+      radio.addEventListener("change", async () => {
+        if (!radio.checked || busy || !sessionId || cand.sp_id === activeSpid) return;
         recordFeature("squad_screenshot_pick");
-        errEl.textContent = "";
+        clearErr();
         const prevActive = activeSpid;
         const prevView = team?.view || null;
-        activeSpid = cand.sp_id;
-        syncBtns();
-        btn.disabled = true;
+        busy = true;
+        radios.forEach(({ radio: r }) => { r.disabled = true; });
         try {
           const res = await fetch("/api/team/screenshot-pick", {
             method: "POST",
@@ -2507,11 +2952,12 @@ function addScreenshotAmbiguousCard(ambiguous, unmatched = []) {
           });
           const data = await res.json().catch(() => ({}));
           if (!res.ok) {
-            activeSpid = prevActive;
-            syncBtns();
-            errEl.textContent = data.detail || "선수를 바꾸지 못했어요.";
+            const restore = radios.find((x) => x.spid === prevActive);
+            if (restore) restore.radio.checked = true;
+            fail(data.detail || "선수를 바꾸지 못했어요.");
             return;
           }
+          activeSpid = cand.sp_id;
           if (data.view) {
             if (team) {
               team = { ...team, view: data.view, label: data.label || team.label };
@@ -2520,42 +2966,95 @@ function addScreenshotAmbiguousCard(ambiguous, unmatched = []) {
             if (prevView && shownSquad === prevView) showSquad(data.view);
           }
         } catch {
-          activeSpid = prevActive;
-          syncBtns();
-          errEl.textContent = "연결이 끊겨 선수를 바꾸지 못했어요.";
+          const restore = radios.find((x) => x.spid === prevActive);
+          if (restore) restore.radio.checked = true;
+          fail("연결이 끊겨 선수를 바꾸지 못했어요.");
         } finally {
-          btn.disabled = false;
+          busy = false;
+          radios.forEach(({ radio: r }) => { r.disabled = false; });
         }
       });
-      btns.push([cand.sp_id, btn]);
-      candsWrap.append(btn);
-    }
-    syncBtns();
-    list.append(el("div", { class: "ss-amb-row" },
-      el("div", { class: "ss-amb-head" },
-        el("span", { class: "ss-amb-slot", text: amb.slot }),
-        el("strong", { text: amb.extracted?.name || amb.candidates?.[0]?.name || "" })),
-      candsWrap));
+
+      group.append(row);
+    });
+    groups.push(group);
+    stepRadios.push(curRadios);
   }
-  const close = () => card.remove();
-  const dismissBtn = el("button", { type: "button", class: "ss-amb-x", ariaLabel: "닫기", text: "✕" });
-  dismissBtn.addEventListener("click", close);
-  const doneBtn = el("button", { type: "button", class: "ss-amb-done", text: "확인 완료" });
-  doneBtn.addEventListener("click", close);
+
+  let prevBtn = null;
+  const submit = el("button", { type: "submit", class: "q-submit", text: multiStep ? "다음" : "확인 완료" });
+
+  const goStep = (nextIdx) => {
+    const clamped = Math.max(0, Math.min(ambiguous.length - 1, nextIdx));
+    if (clamped === step && groups.some((g) => !g.hidden)) return;
+    const dir = clamped >= step ? "is-enter-next" : "is-enter-prev";
+    step = clamped;
+    clearErr();
+    groups.forEach((g, i) => {
+      const show = i === step;
+      g.hidden = !show;
+      g.classList.remove("is-enter-next", "is-enter-prev");
+      if (show) {
+        void g.offsetWidth;
+        g.classList.add(dir);
+      }
+    });
+    if (multiStep && prevBtn) prevBtn.disabled = step === 0;
+    submit.textContent = step < ambiguous.length - 1 ? "다음" : "확인 완료";
+  };
+
+  if (multiStep) {
+    prevBtn = el("button", { type: "button", class: "q-prev", text: "이전", disabled: true });
+    prevBtn.addEventListener("click", () => goStep(step - 1));
+  }
+
+  const dismiss = () => { form.classList.add("leaving"); setTimeout(() => form.remove(), 250); };
+  const close = el("button", { type: "button", class: "q-close", text: "✕", ariaLabel: "선택지 닫기", title: "닫기" });
+  close.addEventListener("click", dismiss);
   const missNote = Array.isArray(unmatched) && unmatched.length
-    ? el("p", { class: "ss-amb-miss", text: `인식하지 못한 선수: ${unmatched.join(", ")}` })
+    ? el("p", { class: "q-miss", text: `인식하지 못한 선수: ${unmatched.join(", ")}` })
     : null;
-  const card = el("div", { class: "ss-amb-card", role: "region", ariaLabel: "헷갈리는 선수 확인" },
-    el("div", { class: "ss-amb-top" },
-      el("div", { class: "ss-amb-titles" },
-        el("strong", { text: `헷갈리는 선수 확인 (${ambiguous.length}자리)` }),
-        el("span", { text: "가장 유력한 카드로 먼저 첨부했어요. 다르면 눌러서 바로 바꿀 수 있어요." })),
-      dismissBtn),
-    list,
+  const actions = el("div", { class: multiStep ? "q-actions is-stepper" : "q-actions" }, prevBtn, submit);
+
+  form.append(el("div", { class: "q-in" },
+    close,
+    el("div", { class: "q-sub", text: "가장 유력한 카드로 먼저 첨부했어요. 다르면 골라 주세요." }),
+    ...groups,
     missNote,
-    errEl,
-    el("div", { class: "ss-amb-foot" }, doneBtn));
-  appendChatMessage(card);
+    el("div", { class: "q-err" }, el("div", {}, err)),
+    actions));
+
+  if (multiStep) {
+    groups.forEach((g, i) => { g.hidden = i !== 0; });
+  }
+
+  const advance = () => {
+    if (step < ambiguous.length - 1) goStep(step + 1);
+    else dismiss();
+  };
+  form.addEventListener("submit", (ev) => { ev.preventDefault(); advance(); });
+  form.addEventListener("keydown", (ev) => {
+    if (ev.isComposing || ev.altKey) return;
+    if (ev.key === "Escape") { ev.preventDefault(); dismiss(); $("msg").focus(); return; }
+    if (ev.key === "Enter" && ev.target.type !== "submit" && ev.target !== close && ev.target !== prevBtn) {
+      ev.preventDefault();
+      advance();
+      return;
+    }
+    if (multiStep && !ev.ctrlKey && !ev.metaKey && (ev.key === "ArrowLeft" || ev.key === "ArrowRight")) {
+      ev.preventDefault();
+      goStep(step + (ev.key === "ArrowRight" ? 1 : -1));
+      return;
+    }
+    if (ev.ctrlKey || ev.metaKey || !/^[1-9]$/.test(ev.key)) return;
+    const r = (stepRadios[step] || [])[+ev.key - 1];
+    if (!r || r.disabled) return;
+    ev.preventDefault();
+    r.checked = true;
+    r.focus();
+    r.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  appendChatMessage(form);
   $("log").scrollTop = $("log").scrollHeight;
 }
 
@@ -2755,19 +3254,17 @@ const stopWordRoll = mountWordRoll($("chat-word-roll"), [
   { text: "모든 FC온라인", color: "#fdba74" },
 ]);
 // 12~1월에만 메인 챗봇 칸(#chat) 안에서 눈이 내리고 쌓이며, 마우스로 쓸어 치울 수 있다
-// 첫 질문을 보내면 눈은 걷는다 (send)
-let snowFall = null;
-let snowUsed = false; // 첫 질문을 보낸 뒤에는 경량 모드를 꺼도 다시 내리지 않는다
+// 첫 질문을 보내거나 저장된 세션을 열면 눈은 걷는다 (stopSnow)
 const snowMonth = new Date().getMonth();
 const snowSeason = snowMonth === 11 || snowMonth === 0;
 const liteOn = () => { try { return localStorage.getItem("fclm-lite") === "1"; } catch { return false; } };
 const syncSnow = () => {
-  if (!snowSeason || snowUsed) return;
+  if (!snowSeason || snowUsed || $("log")?.childElementCount) return;
   if (liteOn()) { snowFall?.destroy(); snowFall = null; return; }
   if (snowFall) return;
   import("/static/vendor/falling-snow/index.js").then(({ createFallingSnow }) => {
     const chatEl = $("chat");
-    if (!chatEl || snowFall || snowUsed || liteOn()) return;
+    if (!chatEl || snowFall || snowUsed || liteOn() || $("log")?.childElementCount) return;
     snowFall = createFallingSnow({
       root: chatEl,
       surfaces: "#msg-beam",
@@ -3058,17 +3555,31 @@ function animateSquadMakerExpand(fromW, onDone) { // 끝나면 onDone (애니메
   };
   smExpandRaf = requestAnimationFrame(tick);
 }
-function setNavView(next, { skipOnShow = false } = {}) {
+function syncNavUrl(nav, { push = true } = {}) {
+  const meta = NAV_META[nav];
+  if (!meta) return;
+  document.title = meta.title;
+  const curPath = (location.pathname || "/").replace(/\/+$/, "") || "/";
+  if (location.pathname !== meta.path) {
+    if (push && curPath !== meta.path) history.pushState({ nav }, "", meta.path);
+    else history.replaceState({ nav }, "", meta.path);
+  }
+}
+function setNavView(next, { skipOnShow = false, push = true } = {}) {
   if (!["home", "record", "tools", "efficiency", "squad-maker"].includes(next)) return;
   const prevNav = activeNav;
   const prevColW = prevNav !== "squad-maker" && next === "squad-maker" && !NARROW.matches
     ? document.querySelector("main .col")?.getBoundingClientRect().width || 0
     : 0;
-  if (next !== prevNav) recordFeature(next);
+  if (next !== prevNav) {
+    recordFeature(next);
+    reportVisit(NAV_META[next].path, "");
+  }
   if (next === "squad-maker") markSquadMakerSeen();
   activeNav = next;
   document.body.dataset.nav = next;
   sidebar?.setActive(next, { silent: true });
+  syncNavUrl(next, { push });
   Object.values(svFilters).forEach((f) => f.close());
   if (next !== "home") {
     if (shownSquad) showSquad(null);
@@ -3145,6 +3656,17 @@ sidebar = mountSidebar({
   value: activeNav,
   onChange: (id) => setNavView(id),
 });
+if (activeNav !== "home") setNavView(activeNav, { push: false });
+else syncNavUrl("home", { push: false });
+window.addEventListener("popstate", () => {
+  const target = navFromPath();
+  if (target !== activeNav) setNavView(target, { push: false });
+});
+document.querySelector('header h1 a[href="/"]')?.addEventListener("click", (ev) => {
+  if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button !== 0) return;
+  ev.preventDefault();
+  setNavView("home");
+});
 // 첫 화면: 분포·상세 데이터와 글꼴이 다 오면 스켈레톤을 걷고 한 번에 보여 준다 (늦어도 8초 뒤에는 걷는다)
 const firstPaint = Promise.race([Promise.allSettled([loadChart("official"), document.fonts.ready]), new Promise((r) => setTimeout(r, 8000))])
   .then(() => {
@@ -3175,7 +3697,7 @@ try {
 
 // 스쿼드메이커 소식: 이 기기에서 한 번만 말풍선을 띄우고, 스쿼드메이커에 들어가 볼 때까지 메뉴에 점을 남긴다.
 // 처음 온 사람은 이 소식이 먼저고, 가이드 말풍선은 다음 방문으로 미룬다 (한 화면에 말풍선 하나)
-const store = (k, v) => { try { return v === undefined ? localStorage.getItem(k) : v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { return "1"; } };
+function store(k, v) { try { return v === undefined ? localStorage.getItem(k) : v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { return "1"; } }
 function markSquadMakerSeen() {
   store("fclm-sm-seen", "1");
   document.querySelectorAll('[data-id="squad-maker"].has-new').forEach((b) => b.classList.remove("has-new"));

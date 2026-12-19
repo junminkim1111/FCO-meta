@@ -103,7 +103,8 @@ def test_meta(client):
     meta = client.get("/api/meta").json()
     assert meta["backend"] == "rules"
     assert meta["screenshot_enabled"] is False
-    assert set(meta) == {"backend", "daily_scope", "screenshot_enabled"}
+    assert meta["sessions_enabled"] is False
+    assert set(meta) == {"backend", "daily_scope", "screenshot_enabled", "sessions_enabled"}
 
 
 def test_formations_and_errors(client):
@@ -1421,7 +1422,7 @@ def test_beta_check_results_are_logged_and_not_counted_as_questions(beta):
 def test_search_engine_files(client):
     import re
 
-    from fco_meta.web.app import GUIDE_TOPICS
+    from fco_meta.web.app import GUIDE_TOPICS, SPA_PATHS
 
     robots = client.get("/robots.txt")
     assert robots.headers["content-type"].startswith("text/plain")
@@ -1436,13 +1437,109 @@ def test_search_engine_files(client):
     locs = [u.find(f"{ns}loc").text.removeprefix("https://fclm.kr") for u in root.findall(f"{ns}url")]
     for path in ("/sitemap.xml", "/robots.txt"):  # HEAD도 200 (405면 검사기가 가져올 수 없음으로 본다)
         assert client.head(path).status_code == 200, path
-    assert locs == ["/", "/guide", *(f"/guide/{t}" for t in GUIDE_TOPICS)]
+    assert locs == ["/", *SPA_PATHS, "/guide", *(f"/guide/{t}" for t in GUIDE_TOPICS)]
     for path in locs:  # 지도에 있는 페이지는 모두 열리고, 자기 주소를 canonical로 단다
         page = client.get(path)
         assert page.status_code == 200 and f'<link rel="canonical" href="https://fclm.kr{path}">' in page.text, path
         assert "onrender" not in page.text, path
     assert 'name="robots" content="noindex"' in client.get("/send").text
     assert client.get("/").headers["strict-transport-security"]
+
+
+def test_spa_subpaths_and_visit_tracking(db, tmp_path):  # noqa: F811
+    from fco_meta.web.app import SPA_PAGES, SPA_PATHS
+
+    c, log = visit_app(tmp_path, [1_800_000_000.0])
+    assert c.head("/").status_code == 200
+    for path in SPA_PATHS:
+        meta = SPA_PAGES[path]
+        r = c.get(path)
+        assert r.status_code == 200 and r.headers["content-type"].startswith("text/html"), path
+        assert c.head(path).status_code == 200, path
+        assert f"<title>{meta['title']}</title>" in r.text, path
+        assert f'<meta name="description" content="{meta["description"]}">' in r.text, path
+        assert f'<meta property="og:title" content="{meta["title"]}">' in r.text, path
+        assert f'<meta property="og:url" content="https://fclm.kr{path}">' in r.text, path
+        assert f'<link rel="canonical" href="https://fclm.kr{path}">' in r.text, path
+    assert c.get("/does-not-exist-spa").status_code == 404
+    vr = visit(c, path="/squad-maker", ref="")
+    assert vr.status_code == 204
+    assert log.pending[-1]["outcome"] == "visit" and log.pending[-1]["path"] == "/squad-maker"
+
+
+def test_sessions_gate_and_restore_history(db, tmp_path, monkeypatch):  # noqa: F811
+    from fco_meta.chatbot.llm import Turn
+
+    monkeypatch.delenv("SESSIONS_PUBLIC", raising=False)
+    captured: list[list[tuple[str, str]]] = []
+
+    class _FakeBot:
+        def __init__(self):
+            self.remembered: list[tuple[str, str]] = []
+            self.billed = {}
+            self.cost_calls = []
+
+        def remember(self, q: str, a: str) -> None:
+            self.remembered.append((q, a))
+
+        def ask_stream(self, ask: str, **kwargs):
+            captured.append(list(self.remembered))
+            yield "이어서 답할게요."
+            return Turn(text="이어서 답할게요.", tool_calls=[], model="fake")
+
+    fake_llm = _FakeBot()
+    monkeypatch.setattr("fco_meta.web.app._deepseek_ready", lambda: True)
+    monkeypatch.setattr("fco_meta.web.app._deepseek_chat", lambda tools, reasoning=False: fake_llm)
+    monkeypatch.setattr("fco_meta.web.app._jev_route", lambda *a, **kw: None)
+
+    c = TestClient(create_app(tmp_path / "db.sqlite", backend="llm", admin_key="secret"))
+    # 기본(일반 이용자): sessions_enabled=False, restore_history 무시
+    assert c.get("/api/meta").json()["sessions_enabled"] is False
+    r1 = c.post(
+        "/api/chat",
+        json={
+            "message": "방금 추천 다시 설명해 줘",
+            "session_id": "sess-blocked",
+            "mode": "deep",
+            "restore_history": [{"q": "100억 대한민국 스쿼드", "a": "유상철을 추천했어요."}],
+        },
+    )
+    assert r1.status_code == 200
+    assert captured[-1] == []
+
+    # 관리자(X-Admin-Key): sessions_enabled=True, restore_history가 bot.remember로 복원됨
+    assert c.get("/api/meta", headers={"X-Admin-Key": "secret"}).json()["sessions_enabled"] is True
+    fake_llm = _FakeBot()
+    r2 = c.post(
+        "/api/chat",
+        headers={"X-Admin-Key": "secret"},
+        json={
+            "message": "유상철 말고 다른 후보는?",
+            "session_id": "sess-admin",
+            "mode": "deep",
+            "restore_history": [{"q": "100억 대한민국 스쿼드", "a": "유상철을 추천했어요."}],
+        },
+    )
+    assert r2.status_code == 200
+    assert captured[-1] == [("100억 대한민국 스쿼드", "유상철을 추천했어요.")]
+
+    # 이미 메모리에 history가 있는 같은 세션에 restore_history가 또 와도 덮어쓰지 않음
+    r3 = c.post(
+        "/api/chat",
+        headers={"X-Admin-Key": "secret"},
+        json={
+            "message": "세 번째 질문",
+            "session_id": "sess-admin",
+            "mode": "deep",
+            "restore_history": [{"q": "엉뚱한 질문", "a": "엉뚱한 답"}],
+        },
+    )
+    assert r3.status_code == 200
+    assert all(q != "엉뚱한 질문" for q, _ in captured[-1])
+
+    # SESSIONS_PUBLIC=1이면 일반 이용자에게도 열림
+    monkeypatch.setenv("SESSIONS_PUBLIC", "1")
+    assert c.get("/api/meta").json()["sessions_enabled"] is True
 
 
 def test_search_result_look(client):

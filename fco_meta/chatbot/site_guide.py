@@ -30,7 +30,7 @@ SITE_FEATURES: list[dict[str, Any]] = [
         "id": "home_distribution",
         "name": "랭커 포메이션 · 팀컬러 분포 (홈)",
         "category": "통계",
-        "where": "사이드바 → 홈 (첫 화면 왼쪽)",
+        "where": "사이드바 → 홈 (/, 첫 화면 왼쪽)",
         "control_panel": "챗봇에서 '감독모드 100억~200억 포메이션 보여줘'처럼 요청하면 open_distribution으로 바로 열어 줌",
         "access": "free",
         "access_note": "무료",
@@ -108,7 +108,7 @@ SITE_FEATURES: list[dict[str, Any]] = [
         "id": "record_search",
         "name": "전적검색 & 원클릭 AI 약점 코칭",
         "category": "전적",
-        "where": "사이드바 → 전적검색",
+        "where": "사이드바 → 전적검색 (/record)",
         "control_panel": "챗봇에서 'OO 전적 열어줘' 또는 '전적검색 열어줘' 요청 시 open_coach / open_nav(record)로 열림",
         "access": "free",
         "access_note": "무료",
@@ -123,7 +123,7 @@ SITE_FEATURES: list[dict[str, Any]] = [
         "id": "squad_maker",
         "name": "스쿼드메이커 & 스쿼드 봇 · 포스터 저장",
         "category": "빌더",
-        "where": "사이드바 → 스쿼드메이커",
+        "where": "사이드바 → 스쿼드메이커 (/squad-maker)",
         "control_panel": "챗봇에서 '스쿼드메이커 열어줘' 요청 시 open_nav(squad-maker)로 열림",
         "access": "free",
         "access_note": "무료 (스크린샷으로 가져오기 기능만 관리자/유료 정책 따름)",
@@ -151,10 +151,24 @@ SITE_FEATURES: list[dict[str, Any]] = [
         "keywords": ["스크린샷", "스샷", "캡처", "이미지 인식", "사진", "유료", "관리자", "복구"],
     },
     {
+        "id": "chat_sessions",
+        "name": "대화 세션 저장 · 이어하기",
+        "category": "AI",
+        "where": "메인 챗봇 우측 상단 세션 목록 아이콘",
+        "control_panel": None,
+        "access": "admin_only",
+        "access_note": "현재 관리자 전용 테스트 중이며 일반 이용자는 사용할 수 없음. 추후 유료 요금제 전용 기능으로 출시 예정.",
+        "summary": "메인 AI 챗봇 대화와 추천 스쿼드·비교 카드를 자동 저장하고, 새 대화·이전 대화 전환·이름 변경·삭제 및 AI 문맥 이어하기를 지원.",
+        "how_to": [
+            "메인 챗봇 우측 상단 세션 목록 아이콘으로 저장된 세션을 열어 이전 상담을 이어가거나 새 세션을 시작할 수 있음.",
+        ],
+        "keywords": ["세션", "대화 저장", "이전 대화", "대화 기록", "이어하기", "새 대화", "유료", "관리자"],
+    },
+    {
         "id": "fee_calculator",
         "name": "이적시장 수수료 계산기",
         "category": "편의 기능",
-        "where": "사이드바 → 편의 기능 → 수수료 계산기",
+        "where": "사이드바 → 편의 기능 (/tools) → 수수료 계산기",
         "control_panel": "챗봇에서 '수수료 계산기 열어줘' 요청 시 open_nav(tools, fee)로 열림",
         "access": "free",
         "access_note": "무료",
@@ -169,7 +183,7 @@ SITE_FEATURES: list[dict[str, Any]] = [
         "id": "training_calculator",
         "name": "집중훈련 계산기",
         "category": "편의 기능",
-        "where": "사이드바 → 편의 기능 → 집중훈련 계산기",
+        "where": "사이드바 → 편의 기능 (/tools) → 집중훈련 계산기",
         "control_panel": "챗봇에서 '집중훈련 계산기 열어줘' 요청 시 open_nav(tools, training)으로 열림",
         "access": "free",
         "access_note": "무료",
@@ -183,7 +197,7 @@ SITE_FEATURES: list[dict[str, Any]] = [
         "id": "upgrade_efficiency",
         "name": "강화 효율 분석 & 시뮬레이터",
         "category": "효율",
-        "where": "사이드바 → 효율 → 강화 효율",
+        "where": "사이드바 → 효율 (/efficiency) → 강화 효율",
         "control_panel": "챗봇에서 '강화 효율 보여줘' 요청 시 open_nav(efficiency, upgrade)로 열림",
         "access": "free",
         "access_note": "무료",
@@ -198,7 +212,7 @@ SITE_FEATURES: list[dict[str, Any]] = [
         "id": "shop_efficiency",
         "name": "상점 효율 분석",
         "category": "효율",
-        "where": "사이드바 → 효율 → 상점 효율",
+        "where": "사이드바 → 효율 (/efficiency) → 상점 효율",
         "control_panel": "챗봇에서 '상점 효율 보여줘' 요청 시 open_nav(efficiency, shop)으로 열림",
         "access": "free",
         "access_note": "무료",
@@ -279,7 +293,12 @@ SITE_FAQ: list[dict[str, str]] = [
 ]
 
 
-def _feature_with_runtime(feature: dict[str, Any], *, screenshot_public: bool) -> dict[str, Any]:
+def _feature_with_runtime(
+    feature: dict[str, Any],
+    *,
+    screenshot_public: bool,
+    sessions_public: bool,
+) -> dict[str, Any]:
     """Return a copy of a feature entry reflecting runtime access flags."""
     item = dict(feature)
     if item["id"] == "squad_screenshot":
@@ -289,14 +308,26 @@ def _feature_with_runtime(feature: dict[str, Any], *, screenshot_public: bool) -
         else:
             item["access"] = "admin_only"
             item["access_note"] = "현재 관리자 테스트 전용이라 일반 이용자는 사용할 수 없으며, 추후 유료 요금제 전용으로 제공 예정."
+    elif item["id"] == "chat_sessions":
+        if sessions_public:
+            item["access"] = "public"
+            item["access_note"] = "현재 공개 활성화 상태 (추후 유료 요금제 전용으로 전환 예정)."
+        else:
+            item["access"] = "admin_only"
+            item["access_note"] = "현재 관리자 테스트 전용이라 일반 이용자는 사용할 수 없으며, 추후 유료 요금제 전용으로 제공 예정."
     return item
 
 
-def _pricing_payload(*, screenshot_public: bool, beta_enabled: bool) -> dict[str, Any]:
+def _pricing_payload(*, screenshot_public: bool, sessions_public: bool, beta_enabled: bool) -> dict[str, Any]:
     """Build current free/paid/beta pricing status from runtime flags."""
     screenshot_status = (
         "현재 공개 테스트 중(추후 유료 요금제 전용으로 전환 예정)"
         if screenshot_public
+        else "현재 관리자 전용 테스트 중(추후 유료 요금제 전용 출시 예정)"
+    )
+    sessions_status = (
+        "현재 공개 테스트 중(추후 유료 요금제 전용으로 전환 예정)"
+        if sessions_public
         else "현재 관리자 전용 테스트 중(추후 유료 요금제 전용 출시 예정)"
     )
     return {
@@ -317,7 +348,12 @@ def _pricing_payload(*, screenshot_public: bool, beta_enabled: bool) -> dict[str
                     "id": "squad_screenshot",
                     "name": "스쿼드 스크린샷 복구 (이미지 인식)",
                     "current_status": screenshot_status,
-                }
+                },
+                {
+                    "id": "chat_sessions",
+                    "name": "대화 세션 저장 · 이어하기",
+                    "current_status": sessions_status,
+                },
             ],
             "note": "유료 요금제 가격이나 오픈 일정을 임의로 말하지 말고, 미정인 부분은 아직 확정되지 않았다고 안내할 것.",
         },
@@ -355,11 +391,14 @@ def lookup_site_guide(
     query: str = "",
     *,
     screenshot_public: bool | None = None,
+    sessions_public: bool | None = None,
     beta_enabled: bool | None = None,
 ) -> dict[str, Any]:
     """Return structured FCLM site guide sections matched by topic and/or query."""
     if screenshot_public is None:
         screenshot_public = os.environ.get("SCREENSHOT_PUBLIC") == "1"
+    if sessions_public is None:
+        sessions_public = os.environ.get("SESSIONS_PUBLIC") == "1"
     if beta_enabled is None:
         beta_enabled = bool(os.environ.get("BETA_KEYS", "").strip())
 
@@ -367,8 +406,15 @@ def lookup_site_guide(
     q_raw = (query or "").strip()
     q = q_raw.casefold()
     terms = [tok for tok in re.split(r"[\s,/?·]+", q) if len(tok) >= 1]
-    pricing = _pricing_payload(screenshot_public=screenshot_public, beta_enabled=beta_enabled)
-    features = [_feature_with_runtime(f, screenshot_public=screenshot_public) for f in SITE_FEATURES]
+    pricing = _pricing_payload(
+        screenshot_public=screenshot_public,
+        sessions_public=sessions_public,
+        beta_enabled=beta_enabled,
+    )
+    features = [
+        _feature_with_runtime(f, screenshot_public=screenshot_public, sessions_public=sessions_public)
+        for f in SITE_FEATURES
+    ]
 
     reminder = "이 결과에 없는 기능·유료 가격·출시 일정은 추측하지 말고 미정/미지원이라고 안내하세요."
 
@@ -396,7 +442,7 @@ def lookup_site_guide(
             "matched_faq": matched_faq,
             "policy_reminder": reminder,
         }
-        if any(k in q for k in ("유료", "무료", "요금", "가격", "결제", "플랜", "구독", "베타", "스크린", "스샷", "캡처", "권한", "관리자")):
+        if any(k in q for k in ("유료", "무료", "요금", "가격", "결제", "플랜", "구독", "베타", "스크린", "스샷", "캡처", "세션", "대화 저장", "권한", "관리자")):
             out["pricing"] = pricing
         if any(k in q for k in ("데이터", "갱신", "업데이트", "시간", "문의", "버그", "오류", "이메일", "메일", "카카오", "오픈채팅", "가이드", "도움", "출처")):
             out["data_and_contact"] = SITE_DATA_AND_CONTACT

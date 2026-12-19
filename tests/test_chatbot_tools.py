@@ -1629,6 +1629,7 @@ def test_get_site_guide_tool_and_dynamic_flags(toolbox, monkeypatch):  # noqa: F
         assert "get_site_guide" in {t["name"] for t in tools_for(**opts)}
 
     monkeypatch.delenv("SCREENSHOT_PUBLIC", raising=False)
+    monkeypatch.delenv("SESSIONS_PUBLIC", raising=False)
     monkeypatch.delenv("BETA_KEYS", raising=False)
 
     ov = run(toolbox, "get_site_guide", {"topic": "overview"})
@@ -1663,9 +1664,17 @@ def test_get_site_guide_tool_and_dynamic_flags(toolbox, monkeypatch):  # noqa: F
         assert expected_id in [f["id"] for f in res["matched_features"]], q
 
     monkeypatch.setenv("SCREENSHOT_PUBLIC", "1")
+    monkeypatch.setenv("SESSIONS_PUBLIC", "1")
     monkeypatch.setenv("BETA_KEYS", "k1")
     ft_pub = run(toolbox, "get_site_guide", {"query": "스크린샷 유료"})
     ss_pub = next(f for f in ft_pub["matched_features"] if f["id"] == "squad_screenshot")
     assert ss_pub["access"] == "public"
     assert ft_pub["pricing"]["beta"]["closed_beta_active"] is True
+    sess_pub = run(toolbox, "get_site_guide", {"query": "세션 저장"})
+    cs_pub = next(f for f in sess_pub["matched_features"] if f["id"] == "chat_sessions")
+    assert cs_pub["access"] == "public"
+    monkeypatch.delenv("SESSIONS_PUBLIC", raising=False)
+    sess_priv = run(toolbox, "get_site_guide", {"query": "세션 저장"})
+    cs_priv = next(f for f in sess_priv["matched_features"] if f["id"] == "chat_sessions")
+    assert cs_priv["access"] == "admin_only" and "유료" in cs_priv["access_note"]
 

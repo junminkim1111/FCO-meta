@@ -110,6 +110,11 @@
   <div id="split" role="separator" aria-orientation="vertical" aria-label="채팅창 폭 조절" tabindex="0" aria-valuemin="0" aria-valuemax="45" aria-valuenow="45"></div>
   <a class="guide-link" href="/guide">FCLM이 처음이라면?<span class="guide-bubble" aria-hidden="true" hidden>가이드에서 사용법을 확인해 보세요.<span class="gb-x" title="닫기">✕</span></span></a>
   <section id="chat" aria-labelledby="chat-title">
+    <div id="chat-sess-bar" class="chat-sess-bar" hidden>
+      <button type="button" id="sess-list-btn" class="chat-sess-btn" aria-label="세션 목록" aria-expanded="false" aria-controls="chat-sess-drawer" title="세션 목록">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/></svg>
+      </button>
+    </div>
     <div id="chat-intro">
       <h2 id="chat-title"><span id="chat-avatar">FCLM</span><span id="chat-greeting">구단주님, 처음 뵙네요!</span><span class="stat" id="chat-sub">AI가 데이터로 선수와 스쿼드를 추천해요</span></h2>
       <button type="button" id="chat-word-roll" aria-label="스쿼드 고민, 제가 해결해드릴게요. 다음 주제 보기">
@@ -177,6 +182,44 @@
         </div>
       </div>
     </form>
+    <div id="chat-sess-layer" class="chat-sess-layer" hidden>
+      <div id="chat-sess-scrim" class="chat-sess-scrim"></div>
+      <aside id="chat-sess-drawer" class="chat-sess-drawer" aria-label="세션 목록" inert>
+        <div class="csd-head">
+          <div class="csd-head-left">
+            <strong>세션 목록</strong>
+            <span id="sess-total-count" class="csd-count">0</span>
+          </div>
+          <div class="csd-head-right">
+            <button type="button" id="sess-drawer-new" class="csd-new">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+              <span>새 세션</span>
+            </button>
+            <button type="button" id="sess-close-btn" class="chat-sess-btn is-sm" aria-label="세션 목록 닫기">✕</button>
+          </div>
+        </div>
+        <div class="csd-search-wrap">
+          <svg class="csd-search-ic" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input type="search" id="sess-search" class="csd-search" placeholder="세션 검색…" aria-label="세션 검색" autocomplete="off">
+          <button type="button" id="sess-search-clear" class="csd-search-clear" aria-label="검색어 지우기" hidden>✕</button>
+        </div>
+        <div id="chat-sess-list" class="csd-list"></div>
+        <div class="csd-foot">
+          <span><span class="csd-pro">PRO</span>이 브라우저에 자동 저장 · 최대 30개</span>
+          <span class="csd-kbd-hint"><kbd>ESC</kbd> 닫기</span>
+        </div>
+      </aside>
+      <div id="sess-confirm" class="csd-confirm" hidden>
+        <div class="csd-confirm-box" role="alertdialog" aria-modal="true" aria-labelledby="sess-confirm-title" aria-describedby="sess-confirm-desc">
+          <strong id="sess-confirm-title" class="csd-confirm-title">세션을 삭제할까요?</strong>
+          <p id="sess-confirm-desc" class="csd-confirm-desc"></p>
+          <div class="csd-confirm-row">
+            <button type="button" id="sess-confirm-no" class="csd-confirm-no">취소</button>
+            <button type="button" id="sess-confirm-yes" class="csd-confirm-yes">삭제</button>
+          </div>
+        </div>
+      </div>
+    </div>
   </section>
   </div>
 </main>
