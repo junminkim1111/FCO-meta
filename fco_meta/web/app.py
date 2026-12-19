@@ -15,9 +15,10 @@ import threading
 import time
 import uuid
 from collections import OrderedDict, deque
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, closing, contextmanager
+from copy import deepcopy
 from datetime import datetime
 from urllib.parse import urlsplit
 from pathlib import Path
@@ -356,6 +357,7 @@ class _Session:
         self.lineup: list[dict[str, Any]] | None = None  # 마지막으로 답한 스쿼드의 선발 (다시 짜면 바뀐 자리를 도구 결과에 붙인다)
         self.turn_lineup: list[dict[str, Any]] | None = None  # 이번 질문에서 짠 선발 (답을 마치면 lineup이 된다)
         self.sm_turns: list[dict[str, Any]] = []  # 스쿼드메이커 대화 턴 요약 (get_previous_squad_context로 온디맨드 조회)
+        self.screenshot_state: dict[str, Any] | None = None  # 메인 챗봇 스크린샷 첨부 스쿼드 상태 (후보 1클릭 확정용)
 
     def take(
         self,
@@ -802,6 +804,13 @@ class ScreenshotImportRequest(BaseModel):
     mode: RankingMode = "official"
     session_id: str | None = Field(default=None, max_length=80)
     surface: Literal["squad_maker", "main_chat"] = "squad_maker"
+
+
+class ScreenshotTeamPickRequest(BaseModel):
+    session_id: str = Field(min_length=1, max_length=80)
+    slot_index: int = Field(ge=0, le=10)
+    sp_id: int = Field(ge=1)
+    grade: int = Field(default=8, ge=1, le=13)
 
 
 class BetaCheck(BaseModel):
@@ -2442,6 +2451,7 @@ def create_app(
         session_id = req.session_id or uuid.uuid4().hex
         session = session_for(session_id)
         session.team = session.attached = team
+        session.screenshot_state = None
         return {"session_id": session_id, **team.to_json(), "view": attached_view(team)}
 
     @app.delete("/api/team")
@@ -2455,6 +2465,7 @@ def create_app(
         pool = sm_sessions if surface == "squad_maker" else sessions
         session = session_for(session_id, pool)
         session.team = session.attached = None
+        session.screenshot_state = None
         return {"ok": True}
 
     # 포스터 사진 프록시: 넥슨과의 연결은 계속 열어 두고, 받은 사진(없는 사진도)은 메모리에 들고 있는다.
@@ -2631,11 +2642,18 @@ def create_app(
                 screenshot_cache.move_to_end(digest)
 
         allow_live = bool(os.environ.get("OPENROUTER_API_KEY") or os.environ.get("OPENAI_COMPAT_API_KEY"))
+        preserve_layout = req.surface == "squad_maker"
         if hit is not None:
             parsed, used_model = hit
             cache_hit = True
             result = build_squad_from_screenshot(
-                conn, parsed, mode=req.mode, live_cache=live_cache, allow_live=allow_live, db_lock=lock
+                conn,
+                parsed,
+                mode=req.mode,
+                live_cache=live_cache,
+                allow_live=allow_live,
+                db_lock=lock,
+                preserve_layout=preserve_layout,
             )
         else:
             is_admin = from_admin(request)
@@ -2652,24 +2670,61 @@ def create_app(
                     if screenshot_day_state[1] >= screenshot_per_day:
                         raise HTTPException(status_code=429, detail="오늘 전체 스크린샷 복구 한도가 찼어요. 내일 다시 이용해 주세요.")
                     screenshot_day_state[1] += 1
+            with lock:
+                season_codes = _screenshot_season_codes(conn)
             try:
-                parsed, used_model, _ = _extract_squad_from_screenshot(req.image)
+                parsed, used_model, _ = _extract_squad_from_screenshot(req.image, season_codes=season_codes)
             except Exception as exc:
                 log.warning("squad screenshot vision extraction failed: %s", exc)
                 raise HTTPException(status_code=503, detail="스쿼드 이미지를 분석하지 못했어요. 잠시 후 다시 시도해 주세요.") from None
 
             result = build_squad_from_screenshot(
-                conn, parsed, mode=req.mode, live_cache=live_cache, allow_live=allow_live, db_lock=lock
+                conn,
+                parsed,
+                mode=req.mode,
+                live_cache=live_cache,
+                allow_live=allow_live,
+                db_lock=lock,
+                preserve_layout=preserve_layout,
             )
             fallback_id = os.environ.get("SQUAD_VISION_FALLBACK") or SQUAD_VISION_FALLBACK
             if fallback_id and fallback_id != used_model and _needs_vision_escalation(parsed, result):
                 try:
-                    fb_parsed, fb_model, _ = _extract_squad_from_screenshot(req.image, model_override=fallback_id)
-                    fb_result = build_squad_from_screenshot(
-                        conn, fb_parsed, mode=req.mode, live_cache=live_cache, allow_live=allow_live, db_lock=lock
+                    verify_hint = _build_verify_hint(parsed, result)
+                    fb_parsed, fb_model, _ = _extract_squad_from_screenshot(
+                        req.image,
+                        model_override=fallback_id,
+                        verify_hint=verify_hint,
+                        season_codes=season_codes,
                     )
-                    if _screenshot_result_quality(fb_result) > _screenshot_result_quality(result):
-                        parsed, used_model, result = fb_parsed, fb_model, fb_result
+                    fb_result = build_squad_from_screenshot(
+                        conn,
+                        fb_parsed,
+                        mode=req.mode,
+                        live_cache=live_cache,
+                        allow_live=allow_live,
+                        db_lock=lock,
+                        preserve_layout=preserve_layout,
+                    )
+                    merged_parsed = _merge_screenshot_extractions(parsed, result, fb_parsed, fb_result)
+                    merged_result = build_squad_from_screenshot(
+                        conn,
+                        merged_parsed,
+                        mode=req.mode,
+                        live_cache=live_cache,
+                        allow_live=allow_live,
+                        db_lock=lock,
+                        preserve_layout=preserve_layout,
+                    )
+                    candidates_res = [
+                        (parsed, used_model, result),
+                        (fb_parsed, fb_model, fb_result),
+                        (merged_parsed, f"{used_model}+{fb_model}", merged_result),
+                    ]
+                    parsed, used_model, result = max(
+                        candidates_res,
+                        key=lambda t: _screenshot_result_quality(t[2]),
+                    )
                 except Exception as exc:
                     log.warning("screenshot vision adaptive fallback failed (%s): %s", fallback_id, exc)
 
@@ -2690,6 +2745,7 @@ def create_app(
             sid = req.session_id or uuid.uuid4().hex
             session = session_for(sid)
             session.team = session.attached = team_obj
+            session.screenshot_state = result["squad_state"]
             return {
                 **result,
                 "cached": cache_hit,
@@ -2699,6 +2755,46 @@ def create_app(
                 "view": attached_view(team_obj),
             }
         return {**result, "cached": cache_hit, "model": used_model}
+
+    @app.post("/api/team/screenshot-pick")
+    def api_team_screenshot_pick(req: ScreenshotTeamPickRequest, request: Request) -> dict[str, Any]:
+        """메인 챗봇 스크린샷 첨부의 헷갈리는 슬롯을 사용자가 고른 카드로 1클릭 확정."""
+        _check_screenshot_access(request)
+        if not from_admin(request) and not trial_id(request):
+            beta_id(request)
+        with lock:
+            session = sessions.get(req.session_id)
+            if session is None or session.screenshot_state is None:
+                raise HTTPException(status_code=404, detail="먼저 스크린샷으로 스쿼드를 첨부해 주세요.")
+            work = deepcopy(session.screenshot_state)
+            slots = list(work.get("slots") or [])
+            if req.slot_index >= len(slots):
+                raise HTTPException(status_code=400, detail="유효하지 않은 포지션 슬롯이에요.")
+            enr = enrich_squad_cards(conn, [req.sp_id], live_cache=live_cache).get(req.sp_id)
+            if not enr:
+                raise HTTPException(status_code=404, detail="선택한 선수 카드를 찾지 못했어요.")
+            target_slot = slots[req.slot_index]
+            picked_pid = int(enr["pid"])
+            for i, s in enumerate(slots):
+                if i != req.slot_index and isinstance(s.get("player"), dict) and s["player"].get("pid") == picked_pid:
+                    s["player"] = None
+            target_slot["player"] = materialize_card(
+                enr,
+                grade=req.grade,
+                slot_pos=str(target_slot.get("slot") or enr.get("main_position") or "ST").upper(),
+                code=target_slot.get("code"),
+            )
+            work["slots"] = slots
+            updated_state = normalize_squad_state(conn, work, live_cache=live_cache)
+            team_obj = _team_from_screenshot_state(updated_state, updated_state.get("mode") or "official")
+            session.team = session.attached = team_obj
+            session.screenshot_state = updated_state
+        return {
+            "session_id": req.session_id,
+            **team_obj.to_json(),
+            "view": attached_view(team_obj),
+            "squad_state": updated_state,
+        }
 
     @app.post("/api/squad-maker/export")
     def api_squad_maker_export(req: SquadMakerExportRequest, request: Request) -> dict[str, Any]:
@@ -4225,42 +4321,235 @@ def _parse_screenshot_json(raw: str) -> dict[str, Any]:
     return parsed
 
 
-_SQUAD_SCREENSHOT_PROMPT = """You extract FC Online squad information from a screenshot into strict JSON.
-Read ONLY the squad pitch/formation UI (ignore browser tabs, desktop taskbar, or side chat text if present).
+_DEFAULT_SCREENSHOT_SEASONS: tuple[str, ...] = (
+    "PTG", "WS", "UC", "DR", "26UP", "26TOTS", "26TOTN", "26TOTY", "26FSL", "26PL",
+    "25UCL", "25DP", "25TOTS", "25TOTN", "25TOTY", "25FSL", "25PL", "24UCL", "24EP",
+    "E-CU", "E-EP", "EVO-25FSL", "CU", "WB", "WG", "CH", "FAC", "DCB", "SPT", "VTR",
+    "RTN", "TB", "NO7", "GRU", "LE", "UT", "BTB", "HG", "DC", "BDO", "EU24", "WC22",
+    "ICONTM", "ICON", "LIVE",
+)
+
+_SQUAD_SCREENSHOT_PROMPT_TEMPLATE = """You extract FC Online squad information from a screenshot into strict JSON.
+Read ONLY the squad pitch/formation UI (ignore browser tabs, desktop taskbar, watermarks, or side chat text if present).
 
 Return JSON with this exact schema:
-{
+{{
   "formation": null,
+  "total_salary": null,
+  "team_color": null,
   "players": [
-    {"pos": "LS", "name": "해리 케인", "season": "PTG", "grade": 9, "salary": 31, "ovr": 153}
+    {{"pos": "LS", "name": "해리 케인", "season": "PTG", "grade": 9, "salary": 31, "ovr": 153, "price": "7.1억", "x": 38, "y": 14}}
   ]
-}
+}}
 
 Important rules:
-- `formation`: ONLY set `formation` if an explicit formation label (e.g. "4-2-2-1-1", "4-2-2-2", "4-1-4-1") is clearly printed on screen; otherwise set `formation` to `null` (do NOT guess or invent a default formation).
-- Card layouts vary across two common UIs:
-  1) In-game / mobile card UI: `ovr` (big white number), `pos` (ST/LS/RS/LAM/CAM/RAM/LM/RM/LDM/RDM/LB/LCB/RCB/RB/GK), `salary` (small hexagon/circle), and `grade` (+8..+13 box) are stacked vertically along the LEFT side of the card; `season` badge + Korean `name` sit at the bottom of the card; price (`억`, `만`, `BP`) sits below the card.
-  2) Web squad-maker / mini-faceon UI: `ovr` + `pos` sit on the top/left; `salary` + `grade` sit on the right; `season` badge + `name` sit below the portrait.
-- `season`: read the exact badge letters next to the name (e.g. `WS`, `UC`, `PTG`, `FSL`, `DR`, `E-CU`, `E-EP`, `26TS`, `26UP`, `25`, `25DP`, `TB`, `RTN`, `VTR`, `FAC`, `DCB`).
-- `salary`: MUST be each card's own small integer inside the hexagon/circle (typically 5~38). NEVER read market price/BP (`억`, `만`) as salary, and NEVER repeat the same dummy salary across different players. Output `null` if hidden or illegible.
-- Occlusion rule: If a card's name, season, or salary is covered by another card in front of it, output `null` for those covered fields rather than guessing another player. Only extract visible starters (at most 11)."""
+- `formation`: ONLY set `formation` if an explicit formation label (e.g. "4-2-2-1-1", "4-2-2-2", "4-1-4-1", "4-1-2-1-2") is clearly printed on screen; otherwise `null`. Do NOT guess or invent a default formation.
+- `total_salary`: ONLY if printed on screen (e.g. `"265/315"` or `"314/315"`), return the left integer (e.g. `265`); otherwise `null`.
+- `team_color`: ONLY if a club or nation team-color label is clearly printed (e.g. `"리버풀"`, `"첼시"`, `"아스널"`), return that Korean label; otherwise `null`.
+- Card layouts vary across common UIs:
+  1) In-game / mobile card UI: `ovr` (big white number), `pos` (ST/LS/RS/LW/RW/LF/CF/RF/LAM/CAM/RAM/LM/LCM/CM/RCM/RM/LDM/CDM/RDM/LWB/LB/LCB/CB/RCB/RWB/RB/SW/GK), `salary` (small hexagon/circle), and `grade` (+8..+13 box) are stacked along the LEFT side of the card; `season` badge + Korean `name` sit at the bottom; `price` (`억`, `만`, `BP`) sits below the card.
+  2) Web squad-maker / fconq / mini-faceon UI: `ovr` + `pos` sit on the top/left; `salary` + `grade` sit on the right; `season` badge + `name` sit below the portrait; `price` (`억`, `만`, `BP`) sits below the name (ignore adoption rate `%` in parentheses).
+- `season`: read the exact badge letters next to the name. Common active FC Online season codes include:
+  {season_codes}.
+  Do NOT default `E-CU`, `E-EP`, `EVO-25FSL`, or `25DP` to `EBS`. Silver/white `FSL` cards have faint white Korean names at the bottom — read them carefully.
+- `salary`: MUST be each card's own small integer inside the hexagon/circle (typically 5~38). NEVER read market price/BP (`억`, `만`) as salary, and NEVER repeat the same dummy salary across different players. Output `null` if hidden, cut off, or illegible.
+- `price`: read the printed BP price string below the card (e.g. `"12.9억 BP"`, `"4억 9,600만"`, `"1112만 BP"`, `"7.1억"`). Strip any percentage like `(15.2%)` or `· 27%`. Output `null` if not visible.
+- `x`, `y`: approximate center of each player card inside the pitch rectangle as percentages `0..100`: `x=0` left touchline, `x=100` right touchline; `y=0` top striker line, `y=100` bottom GK line. Output `null` if uncertain.
+- Occlusion rule: If a card's name, season, or salary is covered by another card in front of it, output `null` for ONLY those covered fields while keeping visible `pos`, `ovr`, `salary`, `grade`, `price`, `x`, and `y` — never invent another player's name. Only extract visible starters (at most 11)."""
+
+
+def _format_screenshot_season_code(raw: str | None) -> str | None:
+    text = str(raw or "").partition(" (")[0].strip()
+    if not text:
+        return None
+    up = text.upper()
+    if up in ("EVO_CU", "EVO-CU"):
+        return "E-CU"
+    if up in ("EVO_EP", "EVO-EP"):
+        return "E-EP"
+    if up.startswith("EVO_"):
+        code = "EVO-" + re.sub(r"\s+", "", up[4:])
+    elif re.fullmatch(r"\d{2}\s*PLA", up):
+        code = re.sub(r"\s*PLA$", "PL", up)
+    elif up == "25 TOTY-N" or up == "26 TOTY-N" or up.endswith("TOTY-N"):
+        code = re.sub(r"\s+", "", up).replace("TOTY-N", "TOTN")
+    else:
+        code = re.sub(r"\s+", "", text)
+    return code if 1 <= len(code) <= 16 else None
+
+
+def _screenshot_season_codes(conn: sqlite3.Connection | None, *, limit: int = 55) -> list[str]:
+    if conn is None:
+        return list(_DEFAULT_SCREENSHOT_SEASONS)
+    raw_items: list[str] = []
+    try:
+        for (cls,) in conn.execute("SELECT class_name FROM meta_season WHERE class_name IS NOT NULL ORDER BY season_id DESC LIMIT 18"):
+            if cls:
+                raw_items.append(str(cls))
+    except sqlite3.OperationalError:
+        pass
+    try:
+        for (code,) in conn.execute(
+            "SELECT COALESCE(c.season_code, s.class_name)"
+            " FROM card c LEFT JOIN meta_season s ON s.season_id = c.season_id"
+            " WHERE COALESCE(c.season_code, s.class_name) IS NOT NULL"
+            " GROUP BY 1 ORDER BY COUNT(*) DESC LIMIT 45"
+        ):
+            if code:
+                raw_items.append(str(code))
+    except sqlite3.OperationalError:
+        pass
+    if not raw_items:
+        return list(_DEFAULT_SCREENSHOT_SEASONS)
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw_items:
+        norm = _format_screenshot_season_code(item)
+        if not norm:
+            continue
+        key = norm.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(norm)
+        if len(out) >= limit:
+            break
+    return out or list(_DEFAULT_SCREENSHOT_SEASONS)
+
+
+def _build_screenshot_prompt(season_codes: Sequence[str] | None = None) -> str:
+    codes = list(season_codes) if season_codes else list(_DEFAULT_SCREENSHOT_SEASONS)
+    return _SQUAD_SCREENSHOT_PROMPT_TEMPLATE.format(season_codes=", ".join(f"`{c}`" for c in codes))
+
+
+_SQUAD_SCREENSHOT_PROMPT = _build_screenshot_prompt()
 
 
 def _needs_vision_escalation(parsed: dict[str, Any], result: dict[str, Any]) -> bool:
     total = int(result.get("total_extracted") or 0)
     matched = int(result.get("matched_count") or 0)
     unmatched = len(result.get("unmatched") or [])
-    if bool(result.get("salary_suspect")) or unmatched >= 3:
+    ambiguous = len(result.get("ambiguous") or [])
+    if bool(result.get("salary_suspect")) or unmatched >= 2:
         return True
     if matched == 0:
         return True
-    return total >= 3 and matched < 8
+    if ambiguous >= 4:
+        return True
+    return total >= 3 and matched < 9
+
+
+def _build_verify_hint(parsed: dict[str, Any], result: dict[str, Any]) -> str | None:
+    notes: list[str] = []
+    if result.get("salary_suspect"):
+        notes.append("First-pass salaries looked repeated or exceeded cap; re-read each card's own small hexagon salary carefully (or null if hidden).")
+    unmatched = list(result.get("unmatched") or [])
+    if unmatched:
+        notes.append(f"Unmatched names from first pass: {', '.join(str(x) for x in unmatched[:6])}.")
+    amb = list(result.get("ambiguous") or [])
+    if amb:
+        amb_desc = ", ".join(f"{a.get('slot')} ({(a.get('extracted') or {}).get('name')})" for a in amb[:6])
+        notes.append(f"Uncertain season/player slots: {amb_desc}.")
+    occluded = [
+        str(p.get("pos") or "?")
+        for p in (parsed.get("players") or [])
+        if isinstance(p, dict) and not str(p.get("name") or "").strip()
+    ]
+    if occluded:
+        notes.append(f"Missing/occluded name at positions: {', '.join(occluded[:5])}.")
+    return " ".join(notes) if notes else None
+
+
+def _player_extract_score(p: dict[str, Any], unmatched_set: set[str], amb_names: set[str]) -> tuple[int, int]:
+    name = str(p.get("name") or "").strip()
+    rich = (
+        (3 if name else 0)
+        + (2 if str(p.get("season") or "").strip() else 0)
+        + (2 if p.get("salary") is not None else 0)
+        + (2 if str(p.get("price") or "").strip() else 0)
+        + (1 if p.get("ovr") is not None else 0)
+        + (1 if p.get("grade") is not None else 0)
+    )
+    penalty = (-3 if (name and name in unmatched_set) else 0) + (-1 if (name and name in amb_names) else 0)
+    return (penalty + rich, rich)
+
+
+def _merge_screenshot_extractions(
+    primary_parsed: dict[str, Any],
+    primary_res: dict[str, Any],
+    fb_parsed: dict[str, Any],
+    fb_res: dict[str, Any],
+) -> dict[str, Any]:
+    """Merge primary and fallback vision JSON slot-by-slot, picking the cleaner reading per position."""
+    p_list = [dict(p) for p in (primary_parsed.get("players") or []) if isinstance(p, dict)]
+    f_list = [dict(p) for p in (fb_parsed.get("players") or []) if isinstance(p, dict)]
+    p_unm = {str(x).strip() for x in (primary_res.get("unmatched") or []) if str(x).strip()}
+    f_unm = {str(x).strip() for x in (fb_res.get("unmatched") or []) if str(x).strip()}
+    p_amb = {str((a.get("extracted") or {}).get("name") or "").strip() for a in (primary_res.get("ambiguous") or [])}
+    f_amb = {str((a.get("extracted") or {}).get("name") or "").strip() for a in (fb_res.get("ambiguous") or [])}
+
+    used_fb: set[int] = set()
+    merged_players: list[dict[str, Any]] = []
+
+    def _find_match(pp: dict[str, Any]) -> int | None:
+        pos = str(pp.get("pos") or "").strip().upper()
+        if pos:
+            for j, fp in enumerate(f_list):
+                if j not in used_fb and str(fp.get("pos") or "").strip().upper() == pos:
+                    return j
+        px, py = pp.get("x"), pp.get("y")
+        if px is not None and py is not None:
+            best_j, best_d = None, 18.0
+            for j, fp in enumerate(f_list):
+                if j in used_fb or fp.get("x") is None or fp.get("y") is None:
+                    continue
+                try:
+                    d = ((float(px) - float(fp["x"])) ** 2 + (float(py) - float(fp["y"])) ** 2) ** 0.5
+                except (TypeError, ValueError):
+                    continue
+                if d < best_d:
+                    best_d, best_j = d, j
+            return best_j
+        return None
+
+    for pp in p_list:
+        j = _find_match(pp)
+        if j is None:
+            merged_players.append(pp)
+            continue
+        used_fb.add(j)
+        fp = f_list[j]
+        p_sc = _player_extract_score(pp, p_unm, p_amb)
+        f_sc = _player_extract_score(fp, f_unm, f_amb)
+        base, other = (dict(fp), pp) if f_sc > p_sc else (dict(pp), fp)
+        if not str(base.get("name") or "").strip() and str(other.get("name") or "").strip():
+            for k in ("name", "season", "salary"):
+                if other.get(k) is not None:
+                    base[k] = other[k]
+        for k in ("pos", "grade", "ovr", "price", "x", "y"):
+            if base.get(k) is None and other.get(k) is not None:
+                base[k] = other[k]
+        merged_players.append(base)
+
+    for j, fp in enumerate(f_list):
+        if j not in used_fb and len(merged_players) < 11:
+            merged_players.append(fp)
+
+    prefer_fb = _screenshot_result_quality(fb_res) > _screenshot_result_quality(primary_res)
+    first_src, second_src = (fb_parsed, primary_parsed) if prefer_fb else (primary_parsed, fb_parsed)
+    return {
+        "formation": first_src.get("formation") or second_src.get("formation"),
+        "total_salary": first_src.get("total_salary") if first_src.get("total_salary") is not None else second_src.get("total_salary"),
+        "team_color": first_src.get("team_color") or second_src.get("team_color"),
+        "players": merged_players[:11],
+    }
 
 
 def _screenshot_result_quality(result: dict[str, Any]) -> tuple[float, int]:
     score = (
         float(result.get("matched_count") or 0)
         - 0.35 * len(result.get("ambiguous") or [])
+        - 0.5 * len(result.get("unmatched") or [])
         - (2.0 if result.get("salary_suspect") else 0.0)
     )
     return (score, -len(result.get("unmatched") or []))
@@ -4270,6 +4559,8 @@ def _extract_squad_from_screenshot(
     image_data_url: str,
     *,
     model_override: str | None = None,
+    verify_hint: str | None = None,
+    season_codes: Sequence[str] | None = None,
 ) -> tuple[dict[str, Any], str, float | None]:
     base = (os.environ.get("OPENAI_COMPAT_BASE_URL") or "https://openrouter.ai/api/v1").rstrip("/")
     api_key = os.environ.get("OPENAI_COMPAT_API_KEY") or os.environ.get("OPENROUTER_API_KEY") or ""
@@ -4282,12 +4573,20 @@ def _extract_squad_from_screenshot(
     else:
         candidates = [primary] if fallback == primary else [primary, fallback]
 
+    user_prompt = "Extract the squad JSON from this FC Online screenshot."
+    if verify_hint:
+        user_prompt += (
+            f"\n\nFirst-pass review hint:\n{verify_hint}\n"
+            "Re-examine the image carefully for all 11 starters, especially the slots listed above. "
+            "Only leave a field null if it is genuinely covered or unreadable."
+        )
+
     messages = [
-        {"role": "system", "content": _SQUAD_SCREENSHOT_PROMPT},
+        {"role": "system", "content": _build_screenshot_prompt(season_codes)},
         {
             "role": "user",
             "content": [
-                {"type": "text", "text": "Extract the squad JSON from this FC Online screenshot."},
+                {"type": "text", "text": user_prompt},
                 {"type": "image_url", "image_url": {"url": image_data_url, "detail": "high"}},
             ],
         },
@@ -4295,18 +4594,25 @@ def _extract_squad_from_screenshot(
 
     last_exc: Exception | None = None
     for model_id in candidates:
+        reasoning_cfg: dict[str, Any] = {"enabled": True, "effort": "low"} if model_override else {"enabled": False}
         body: dict[str, Any] = {
             "model": model_id,
             "messages": messages,
             "temperature": 0,
-            "reasoning": {"enabled": False},
+            "reasoning": reasoning_cfg,
             "response_format": {"type": "json_object"},
         }
         try:
-            res = _http().post(url, headers=headers, json=body, timeout=40.0)
+            res = _http().post(url, headers=headers, json=body, timeout=45.0)
             if res.status_code == 400:
                 body.pop("response_format", None)
-                res = _http().post(url, headers=headers, json=body, timeout=40.0)
+                res = _http().post(url, headers=headers, json=body, timeout=45.0)
+            if res.status_code == 400 and model_override:
+                body["reasoning"] = {"enabled": False}
+                res = _http().post(url, headers=headers, json=body, timeout=45.0)
+            if res.status_code == 400:
+                body.pop("reasoning", None)
+                res = _http().post(url, headers=headers, json=body, timeout=45.0)
             res.raise_for_status()
             data = res.json()
             content = data["choices"][0]["message"]["content"]

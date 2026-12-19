@@ -3611,3 +3611,119 @@ def test_squad_screenshot_main_chat_attaches_team_and_paid_gate(db, tmp_path, mo
     assert pub.get("/api/meta").json()["screenshot_enabled"] is True
     ok_res = pub.post("/api/squad-maker/import-screenshot", json={"image": fake_jpg, "surface": "main_chat"})
     assert ok_res.status_code == 200 and ok_res.json()["mention"] == "스크린샷 스쿼드"
+
+
+def test_screenshot_pick_endpoint_and_merge_consensus(db, tmp_path, monkeypatch):  # noqa: F811
+    import base64
+    import fco_meta.web.app as web_app
+
+    Toolbox(db.conn)
+    db.conn.executemany(
+        "INSERT OR REPLACE INTO meta_season (season_id, class_name) VALUES (?, ?)",
+        [(866, "26 TOTS (26 TOTS)"), (854, "26 TOTY (26 TOTY)")],
+    )
+    db.conn.executemany(
+        "INSERT OR REPLACE INTO card (spid, pid, season_id, season_code, name, main_position, ovr, salary, rating, rating_count, updated_at)"
+        " VALUES (?, 998001, ?, ?, '픽선수', 'ST', 120, 30, 4.9, 50, '2026-12-10T00:00:00+00:00')",
+        [(866998001, 866, "26TOTS"), (854998001, 854, "26TOTY")],
+    )
+    db.conn.commit()
+
+    class AmbiguousVisionHttp:
+        def post(self, url, **kw):
+            payload = {
+                "formation": "4-2-3-1",
+                "players": [{"pos": "ST", "name": "픽선수", "season": "PTG", "salary": 30, "grade": 10}],
+            }
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": json.dumps(payload, ensure_ascii=False)}}]},
+                request=httpx.Request("POST", url),
+            )
+
+    monkeypatch.setattr(web_app, "_http", lambda: AmbiguousVisionHttp())
+    fake_jpg = "data:image/jpeg;base64," + base64.b64encode(b"\xff\xd8\xff\xe0" + b"pick" * 16).decode()
+    client = TestClient(create_app(tmp_path / "db.sqlite", backend="llm", admin_key="secret123"))
+
+    # 게이트: 비관리자 403, 미첨부 세션 404
+    assert client.post(
+        "/api/team/screenshot-pick",
+        json={"session_id": "missing", "slot_index": 0, "sp_id": 854998001, "grade": 10},
+    ).status_code == 403
+    assert client.post(
+        "/api/team/screenshot-pick",
+        headers={"x-admin-key": "secret123"},
+        json={"session_id": "missing", "slot_index": 0, "sp_id": 854998001, "grade": 10},
+    ).status_code == 404
+
+    imp = client.post(
+        "/api/squad-maker/import-screenshot",
+        headers={"x-admin-key": "secret123"},
+        json={"image": fake_jpg, "mode": "official", "surface": "main_chat"},
+    )
+    assert imp.status_code == 200
+    d = imp.json()
+    sid = d["session_id"]
+    amb = d["ambiguous"][0]
+    alt_spid = 854998001 if amb["chosen_spid"] == 866998001 else 866998001
+
+    pick = client.post(
+        "/api/team/screenshot-pick",
+        headers={"x-admin-key": "secret123"},
+        json={"session_id": sid, "slot_index": amb["slot_index"], "sp_id": alt_spid, "grade": 10},
+    )
+    assert pick.status_code == 200
+    pd = pick.json()
+    assert pd["view"]["players"][0]["sp_id"] == alt_spid
+    assert pd["squad_state"]["slots"][amb["slot_index"]]["player"]["sp_id"] == alt_spid
+
+    # 슬롯별 병합 확인: 각 모델이 서로 다른 자리를 더 잘 읽었을 때 좋은 값 + 좌표 보완
+    merged = web_app._merge_screenshot_extractions(
+        {
+            "formation": "4-2-2-2",
+            "total_salary": 310,
+            "players": [
+                {"pos": "GK", "name": "오독GK", "season": "TB", "x": 50, "y": 90},
+                {"pos": "ST", "name": "정답ST", "season": "UC", "salary": 30, "price": "4억", "x": 50, "y": 12},
+            ],
+        },
+        {"matched_count": 1, "unmatched": ["오독GK"], "ambiguous": []},
+        {
+            "formation": None,
+            "team_color": "리버풀",
+            "players": [
+                {"pos": "GK", "name": "페페 레이나", "season": "TB", "salary": 12, "price": "2.4억"},
+                {"pos": "ST", "name": None, "season": None},
+            ],
+        },
+        {"matched_count": 1, "unmatched": [], "ambiguous": []},
+    )
+    by_pos = {p["pos"]: p for p in merged["players"]}
+    assert by_pos["GK"]["name"] == "페페 레이나" and by_pos["GK"]["x"] == 50 and by_pos["GK"]["y"] == 90
+    assert by_pos["ST"]["name"] == "정답ST" and by_pos["ST"]["price"] == "4억"
+    assert merged["formation"] == "4-2-2-2" and merged["total_salary"] == 310 and merged["team_color"] == "리버풀"
+
+
+def test_screenshot_prompt_injects_dynamic_db_seasons(db):  # noqa: F811
+    import fco_meta.web.app as web_app
+
+    Toolbox(db.conn)
+    db.conn.executemany(
+        "INSERT OR REPLACE INTO meta_season (season_id, class_name) VALUES (?, ?)",
+        [
+            (999, "27TOTS (27 Team Of The Season)"),
+            (886, "EVO_CU (EVO-Champions of Europe)"),
+            (519, "26PLA (26 Premium Live)"),
+            (855, "26 TOTY-N (26 Team Of The Nominated)"),
+        ],
+    )
+    db.conn.commit()
+    codes = web_app._screenshot_season_codes(db.conn)
+    assert "27TOTS" in codes
+    assert "E-CU" in codes
+    assert "26PL" in codes
+    assert "26TOTN" in codes
+    prompt = web_app._build_screenshot_prompt(codes)
+    assert "`27TOTS`" in prompt and "`E-CU`" in prompt and "`26PL`" in prompt and "`26TOTN`" in prompt
+    assert "{season_codes}" not in prompt
+    assert web_app._screenshot_season_codes(None) == list(web_app._DEFAULT_SCREENSHOT_SEASONS)

@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import sqlite3
+import statistics
 from collections import Counter
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext
@@ -20,7 +22,7 @@ from ..chatbot import player_search
 from ..chatbot.tools import NEW_TRAITS, PREFER_FAMILIES, SALARY_CAP, _name_hit, _typo_close, normalize_formation
 from ..crawler import teamcolor_info
 from ..crawler.teamcolors import season_matches
-from ..market.money import format_bp
+from ..market.money import format_bp, parse_bp
 from ..market.parser import ParseError, parse_player_list
 from .card_cache import (
     LINE_POSITIONS,
@@ -507,6 +509,16 @@ def _expand_season_keys(season_q: str) -> set[str]:
         keys.add(f"{m[1]}toty")
     elif m := re.fullmatch(r"(\d{2})(?:tyn|totyn|totn|tn)", raw):
         keys.update({f"{m[1]}totyn", f"{m[1]}totn"})
+    elif m := re.fullmatch(r"(\d{2})pla?", raw):
+        keys.update({f"{m[1]}pl", f"{m[1]}pla"})
+    elif raw in ("ecu", "evocu"):
+        keys.update({"ecu", "evocu"})
+    elif raw in ("eep", "evoep"):
+        keys.update({"eep", "evoep"})
+    elif raw in ("e25fsl", "efsl", "evo25fsl"):
+        keys.add("evo25fsl")
+    elif raw in ("e25hr", "ehr", "evo25hr"):
+        keys.add("evo25hr")
     elif raw in ("tm", "icontm", "모먼트", "더모먼트"):
         keys.update({"icontm", "tm"})
     elif raw in ("아이콘", "icon"):
@@ -2096,6 +2108,19 @@ def _pick_partial_slot(slots: list[dict[str, Any]], role: str, used_indices: set
         alias = POSITION_ALIASES.get(upper, upper)
         if (hit := _best([i for i, s in enumerate(slots) if POSITION_ALIASES.get(s["slot"], s["slot"]) == alias])) is not None:
             return hit
+    if upper != "GK":
+        outfield_empty = next(
+            (i for i, s in enumerate(slots) if i not in used_indices and s["slot"] != "GK" and not s.get("player")),
+            None,
+        )
+        if outfield_empty is not None:
+            return outfield_empty
+        outfield_any = next(
+            (i for i, s in enumerate(slots) if i not in used_indices and s["slot"] != "GK"),
+            None,
+        )
+        if outfield_any is not None:
+            return outfield_any
     return next((i for i, s in enumerate(slots) if i not in used_indices and not s.get("player")), None)
 
 
@@ -2832,13 +2857,266 @@ _SCREENSHOT_SEASON_ALIASES: dict[str, tuple[str, ...]] = {
     "eep": ("evoep",),
     "eef": ("evoep",),
     "ep": ("evoep", "24ep"),
-    "fsl": ("26fsl", "25fsl"),
-    "fcl": ("26fsl", "25fsl"),
+    "ebs": ("ebs", "evocu", "evoep", "25dp"),
+    "fsl": ("26fsl", "25fsl", "evo25fsl"),
+    "fcl": ("26fsl", "25fsl", "evo25fsl"),
     "ug": ("uc",),
+    "nc": ("uc",),
+    "vg": ("uc",),
+    "25pl": ("25pl", "25pla"),
+    "26pl": ("26pl", "26pla"),
+    "26dp": ("26pl", "26pla", "25dp"),
     "dc": ("dc", "dcb"),
 }
 
+_CLUB_TO_TC_ALIASES: dict[str, str] = {
+    "ac 밀란": "밀라노 fc",
+    "ac밀란": "밀라노 fc",
+    "인테르": "롬바르디아 fc",
+    "인터 밀란": "롬바르디아 fc",
+    "아스날": "아스널",
+}
+
 _INITIAL_PREFIX_RE = re.compile(r"^[a-z]\.?\s*", re.I)
+_PRICE_SUFFIX_RE = re.compile(r"\(.*?\)|·.*$")
+_PRICE_LEAD_RE = re.compile(r"^\s*((?:[\d,.]+\s*(?:조|억|만)\s*)+|[\d,.]+)")
+_TOTAL_SAL_RE = re.compile(r"(\d{2,3})\s*(?:/|$)")
+
+# Mirror of squad-maker-view.js PITCH_ZONES converted to Nexon (x_min, x_max, y_min, y_max).
+_PITCH_ZONE_BOUNDS: dict[str, tuple[float, float, float, float]] = {
+    "SW": (35.0, 65.0, 0.0, 20.0),
+    "RWB": (75.0, 95.0, 0.0, 40.0),
+    "RB": (75.0, 95.0, 0.0, 23.0),
+    "RCB": (50.0, 75.0, 0.0, 20.0),
+    "CB": (25.0, 75.0, 0.0, 20.0),
+    "LCB": (25.0, 50.0, 0.0, 20.0),
+    "LB": (5.0, 25.0, 0.0, 23.0),
+    "LWB": (5.0, 25.0, 0.0, 40.0),
+    "RDM": (50.0, 75.0, 25.0, 45.0),
+    "CDM": (25.0, 75.0, 20.0, 45.0),
+    "LDM": (25.0, 50.0, 25.0, 45.0),
+    "RM": (75.0, 95.0, 40.0, 70.0),
+    "RCM": (50.0, 75.0, 40.0, 60.0),
+    "CM": (25.0, 75.0, 40.0, 60.0),
+    "LCM": (25.0, 50.0, 40.0, 60.0),
+    "LM": (5.0, 25.0, 40.0, 70.0),
+    "RAM": (50.0, 85.0, 55.0, 75.0),
+    "CAM": (25.0, 75.0, 55.0, 75.0),
+    "LAM": (15.0, 50.0, 55.0, 75.0),
+    "RF": (50.0, 75.0, 65.0, 85.0),
+    "CF": (25.0, 75.0, 70.0, 90.0),
+    "LF": (25.0, 50.0, 65.0, 85.0),
+    "RW": (75.0, 95.0, 65.0, 100.0),
+    "RS": (50.0, 75.0, 85.0, 100.0),
+    "ST": (25.0, 75.0, 85.0, 100.0),
+    "LS": (25.0, 50.0, 85.0, 100.0),
+    "LW": (5.0, 25.0, 65.0, 100.0),
+    "GK": (30.0, 70.0, -15.0, -15.0),
+}
+_DUPLICATE_ROLE_SPLIT: dict[str, tuple[str, str]] = {
+    "CB": ("LCB", "RCB"),
+    "LCB": ("LCB", "CB"),
+    "RCB": ("CB", "RCB"),
+    "ST": ("LS", "RS"),
+    "LS": ("LS", "ST"),
+    "RS": ("ST", "RS"),
+    "CM": ("LCM", "RCM"),
+    "LCM": ("LCM", "CM"),
+    "RCM": ("CM", "RCM"),
+    "CDM": ("LDM", "RDM"),
+    "LDM": ("LDM", "CDM"),
+    "RDM": ("CDM", "RDM"),
+    "CAM": ("LAM", "RAM"),
+    "LAM": ("LAM", "CAM"),
+    "RAM": ("CAM", "RAM"),
+    "CF": ("LF", "RF"),
+}
+_LEFT_WIDE_ROLES = frozenset({"LW", "LM", "LWB", "LB"})
+_RIGHT_WIDE_ROLES = frozenset({"RW", "RM", "RWB", "RB"})
+
+
+def _normalize_club_tag(name: str) -> str:
+    clean = re.sub(r"\s+", " ", str(name or "").strip())
+    if not clean:
+        return ""
+    return _CLUB_TO_TC_ALIASES.get(clean.lower(), clean)
+
+
+def _club_tag_key(name: str) -> str:
+    return _normalize_club_tag(name).lower()
+
+
+def _parse_screenshot_price(raw: Any) -> int | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        return int(raw) if raw > 0 else None
+    text = _PRICE_SUFFIX_RE.sub(" ", str(raw))
+    text = text.replace("BP", "").replace("bp", "").strip()
+    m = _PRICE_LEAD_RE.match(text)
+    if not m:
+        return None
+    cleaned = re.sub(r"\s+", "", m.group(1))
+    if not cleaned:
+        return None
+    try:
+        val = parse_bp(cleaned)
+    except (ValueError, TypeError):
+        return None
+    return int(val) if val > 0 else None
+
+
+def _parse_screenshot_total_salary(raw: Any) -> int | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    m = _TOTAL_SAL_RE.search(str(raw).strip())
+    if not m:
+        return None
+    val = int(m.group(1))
+    return val if 150 <= val <= SALARY_CAP + 10 else None
+
+
+def _parse_screenshot_coord(raw: Any) -> float | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(val) or val < -5.0 or val > 105.0:
+        return None
+    return max(0.0, min(100.0, val))
+
+
+def _load_candidate_prices(conn: sqlite3.Connection, spids: Sequence[int], grade: int) -> dict[int, tuple[int, bool]]:
+    uniq = sorted({int(sp) for sp in spids if sp is not None})
+    if not uniq:
+        return {}
+    g = max(1, min(13, int(grade)))
+    near = sorted({g, max(1, g - 1), min(13, g + 1)})
+    marks = ",".join("?" * len(uniq))
+    g_marks = ",".join("?" * len(near))
+    exact: dict[int, int] = {}
+    approx: dict[int, int] = {}
+    try:
+        for sp, gr, pr in conn.execute(
+            f"SELECT spid, grade, price FROM card_price_latest"
+            f" WHERE spid IN ({marks}) AND grade IN ({g_marks}) AND price IS NOT NULL AND price > 0",
+            (*uniq, *near),
+        ):
+            sp_i, gr_i, pr_i = int(sp), int(gr), int(pr)
+            if gr_i == g:
+                exact[sp_i] = pr_i
+            elif sp_i not in approx:
+                approx[sp_i] = pr_i
+    except sqlite3.OperationalError:
+        return {}
+    out: dict[int, tuple[int, bool]] = {sp: (pr, True) for sp, pr in exact.items()}
+    for sp, pr in approx.items():
+        if sp not in out:
+            out[sp] = (pr, False)
+    return out
+
+
+def _price_match_score(ext_bp: int | None, cand_bp: int | None, *, exact_grade: bool = True) -> tuple[int, float]:
+    """Wide-tolerance price match to absorb market fluctuation while catching wrong seasons."""
+    if not ext_bp or not cand_bp or ext_bp <= 0 or cand_bp <= 0:
+        return (0, 0.0)
+    ratio = max(ext_bp, cand_bp) / min(ext_bp, cand_bp)
+    if ratio <= 1.8:
+        tier = 2
+    elif ratio <= 3.5:
+        tier = 1
+    elif ratio <= 6.5:
+        tier = 0
+    else:
+        tier = -1
+    if not exact_grade:
+        tier = max(0, min(1, tier))
+    fine = -min(4.0, abs(math.log(cand_bp / ext_bp)))
+    return (tier, fine)
+
+
+def _load_usage_priors(
+    conn: sqlite3.Connection,
+    dominant_tags: Sequence[str],
+    mode: str,
+) -> tuple[dict[tuple[int, str], int], dict[int, int], str | None]:
+    u_mode = "manager" if mode == "manager" else "1vs1"
+    try:
+        as_of_row = conn.execute("SELECT MAX(data_as_of) FROM usage_stats").fetchone()
+        as_of = str(as_of_row[0]) if as_of_row and as_of_row[0] else None
+    except sqlite3.OperationalError:
+        return {}, {}, None
+    if not as_of or not dominant_tags:
+        return {}, {}, as_of
+
+    want_keys = {_club_tag_key(t) for t in dominant_tags if str(t or "").strip()}
+    tc_ids: list[int] = []
+    try:
+        for tid, name in conn.execute("SELECT DISTINCT team_color_id, name FROM daily_team_color"):
+            if name and _club_tag_key(str(name)) in want_keys:
+                tc_ids.append(int(tid))
+    except sqlite3.OperationalError:
+        return {}, {}, as_of
+    if not tc_ids:
+        return {}, {}, as_of
+
+    tc_role_usage: dict[tuple[int, str], int] = {}
+    tc_spid_usage: dict[int, int] = {}
+    marks = ",".join("?" * len(tc_ids))
+    try:
+        for sp_id, role, cnt in conn.execute(
+            f"SELECT sp_id, role, ranker_count FROM usage_stats"
+            f" WHERE data_as_of = ? AND mode = ? AND formation = '*' AND strict = 0"
+            f" AND team_color_id IN ({marks})",
+            (as_of, u_mode, *tc_ids),
+        ):
+            sp_i, role_u, cnt_i = int(sp_id), str(role or "").upper(), int(cnt or 0)
+            prev_r = tc_role_usage.get((sp_i, role_u), 0)
+            if cnt_i > prev_r:
+                tc_role_usage[(sp_i, role_u)] = cnt_i
+            if cnt_i > tc_spid_usage.get(sp_i, 0):
+                tc_spid_usage[sp_i] = cnt_i
+    except sqlite3.OperationalError:
+        return {}, {}, as_of
+    return tc_role_usage, tc_spid_usage, as_of
+
+
+def _load_global_usage(
+    conn: sqlite3.Connection,
+    spids: Sequence[int],
+    as_of: str | None,
+    mode: str,
+) -> dict[int, int]:
+    if not as_of or not spids:
+        return {}
+    uniq = sorted({int(sp) for sp in spids if sp is not None})
+    u_mode = "manager" if mode == "manager" else "1vs1"
+    marks = ",".join("?" * len(uniq))
+    out: dict[int, int] = {}
+    try:
+        for sp_id, cnt in conn.execute(
+            f"SELECT sp_id, ranker_count FROM usage_stats"
+            f" WHERE team_color_id = 0 AND formation = '*' AND strict = 0"
+            f" AND data_as_of = ? AND mode = ? AND sp_id IN ({marks})",
+            (as_of, u_mode, *uniq),
+        ):
+            sp_i, cnt_i = int(sp_id), int(cnt or 0)
+            if cnt_i > out.get(sp_i, 0):
+                out[sp_i] = cnt_i
+    except sqlite3.OperationalError:
+        return {}
+    return out
+
+
+def _usage_bucket(spid: int, pos: str, tc_role_usage: dict[tuple[int, str], int], tc_spid_usage: dict[int, int], global_usage: dict[int, int]) -> tuple[int, int]:
+    role_keys = {pos, POSITION_ALIASES.get(pos, pos)} if pos else set()
+    tc_role_cnt = max((tc_role_usage.get((spid, rk), 0) for rk in role_keys), default=0)
+    tc_cnt = tc_spid_usage.get(spid, 0)
+    gl_cnt = global_usage.get(spid, 0)
+    bucket = 2 if tc_role_cnt >= 5 else (1 if (tc_cnt >= 2 or gl_cnt >= 15) else 0)
+    return bucket, tc_cnt
 
 
 def _to_jamo(text: str | None) -> str:
@@ -2997,13 +3275,21 @@ def match_screenshot_player(
     dominant_clubs: set[str] | None = None,
     dominant_nations: set[str] | None = None,
     allow_meta_spid: bool = True,
+    ovr_offset: int = 4,
+    tc_role_usage: dict[tuple[int, str], int] | None = None,
+    tc_spid_usage: dict[int, int] | None = None,
+    global_usage: dict[int, int] | None = None,
+    usage_as_of: str | None = None,
+    mode: str = "official",
 ) -> dict[str, Any]:
-    """Resolve one screenshot-extracted player dict against local card DB (plus Jamo fuzzy & meta_spid)."""
+    """Resolve one screenshot-extracted player dict against local card DB (plus price, usage, Jamo fuzzy & meta_spid)."""
     raw_name = str(item.get("name") or "").strip()
     season_q = str(item.get("season") or "").strip()
+    pos = str(item.get("pos") or "").strip().upper()
     ext_sal = _parse_screenshot_int(item.get("salary"))
     ext_grade = _parse_screenshot_int(item.get("grade"))
     ext_ovr = _parse_screenshot_int(item.get("ovr"))
+    ext_bp = _parse_screenshot_price(item.get("price"))
 
     compact = re.sub(r"\s+", "", raw_name).lower()
     if not compact:
@@ -3097,15 +3383,31 @@ def match_screenshot_player(
                 if sp is not None:
                     enr = enrich_cards(conn, [sp], live_cache=live_cache).get(sp)
                     if enr:
-                        return {"card": enr, "ambiguous": False, "candidates": [enr], "confidence": "weak", "name_tier": 1}
+                        return {
+                            "card": enr,
+                            "ambiguous": False,
+                            "candidates": [enr],
+                            "confidence": "weak",
+                            "name_tier": 1,
+                            "season_tier": 0,
+                            "sal_match": 0,
+                            "tc_match": 0,
+                            "price_tier": 0,
+                            "base_ovr": enr.get("base_ovr"),
+                        }
         return {"card": None, "ambiguous": False, "candidates": [], "confidence": "none"}
 
-    team_tags = _load_candidate_team_tags(conn, [r[0] for r in rows[:40]])
-    est_boost = OVR_INCREASE_VALUE.get(max(1, min(13, ext_grade or 8)), 0) + 4
-    dom_clubs = dominant_clubs or set()
+    all_spids = [r[0] for r in rows]
+    team_tags = _load_candidate_team_tags(conn, all_spids)
+    cand_prices = _load_candidate_prices(conn, all_spids, ext_grade or 8) if ext_bp else {}
+    gl_map = global_usage if global_usage is not None else _load_global_usage(conn, all_spids, usage_as_of, mode)
+    tc_r_map = tc_role_usage or {}
+    tc_s_map = tc_spid_usage or {}
+    est_boost = OVR_INCREASE_VALUE.get(max(1, min(13, ext_grade or 8)), 0) + ovr_offset
+    dom_club_keys = {_club_tag_key(c) for c in (dominant_clubs or set()) if _club_tag_key(c)}
     dom_nations = dominant_nations or set()
 
-    scored: list[tuple[tuple[Any, ...], tuple[int, str, int | None, str | None, str | None, int | None, int | None, int | None]]] = []
+    scored: list[tuple[tuple[Any, ...], dict[str, int], tuple[int, str, int | None, str | None, str | None, int | None, int | None, int | None]]] = []
     for r in rows:
         spid, nm, sid, scode, cname, sal, ovr, rcnt = r
         jdist = jamo_dist_map.get(nm) if used_fuzzy else (0 if _name_hit(raw_name, nm) else (_jamo_match_score(raw_name, nm) or 1))
@@ -3123,49 +3425,114 @@ def match_screenshot_player(
         else:
             season_tier = 0
         clubs, nation = team_tags.get(spid, (set(), None))
-        tc_match = 1 if ((dom_clubs and (clubs & dom_clubs)) or (dom_nations and nation in dom_nations)) else 0
+        club_keys = {_club_tag_key(c) for c in clubs if _club_tag_key(c)}
+        tc_match = 1 if ((dom_club_keys and (club_keys & dom_club_keys)) or (dom_nations and nation in dom_nations)) else 0
+        pr_info = cand_prices.get(spid)
+        price_tier, price_fine = _price_match_score(ext_bp, pr_info[0], exact_grade=pr_info[1]) if (ext_bp and pr_info) else (0, 0.0)
         ovr_penalty = min(40, abs((ext_ovr - ovr) - est_boost)) if (ext_ovr is not None and ovr is not None) else 18
+        ovr_bucket = 0 if ovr_penalty <= 4 else (1 if ovr_penalty <= 9 else 2)
+        usage_bkt, tc_cnt = _usage_bucket(spid, pos, tc_r_map, tc_s_map, gl_map)
+
         if salary_suspect:
-            ovr_bucket = 0 if ovr_penalty <= 6 else (1 if ovr_penalty <= 12 else 2)
             score_key: tuple[Any, ...] = (
-                tc_match, season_tier, name_tier, -ovr_bucket, -jamo_pen, -ovr_penalty,
-                1 if (ext_sal is not None and sal == ext_sal) else 0, int(rcnt or 0), int(ovr or 0), int(spid),
+                tc_match,
+                season_tier,
+                price_tier,
+                name_tier,
+                -ovr_bucket,
+                -jamo_pen,
+                usage_bkt,
+                round(price_fine, 2),
+                -ovr_penalty,
+                1 if (ext_sal is not None and sal == ext_sal) else 0,
+                tc_cnt,
+                int(rcnt or 0),
+                int(ovr or 0),
+                int(spid),
             )
         else:
+            if sal_match == 1 and season_tier == 2:
+                ev_tier = 6
+            elif sal_match == 1 and season_tier == 1:
+                ev_tier = 5
+            elif sal is None and season_tier == 2:
+                ev_tier = 4
+            elif sal_match == 1 and season_tier == 0:
+                ev_tier = 0 if price_tier == -1 else 3
+            elif sal is not None and sal_match == 0 and season_tier == 2:
+                ev_tier = 2
+            elif season_tier == 1:
+                ev_tier = 1
+            else:
+                ev_tier = 0
             score_key = (
-                sal_match, season_tier, tc_match, name_tier, -jamo_pen, -ovr_penalty,
-                -sal_diff, int(rcnt or 0), int(ovr or 0), int(spid),
+                ev_tier,
+                price_tier,
+                tc_match,
+                name_tier,
+                -jamo_pen,
+                -ovr_bucket,
+                usage_bkt,
+                round(price_fine, 2),
+                -ovr_penalty,
+                -sal_diff,
+                tc_cnt,
+                int(rcnt or 0),
+                int(ovr or 0),
+                int(spid),
             )
-        scored.append((score_key, r))
+        meta = {
+            "sal_match": sal_match,
+            "season_tier": season_tier,
+            "tc_match": tc_match,
+            "price_tier": price_tier,
+            "name_tier": name_tier,
+        }
+        scored.append((score_key, meta, r))
 
     scored.sort(key=lambda x: x[0], reverse=True)
-    best_key, best_row = scored[0]
+    best_key, best_meta, best_row = scored[0]
     if salary_suspect:
-        pool = scored[:4]
-        ambiguous = len(scored) > 1 and (best_key[1] < 2 or sum(1 for k, _ in scored if k[:3] == best_key[:3]) > 1)
+        pool = scored[:6]
+        ambiguous = len(scored) > 1 and (best_meta["season_tier"] < 2 or sum(1 for k, _, _ in scored if k[:3] == best_key[:3]) > 1)
     else:
-        same_sal_tier = [r for k, r in scored if k[0] == best_key[0]] if best_key[0] == 1 else [r for _, r in scored]
-        tied_top = [r for k, r in scored if k[:3] == best_key[:3]]
-        ambiguous = len(same_sal_tier) > 1 and (len(tied_top) > 1 or (best_key[0] == 0 and best_key[1] < 2))
-        pool = [(k, r) for k, r in scored if r in same_sal_tier][:4]
+        if best_meta["sal_match"] == 1:
+            same_tier = [(k, m, r) for k, m, r in scored if m["sal_match"] == 1]
+        elif best_meta["season_tier"] == 2 and best_row[5] is None:
+            same_tier = [(k, m, r) for k, m, r in scored if m["season_tier"] == 2 and r[5] is None]
+        else:
+            same_tier = scored
+        tied_top = [r for k, _, r in scored if k[:3] == best_key[:3]]
+        ambiguous = len(same_tier) > 1 and (
+            len(tied_top) > 1 or (best_meta["sal_match"] == 0 and best_meta["season_tier"] < 2 and best_meta["price_tier"] < 2)
+        )
+        pool = same_tier[:6]
 
-    top_spids = [r[0] for _, r in pool]
+    top_spids = [r[0] for _, _, r in pool]
     enriched = enrich_cards(conn, top_spids, live_cache=live_cache)
     best_card = enriched.get(best_row[0])
     candidates = [enriched[sp] for sp in top_spids if sp in enriched]
 
-    best_sal_match = best_key[6] if salary_suspect else best_key[0]
-    best_season_tier = best_key[1]
-    best_name_tier = best_key[2] if salary_suspect else best_key[3]
-    strong = (best_name_tier == 2 and (best_sal_match == 1 or best_season_tier >= 1) and not ambiguous)
+    strong = (
+        best_meta["name_tier"] == 2
+        and (
+            best_meta["sal_match"] == 1
+            or best_meta["season_tier"] >= 2
+            or (best_meta["season_tier"] >= 1 and best_meta["price_tier"] >= 1)
+        )
+        and not ambiguous
+    )
     return {
         "card": best_card,
         "ambiguous": ambiguous and len(candidates) > 1,
         "candidates": candidates,
         "confidence": "strong" if strong else "weak",
-        "name_tier": best_name_tier,
-        "season_tier": best_season_tier,
-        "sal_match": best_sal_match,
+        "name_tier": best_meta["name_tier"],
+        "season_tier": best_meta["season_tier"],
+        "sal_match": best_meta["sal_match"],
+        "tc_match": best_meta["tc_match"],
+        "price_tier": best_meta["price_tier"],
+        "base_ovr": best_row[6],
     }
 
 
@@ -3176,8 +3543,12 @@ def _rescue_with_club_pool(
     *,
     salary_suspect: bool = False,
     live_cache: LiveCardCache | None = None,
+    ovr_offset: int = 4,
+    tc_role_usage: dict[tuple[int, str], int] | None = None,
+    tc_spid_usage: dict[int, int] | None = None,
+    global_usage: dict[int, int] | None = None,
 ) -> dict[str, Any] | None:
-    """Rescue badly OCR'd or name-occluded cards using dominant club + salary/season/OVR/position."""
+    """Rescue badly OCR'd, misread, or name-occluded cards using dominant club/nation + price/salary/season/OVR/usage."""
     if not club_rows:
         return None
     raw_name = str(item.get("name") or "").strip()
@@ -3186,14 +3557,22 @@ def _rescue_with_club_pool(
     ext_sal = _parse_screenshot_int(item.get("salary"))
     ext_grade = _parse_screenshot_int(item.get("grade"))
     ext_ovr = _parse_screenshot_int(item.get("ovr"))
-    est_boost = OVR_INCREASE_VALUE.get(max(1, min(13, ext_grade or 8)), 0) + 4
+    ext_bp = _parse_screenshot_price(item.get("price"))
+    est_boost = OVR_INCREASE_VALUE.get(max(1, min(13, ext_grade or 8)), 0) + ovr_offset
+
+    cand_prices = _load_candidate_prices(conn, [r[0] for r in club_rows], ext_grade or 8) if ext_bp else {}
+    tc_r_map = tc_role_usage or {}
+    tc_s_map = tc_spid_usage or {}
+    gl_map = global_usage or {}
 
     norm_q = _norm_season(season_q)
     want_exact = _expand_season_keys(season_q)
     want_alias = {_norm_season(x) for x in _SCREENSHOT_SEASON_ALIASES.get(norm_q, ())} | want_exact
     sim_pos = set(_SIMILAR_POSITIONS.get(pos, ())) | {pos, POSITION_ALIASES.get(pos, pos)}
+    raw_first = raw_name[0] if raw_name else ""
+    last_jamo = _to_jamo(raw_name.split()[-1])[:2] if raw_name else ""
 
-    cands: list[tuple[tuple[Any, ...], tuple[int, str, int | None, str | None, str | None, int | None, int | None, int | None]]] = []
+    cands: list[tuple[tuple[Any, ...], dict[str, int], tuple[int, str, int | None, str | None, str | None, int | None, int | None, int | None]]] = []
     for spid, nm, sid, scode, cname, sal, ovr, rcnt, pos_map in club_rows:
         row_t = (spid, nm, sid, scode, cname, sal, ovr, rcnt)
         sal_match = 1 if (not salary_suspect and ext_sal is not None and sal == ext_sal) else 0
@@ -3207,48 +3586,357 @@ def _rescue_with_club_pool(
             season_tier = 1
         else:
             season_tier = 0
-        pos_hit = 1 if (pos and (set(pos_map.keys()) & sim_pos)) else 0
+        if pos == "GK":
+            pos_hit = 1 if ("GK" in pos_map or pos_map == {}) else 0
+        else:
+            pos_hit = 1 if (pos and (set(pos_map.keys()) & sim_pos)) else 0
+        pr_info = cand_prices.get(spid)
+        price_tier, price_fine = _price_match_score(ext_bp, pr_info[0], exact_grade=pr_info[1]) if (ext_bp and pr_info) else (0, 0.0)
         ovr_pen = min(40, abs((ext_ovr - ovr) - est_boost)) if (ext_ovr is not None and ovr is not None) else 20
+        usage_bkt, tc_cnt = _usage_bucket(spid, pos, tc_r_map, tc_s_map, gl_map)
 
         if raw_name:
             jdist = _jamo_match_score(raw_name, nm, loose=True)
-            surname_hit = 1 if (_to_jamo(raw_name.split()[-1])[:2] and _to_jamo(raw_name.split()[-1])[:2] in _to_jamo(nm)) else 0
-            if jdist is None and not (surname_hit and (sal_match or season_tier >= 1) and pos_hit):
+            surname_hit = 1 if (last_jamo and last_jamo in _to_jamo(nm)) else 0
+            strong_prefix_match = (
+                bool(raw_first)
+                and bool(nm)
+                and raw_first == nm[0]
+                and pos_hit == 1
+                and (sal_match == 1 or season_tier >= 1 or price_tier >= 2)
+                and (ext_ovr is None or ovr_pen <= 10)
+            )
+            if (
+                jdist is None
+                and not (surname_hit and (sal_match or season_tier >= 1 or price_tier >= 2) and pos_hit)
+                and not strong_prefix_match
+            ):
                 continue
-            j_pen = int(jdist) if jdist is not None else 4
-            key: tuple[Any, ...] = (sal_match, season_tier, 1 if jdist is not None else 0, pos_hit, -j_pen, -ovr_pen, -sal_diff, int(ovr or 0), spid)
+            j_pen = int(jdist) if jdist is not None else (3 if strong_prefix_match else 4)
+            key: tuple[Any, ...] = (
+                sal_match,
+                season_tier,
+                price_tier,
+                1 if jdist is not None else 0,
+                pos_hit,
+                usage_bkt,
+                -j_pen,
+                round(price_fine, 2),
+                -ovr_pen,
+                -sal_diff,
+                tc_cnt,
+                int(rcnt or 0),
+                int(ovr or 0),
+                spid,
+            )
         else:
-            if not pos_hit or (ext_sal is None and ext_ovr is None):
+            if not pos_hit or (ext_sal is None and ext_ovr is None and ext_bp is None):
                 continue
-            if not salary_suspect and ext_sal is not None and sal_diff > 2:
+            if not salary_suspect and ext_sal is not None and sal_diff > 2 and price_tier < 2:
                 continue
             if ext_ovr is not None and ovr_pen > 10:
                 continue
-            key = (sal_match, season_tier, pos_hit, -ovr_pen, -sal_diff, int(rcnt or 0), int(ovr or 0), spid)
-        cands.append((key, row_t))
+            key = (
+                sal_match,
+                season_tier,
+                price_tier,
+                pos_hit,
+                usage_bkt,
+                round(price_fine, 2),
+                -ovr_pen,
+                -sal_diff,
+                tc_cnt,
+                int(rcnt or 0),
+                int(ovr or 0),
+                spid,
+            )
+        meta = {"sal_match": sal_match, "season_tier": season_tier, "price_tier": price_tier}
+        cands.append((key, meta, row_t))
 
     if not cands:
         return None
     cands.sort(key=lambda x: x[0], reverse=True)
-    top_spids = [r[0] for _, r in cands[:4]]
+    top_spids = [r[0] for _, _, r in cands[:6]]
     enriched = enrich_cards(conn, top_spids, live_cache=live_cache)
     cards = [enriched[sp] for sp in top_spids if sp in enriched]
     if not cards:
         return None
+    best_meta = cands[0][1]
     return {
         "card": cards[0],
-        "ambiguous": (not raw_name and len(cards) > 1) or len(cards) > 1,
+        "ambiguous": len(cards) > 1,
         "candidates": cards,
         "confidence": "rescued",
         "name_tier": 0,
-        "season_tier": cands[0][0][1],
-        "sal_match": cands[0][0][0],
+        "season_tier": best_meta["season_tier"],
+        "sal_match": best_meta["sal_match"],
+        "tc_match": 1,
+        "price_tier": best_meta["price_tier"],
+        "base_ovr": cands[0][2][6],
     }
 
 
 def _screenshot_card_from_live_hit(live_card: dict[str, Any], live_spids: dict[int, dict[str, Any]]) -> dict[str, Any] | None:
     sp = live_card.get("sp_id")
     return live_spids.get(int(sp)) if sp is not None else None
+
+
+def _build_custom_screenshot_slots(
+    conn: sqlite3.Connection,
+    raw_players: Sequence[dict[str, Any]],
+    pass1_results: Sequence[dict[str, Any]],
+    inferred_fm: str,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str], int, str]:
+    """Place extracted players onto custom pitch coordinates mirroring the screenshot layout."""
+    _, templates = formation_slots(inferred_fm, strict=False)
+    items: list[dict[str, Any]] = []
+    unmatched: list[str] = []
+
+    for item, match_res in zip(raw_players, pass1_results):
+        name = str(item.get("name") or "").strip()
+        pos = str(item.get("pos") or "").strip().upper()
+        card_info = match_res.get("card")
+        if not card_info:
+            if name:
+                unmatched.append(name)
+            continue
+        role = pos if pos in _PITCH_ZONE_BOUNDS else str(card_info.get("main_position") or "ST").upper()
+        if role not in _PITCH_ZONE_BOUNDS:
+            role = "ST"
+        ix = _parse_screenshot_coord(item.get("x"))
+        iy = _parse_screenshot_coord(item.get("y"))
+        items.append({
+            "item": item,
+            "match_res": match_res,
+            "card_info": card_info,
+            "role": role,
+            "raw_x": ix,
+            "raw_y": (100.0 - iy) if iy is not None else None,
+        })
+
+    # Compute gentle outfield axis normalization when coordinates span the pitch.
+    outfield_x = [it["raw_x"] for it in items if it["role"] != "GK" and it["raw_x"] is not None]
+    outfield_y = [it["raw_y"] for it in items if it["role"] != "GK" and it["raw_y"] is not None]
+    span_x = (max(outfield_x) - min(outfield_x)) if len(outfield_x) >= 2 else 0.0
+    span_y = (max(outfield_y) - min(outfield_y)) if len(outfield_y) >= 2 else 0.0
+    min_x = min(outfield_x) if outfield_x else 0.0
+    min_y = min(outfield_y) if outfield_y else 0.0
+
+    for it in items:
+        role = it["role"]
+        if role == "GK":
+            it["nx"], it["ny"] = 50.0, -15.0
+            continue
+        x0, x1, y0, y1 = _PITCH_ZONE_BOUNDS.get(role, (25.0, 75.0, 40.0, 60.0))
+        cx, cy = (x0 + x1) * 0.5, (y0 + y1) * 0.5
+        if it["raw_x"] is not None:
+            if span_x >= 25.0:
+                nx = 10.0 + ((it["raw_x"] - min_x) / span_x) * 80.0
+            else:
+                nx = it["raw_x"]
+            nx = max(max(4.0, x0 - 10.0), min(min(96.0, x1 + 10.0), nx))
+        else:
+            nx = 10.0 if role in _LEFT_WIDE_ROLES else (90.0 if role in _RIGHT_WIDE_ROLES else cx)
+        if it["raw_y"] is not None:
+            if span_y >= 25.0:
+                ny = 10.0 + ((it["raw_y"] - min_y) / span_y) * 85.0
+            else:
+                ny = it["raw_y"]
+            ny = max(max(0.0, y0 - 10.0), min(min(100.0, y1 + 10.0), ny))
+        else:
+            ny = cy
+        it["nx"], it["ny"] = nx, ny
+
+    # Split duplicate generic center roles (e.g. two CB -> LCB / RCB) sorted left-to-right.
+    role_groups: dict[str, list[dict[str, Any]]] = {}
+    for it in items:
+        role_groups.setdefault(it["role"], []).append(it)
+    for role, pair in _DUPLICATE_ROLE_SPLIT.items():
+        group = role_groups.get(role) or []
+        if len(group) == 2:
+            group.sort(key=lambda e: e["nx"])
+            existing_roles = {it["role"] for it in items}
+            if pair[0] not in existing_roles:
+                group[0]["role"] = pair[0]
+            if pair[1] not in existing_roles:
+                group[1]["role"] = pair[1]
+
+    # Build slot records (limit 11; GK prioritized first).
+    gk_items = [it for it in items if it["role"] == "GK"]
+    out_items = [it for it in items if it["role"] != "GK"]
+    if len(gk_items) > 1:
+        gk_items.sort(key=lambda it: it["match_res"].get("sal_match", 0) + it["match_res"].get("season_tier", 0), reverse=True)
+        out_items.extend(gk_items[1:])
+        gk_items = gk_items[:1]
+    selected = (gk_items + out_items)[:11]
+
+    # De-overlap outfield positions gently while keeping relative ordering intact.
+    out_sel = [it for it in selected if it["role"] != "GK"]
+    for _ in range(4):
+        for i in range(len(out_sel)):
+            for j in range(i + 1, len(out_sel)):
+                a, b = out_sel[i], out_sel[j]
+                dx = b["nx"] - a["nx"]
+                dy = b["ny"] - a["ny"]
+                if abs(dx) < 12.0 and abs(dy) < 13.0:
+                    if abs(dx) / 12.0 >= abs(dy) / 13.0:
+                        push = (12.0 - abs(dx)) * 0.52
+                        sign = 1.0 if dx >= 0 else -1.0
+                        a["nx"] = max(4.0, min(96.0, a["nx"] - sign * push))
+                        b["nx"] = max(4.0, min(96.0, b["nx"] + sign * push))
+                    else:
+                        push = (13.0 - abs(dy)) * 0.52
+                        sign = 1.0 if dy >= 0 else -1.0
+                        a["ny"] = max(0.0, min(100.0, a["ny"] - sign * push))
+                        b["ny"] = max(0.0, min(100.0, b["ny"] + sign * push))
+
+    # Fill missing empty slots up to 11 from unused template roles.
+    used_roles = {it["role"] for it in selected}
+    empty_entries: list[dict[str, Any]] = []
+    if not gk_items:
+        empty_entries.append({"role": "GK", "nx": 50.0, "ny": -15.0, "item": None})
+        used_roles.add("GK")
+    for tpl in templates:
+        if len(selected) + len(empty_entries) >= 11:
+            break
+        r_name = str(tpl["slot"]).upper()
+        if r_name not in used_roles:
+            empty_entries.append({"role": r_name, "nx": float(tpl["x"]), "ny": float(tpl["y"]), "item": None})
+            used_roles.add(r_name)
+    for tpl in templates:
+        if len(selected) + len(empty_entries) >= 11:
+            break
+        empty_entries.append({"role": str(tpl["slot"]).upper(), "nx": float(tpl["x"]), "ny": float(tpl["y"]), "item": None})
+
+    combined = selected + empty_entries
+    combined.sort(key=lambda e: (0 if e["role"] == "GK" else 1, round(e["ny"], 1), round(e["nx"], 1)))
+    combined = combined[:11]
+
+    slots: list[dict[str, Any]] = []
+    ambiguous: list[dict[str, Any]] = []
+    matched_count = 0
+    for idx, entry in enumerate(combined):
+        role_u = entry["role"]
+        code = POSITION_CODE.get(role_u.lower(), 25)
+        nx = round(float(entry["nx"]), 1)
+        ny = round(float(entry["ny"]), 1)
+        if entry["item"] is None:
+            slots.append({"index": idx, "slot": role_u, "code": code, "x": nx, "y": ny, "player": None})
+            continue
+        item = entry["item"]
+        match_res = entry["match_res"]
+        card_info = entry["card_info"]
+        ext_grade = _parse_screenshot_int(item.get("grade"))
+        grade = max(1, min(13, ext_grade)) if ext_grade is not None else _pick_default_grade(card_info)
+        mat = materialize_card(card_info, grade=grade, slot_pos=role_u, code=code)
+        slots.append({"index": idx, "slot": role_u, "code": code, "x": nx, "y": ny, "player": mat})
+        matched_count += 1
+        if match_res.get("ambiguous"):
+            cands = []
+            for c in (match_res.get("candidates") or [])[:4]:
+                c_mat = materialize_card(c, grade=grade, slot_pos=role_u, code=code)
+                cands.append({
+                    "sp_id": c_mat["sp_id"],
+                    "name": c_mat["name"],
+                    "season": c_mat.get("season") or "",
+                    "season_img": c_mat.get("season_img"),
+                    "salary": c_mat.get("salary"),
+                    "ovr": c_mat.get("ovr"),
+                    "grade": grade,
+                    "price": c_mat.get("price"),
+                    "price_text": c_mat.get("price"),
+                    "player": c_mat,
+                })
+            if len(cands) > 1:
+                ambiguous.append({
+                    "slot_index": idx,
+                    "slot": role_u,
+                    "chosen_spid": mat["sp_id"],
+                    "extracted": {
+                        "name": str(item.get("name") or "").strip() or "(가려진 선수)",
+                        "season": item.get("season"),
+                        "salary": item.get("salary"),
+                    },
+                    "candidates": cands,
+                })
+
+    final_fm = compute_formation_from_slots(slots, inferred_fm)
+    return slots, ambiguous, unmatched, matched_count, final_fm
+
+
+def _score_live_screenshot_candidate(
+    card_info: dict[str, Any],
+    item: dict[str, Any],
+    *,
+    conn: sqlite3.Connection,
+    dom_club_keys: set[str],
+    dom_nations: set[str],
+    ovr_offset: int,
+    salary_suspect: bool,
+) -> tuple[Any, ...]:
+    ext_sal = _parse_screenshot_int(item.get("salary"))
+    ext_grade = _parse_screenshot_int(item.get("grade")) or 8
+    ext_ovr = _parse_screenshot_int(item.get("ovr"))
+    ext_bp = _parse_screenshot_price(item.get("price"))
+    season_q = str(item.get("season") or "").strip()
+    norm_q = _norm_season(season_q)
+    want_exact = _expand_season_keys(season_q)
+    want_alias = {_norm_season(x) for x in _SCREENSHOT_SEASON_ALIASES.get(norm_q, ())} | want_exact
+
+    sal = card_info.get("salary")
+    sal_match = 1 if (not salary_suspect and ext_sal is not None and sal == ext_sal) else 0
+    tags = {_norm_season(card_info.get("season")), _norm_season(card_info.get("season_full"))}
+    tags.discard("")
+    if want_exact and (want_exact & tags):
+        season_tier = 2
+    elif want_alias and (want_alias & tags):
+        season_tier = 1
+    else:
+        season_tier = 0
+    pr_map = card_info.get("prices") or {}
+    cand_bp = pr_map.get(str(ext_grade))
+    price_tier, price_fine = _price_match_score(ext_bp, cand_bp, exact_grade=True) if (ext_bp and cand_bp) else (0, 0.0)
+    club_keys = {_club_tag_key(c) for c in (card_info.get("clubs") or ()) if _club_tag_key(c)}
+    tc_match = 1 if ((dom_club_keys and (club_keys & dom_club_keys)) or (dom_nations and card_info.get("nation") in dom_nations)) else 0
+    base_ovr = card_info.get("base_ovr")
+    est_boost = OVR_INCREASE_VALUE.get(max(1, min(13, ext_grade)), 0) + ovr_offset
+    ovr_pen = min(40, abs((ext_ovr - base_ovr) - est_boost)) if (ext_ovr is not None and base_ovr is not None) else 18
+    return (sal_match, season_tier, price_tier, tc_match, round(price_fine, 2), -ovr_pen, int(card_info.get("sp_id") or 0))
+
+
+def _resolve_duplicate_pids(pass1_results: list[dict[str, Any]]) -> None:
+    """Resolve duplicate PID matches by bumping the lower-confidence slot to its next unused-PID candidate."""
+    conf_rank = {"strong": 3, "live": 2, "weak": 1, "rescued": 0}
+    order = sorted(
+        range(len(pass1_results)),
+        key=lambda i: (
+            conf_rank.get(str(pass1_results[i].get("confidence") or ""), 0),
+            int(pass1_results[i].get("sal_match") or 0)
+            + int(pass1_results[i].get("season_tier") or 0)
+            + max(0, int(pass1_results[i].get("price_tier") or 0))
+            + int(pass1_results[i].get("tc_match") or 0),
+            -i,
+        ),
+        reverse=True,
+    )
+    used_pids: set[int] = set()
+    for i in order:
+        res = pass1_results[i]
+        card = res.get("card")
+        if not card or card.get("pid") is None:
+            continue
+        pid = int(card["pid"])
+        if pid not in used_pids:
+            used_pids.add(pid)
+            continue
+        alt = next(
+            (c for c in (res.get("candidates") or []) if c.get("pid") is not None and int(c["pid"]) not in used_pids),
+            None,
+        )
+        if alt is not None:
+            res["card"] = alt
+            res["ambiguous"] = True
+            used_pids.add(int(alt["pid"]))
 
 
 def build_squad_from_screenshot(
@@ -3259,53 +3947,130 @@ def build_squad_from_screenshot(
     live_cache: LiveCardCache | None = None,
     allow_live: bool = False,
     db_lock: Any = None,
+    preserve_layout: bool = False,
 ) -> dict[str, Any]:
-    """Assemble a full normalized SquadMakerState from vision JSON with Jamo fuzzy, formation inference & team-color rescue."""
+    """Assemble a full normalized SquadMakerState from vision JSON with price/usage/OVR/layout recovery."""
     clean_mode = "manager" if mode == "manager" else "official"
     raw_players = [p for p in (parsed.get("players") if isinstance(parsed.get("players"), list) else [])[:11] if isinstance(p, dict)]
     salary_suspect = _is_salary_suspect(raw_players)
     fm = infer_formation_from_positions([p.get("pos") for p in raw_players], parsed.get("formation"))
     _, templates = formation_slots(fm, strict=False)
+    explicit_tc = _normalize_club_tag(str(parsed.get("team_color") or "").replace("팀컬러", "").strip())
 
     # Pass 1: initial DB lookup per slot under db_lock
     pass1_results: list[dict[str, Any]] = []
+    dominant_clubs: set[str] = set()
+    dominant_nations: set[str] = set()
+    squad_ovr_offset = 4
     with (db_lock or nullcontext()):
+        usage_as_of: str | None = None
+        try:
+            as_of_row = conn.execute("SELECT MAX(data_as_of) FROM usage_stats").fetchone()
+            usage_as_of = str(as_of_row[0]) if as_of_row and as_of_row[0] else None
+        except sqlite3.OperationalError:
+            usage_as_of = None
+
         for item in raw_players:
-            res = match_screenshot_player(conn, item, live_cache=live_cache, salary_suspect=salary_suspect)
+            res = match_screenshot_player(
+                conn,
+                item,
+                live_cache=live_cache,
+                salary_suspect=salary_suspect,
+                usage_as_of=usage_as_of,
+                mode=clean_mode,
+            )
             pass1_results.append(res)
 
         club_counts: Counter[str] = Counter()
         nation_counts: Counter[str] = Counter()
+        offsets: list[int] = []
         for item, res in zip(raw_players, pass1_results):
             c = res.get("card")
             if c and str(item.get("name") or "").strip() and (res.get("name_tier", 0) >= 1 or not res.get("ambiguous")):
                 for cl in c.get("clubs") or ():
-                    club_counts[cl] += 1
+                    club_counts[_normalize_club_tag(cl)] += 1
                 if c.get("nation"):
                     nation_counts[c["nation"]] += 1
+            ext_ovr = _parse_screenshot_int(item.get("ovr"))
+            ext_grade = _parse_screenshot_int(item.get("grade"))
+            base_ovr = res.get("base_ovr")
+            if (
+                ext_ovr is not None
+                and ext_grade is not None
+                and 1 <= ext_grade <= 13
+                and base_ovr is not None
+                and res.get("name_tier", 0) >= 1
+                and (res.get("sal_match", 0) == 1 or res.get("season_tier", 0) == 2)
+            ):
+                offsets.append(ext_ovr - int(base_ovr) - OVR_INCREASE_VALUE[ext_grade])
 
-        dominant_clubs = {c for c, cnt in club_counts.most_common(2) if cnt >= 3}
-        dominant_nations = {n for n, cnt in nation_counts.most_common(2) if cnt >= 4}
+        if len(offsets) >= 3:
+            squad_ovr_offset = max(-2, min(16, int(round(statistics.median(offsets)))))
 
-        # Pass 2: team-color rescue for weak/ambiguous/unmatched/occluded slots
+        if explicit_tc:
+            club_counts[explicit_tc] += 2
+            nation_counts[explicit_tc] += 2
+
+        dominant_clubs = {c for c, cnt in club_counts.most_common(3) if cnt >= 3 and c}
+        dominant_nations = {n for n, cnt in nation_counts.most_common(3) if cnt >= 4 and n}
+        if explicit_tc and not dominant_clubs and not dominant_nations:
+            dominant_clubs.add(explicit_tc)
+
+        # Pass 2: team-color rescue using ALL dominant clubs/nations, wide-limit + GK pool, usage priors & dynamic OVR offset
         if dominant_clubs or dominant_nations:
-            club_pool: list[tuple[int, str, int | None, str | None, str | None, int | None, int | None, int | None, dict[str, int]]] = []
-            if dominant_clubs:
-                primary_club = next(iter(dominant_clubs))
+            tc_role_usage, tc_spid_usage, usage_as_of = _load_usage_priors(
+                conn, [*dominant_clubs, *dominant_nations], clean_mode
+            )
+            club_pool_map: dict[int, tuple[int, str, int | None, str | None, str | None, int | None, int | None, int | None, dict[str, int]]] = {}
+
+            def _add_pool_rows(sql: str, params: tuple[Any, ...]) -> None:
                 try:
-                    raw_pool = conn.execute(
-                        "SELECT c.spid, c.name, c.season_id, c.season_code, s.class_name, c.salary, c.ovr, c.rating_count, cd.positions"
-                        " FROM card c JOIN card_detail cd ON cd.spid = c.spid LEFT JOIN meta_season s ON s.season_id = c.season_id"
-                        " WHERE cd.clubs LIKE ? ORDER BY COALESCE(c.ovr, 0) DESC LIMIT 220",
-                        (f"%{primary_club}%",),
-                    ).fetchall()
-                    for r in raw_pool:
-                        club_pool.append((int(r[0]), str(r[1]), r[2], r[3], r[4], r[5], r[6], r[7], _parse_positions(r[8])))
+                    for r in conn.execute(sql, params).fetchall():
+                        sp_i = int(r[0])
+                        if sp_i not in club_pool_map:
+                            club_pool_map[sp_i] = (
+                                sp_i, str(r[1]), r[2], r[3], r[4], r[5], r[6], r[7], _parse_positions(r[8])
+                            )
                 except sqlite3.OperationalError:
-                    club_pool = []
+                    pass
+
+            for club_nm in sorted(dominant_clubs, key=lambda c: club_counts[c], reverse=True):
+                _add_pool_rows(
+                    "SELECT c.spid, c.name, c.season_id, c.season_code, s.class_name, c.salary, c.ovr, c.rating_count, cd.positions"
+                    " FROM card c JOIN card_detail cd ON cd.spid = c.spid LEFT JOIN meta_season s ON s.season_id = c.season_id"
+                    " WHERE cd.clubs LIKE ? ORDER BY COALESCE(c.ovr, 0) DESC LIMIT 600",
+                    (f"%{club_nm}%",),
+                )
+                _add_pool_rows(
+                    "SELECT c.spid, c.name, c.season_id, c.season_code, s.class_name, c.salary, c.ovr, c.rating_count, cd.positions"
+                    " FROM card c JOIN card_detail cd ON cd.spid = c.spid LEFT JOIN meta_season s ON s.season_id = c.season_id"
+                    " WHERE cd.clubs LIKE ? AND c.main_position = 'GK' ORDER BY COALESCE(c.ovr, 0) DESC LIMIT 60",
+                    (f"%{club_nm}%",),
+                )
+            for nat_nm in sorted(dominant_nations, key=lambda n: nation_counts[n], reverse=True):
+                _add_pool_rows(
+                    "SELECT c.spid, c.name, c.season_id, c.season_code, s.class_name, c.salary, c.ovr, c.rating_count, cd.positions"
+                    " FROM card c JOIN card_detail cd ON cd.spid = c.spid LEFT JOIN meta_season s ON s.season_id = c.season_id"
+                    " WHERE cd.nation = ? ORDER BY COALESCE(c.ovr, 0) DESC LIMIT 400",
+                    (nat_nm,),
+                )
+                _add_pool_rows(
+                    "SELECT c.spid, c.name, c.season_id, c.season_code, s.class_name, c.salary, c.ovr, c.rating_count, cd.positions"
+                    " FROM card c JOIN card_detail cd ON cd.spid = c.spid LEFT JOIN meta_season s ON s.season_id = c.season_id"
+                    " WHERE cd.nation = ? AND c.main_position = 'GK' ORDER BY COALESCE(c.ovr, 0) DESC LIMIT 50",
+                    (nat_nm,),
+                )
+            club_pool = list(club_pool_map.values())
+            pool_global_usage = _load_global_usage(conn, list(club_pool_map.keys()), usage_as_of, clean_mode)
 
             for idx, (item, prev_res) in enumerate(zip(raw_players, pass1_results)):
-                if prev_res.get("confidence") == "strong":
+                zero_corrob = (
+                    prev_res.get("tc_match", 0) == 0
+                    and prev_res.get("season_tier", 0) == 0
+                    and prev_res.get("sal_match", 0) == 0
+                )
+                bad_price_off_tc = prev_res.get("tc_match", 0) == 0 and prev_res.get("price_tier", 0) < 0
+                if prev_res.get("confidence") == "strong" and squad_ovr_offset == 4 and not zero_corrob and not bad_price_off_tc:
                     continue
                 has_name = bool(str(item.get("name") or "").strip())
                 if has_name:
@@ -3316,21 +4081,56 @@ def build_squad_from_screenshot(
                         salary_suspect=salary_suspect,
                         dominant_clubs=dominant_clubs,
                         dominant_nations=dominant_nations,
+                        ovr_offset=squad_ovr_offset,
+                        tc_role_usage=tc_role_usage,
+                        tc_spid_usage=tc_spid_usage,
+                        usage_as_of=usage_as_of,
+                        mode=clean_mode,
                     )
                     prev_card = prev_res.get("card")
-                    if prev_card is None or salary_suspect or prev_res.get("ambiguous"):
+                    if prev_card is None or salary_suspect or prev_res.get("ambiguous") or zero_corrob or bad_price_off_tc or squad_ovr_offset != 4:
                         if re_res.get("card") is not None:
                             pass1_results[idx] = re_res
-                    if pass1_results[idx].get("card") is None or (pass1_results[idx].get("name_tier", 0) == 0 and pass1_results[idx].get("season_tier", 0) == 0):
-                        rescued = _rescue_with_club_pool(conn, club_pool, item, salary_suspect=salary_suspect, live_cache=live_cache)
+                    cur = pass1_results[idx]
+                    cur_zero_corrob = cur.get("tc_match", 0) == 0 and cur.get("season_tier", 0) == 0 and cur.get("sal_match", 0) == 0
+                    cur_bad_price = cur.get("tc_match", 0) == 0 and cur.get("price_tier", 0) < 0
+                    if cur.get("card") is None or (cur.get("name_tier", 0) == 0 and cur.get("season_tier", 0) == 0) or cur_zero_corrob or cur_bad_price:
+                        rescued = _rescue_with_club_pool(
+                            conn,
+                            club_pool,
+                            item,
+                            salary_suspect=salary_suspect,
+                            live_cache=live_cache,
+                            ovr_offset=squad_ovr_offset,
+                            tc_role_usage=tc_role_usage,
+                            tc_spid_usage=tc_spid_usage,
+                            global_usage=pool_global_usage,
+                        )
                         if rescued and rescued.get("card"):
-                            pass1_results[idx] = rescued
-                elif dominant_clubs and club_pool:
-                    rescued = _rescue_with_club_pool(conn, club_pool, item, salary_suspect=salary_suspect, live_cache=live_cache)
+                            resc_strong = (
+                                rescued.get("sal_match", 0) == 1
+                                or rescued.get("season_tier", 0) >= 1
+                                or rescued.get("price_tier", 0) >= 1
+                            )
+                            if cur.get("card") is None or resc_strong:
+                                pass1_results[idx] = rescued
+                elif club_pool:
+                    rescued = _rescue_with_club_pool(
+                        conn,
+                        club_pool,
+                        item,
+                        salary_suspect=salary_suspect,
+                        live_cache=live_cache,
+                        ovr_offset=squad_ovr_offset,
+                        tc_role_usage=tc_role_usage,
+                        tc_spid_usage=tc_spid_usage,
+                        global_usage=pool_global_usage,
+                    )
                     if rescued and rescued.get("card"):
                         pass1_results[idx] = rescued
 
-    # Pass 3 (optional): live datacenter lookup OUTSIDE db_lock for up to 3 unmatched/missing-card slots
+    # Pass 3 (optional): live datacenter lookup OUTSIDE db_lock for unmatched/missing-salary slots
+    dom_club_keys = {_club_tag_key(c) for c in dominant_clubs if _club_tag_key(c)}
     if allow_live:
         live_left = 3
         for idx, (item, prev_res) in enumerate(zip(raw_players, pass1_results)):
@@ -3348,12 +4148,7 @@ def build_squad_from_screenshot(
             canon_sea = _canonical_season_for_live(season_q) if season_q else ""
             try:
                 hits = search_datacenter_live(
-                    conn,
-                    q=search_q,
-                    season=canon_sea,
-                    limit=6,
-                    db_lock=db_lock,
-                    live_cache=live_cache,
+                    conn, q=search_q, season=canon_sea, limit=6, db_lock=db_lock, live_cache=live_cache
                 )
                 if not hits and canon_sea:
                     hits = search_datacenter_live(conn, q=search_q, season="", limit=6, db_lock=db_lock, live_cache=live_cache)
@@ -3364,75 +4159,156 @@ def build_squad_from_screenshot(
                 spids = [int(h["sp_id"]) for h in hits if h.get("sp_id") is not None]
                 with (db_lock or nullcontext()):
                     enr_map = enrich_cards(conn, spids, live_cache=live_cache)
-                best_hit = enr_map.get(spids[0]) if spids else None
-                if best_hit:
+                if enr_map:
+                    ranked_spids = sorted(
+                        enr_map.keys(),
+                        key=lambda sp: _score_live_screenshot_candidate(
+                            enr_map[sp],
+                            item,
+                            conn=conn,
+                            dom_club_keys=dom_club_keys,
+                            dom_nations=dominant_nations,
+                            ovr_offset=squad_ovr_offset,
+                            salary_suspect=salary_suspect,
+                        ),
+                        reverse=True,
+                    )
+                    best_hit = enr_map[ranked_spids[0]]
+                    ext_sal = _parse_screenshot_int(item.get("salary"))
                     pass1_results[idx] = {
                         "card": best_hit,
-                        "ambiguous": len(spids) > 1,
-                        "candidates": [enr_map[sp] for sp in spids[:4] if sp in enr_map],
+                        "ambiguous": len(ranked_spids) > 1,
+                        "candidates": [enr_map[sp] for sp in ranked_spids[:4]],
                         "confidence": "live",
                         "name_tier": 1,
                         "season_tier": 1,
-                        "sal_match": 1 if best_hit.get("salary") == _parse_screenshot_int(item.get("salary")) else 0,
+                        "sal_match": 1 if (ext_sal is not None and best_hit.get("salary") == ext_sal) else 0,
+                        "tc_match": 1 if (dom_club_keys and ({_club_tag_key(c) for c in best_hit.get("clubs") or ()} & dom_club_keys)) else 0,
+                        "price_tier": 0,
+                        "base_ovr": best_hit.get("base_ovr"),
                     }
 
-    # Finalize squad state
+        # Populate live details (salary/OVR/price) for up to 4 matched meta_spid-only cards missing salary.
+        fill_left = 4
+        for idx, res in enumerate(pass1_results):
+            if fill_left <= 0:
+                break
+            c = res.get("card")
+            if c and c.get("salary") is None and c.get("sp_id") is not None:
+                fill_left -= 1
+                try:
+                    with (db_lock or nullcontext()):
+                        enr = enrich_cards(conn, [int(c["sp_id"])], live_cache=live_cache).get(int(c["sp_id"]))
+                    if enr:
+                        res["card"] = enr
+                except Exception:
+                    pass
+
+    # Global total_salary constraint: if 10 known salaries + 1 ambiguous slot exist, deduce exact salary.
+    ext_total_sal = _parse_screenshot_total_salary(parsed.get("total_salary"))
+    if ext_total_sal is not None and len(pass1_results) == 11:
+        amb_idxs = [i for i, r in enumerate(pass1_results) if r.get("ambiguous") and len(r.get("candidates") or []) > 1]
+        if len(amb_idxs) == 1:
+            t_idx = amb_idxs[0]
+            other_sals = [
+                pass1_results[i]["card"].get("salary")
+                for i in range(11)
+                if i != t_idx and pass1_results[i].get("card")
+            ]
+            if len(other_sals) == 10 and all(s is not None for s in other_sals):
+                needed = ext_total_sal - sum(int(s) for s in other_sals if s is not None)
+                if 5 <= needed <= 40:
+                    matching_cands = [c for c in pass1_results[t_idx]["candidates"] if c.get("salary") == needed]
+                    if matching_cands:
+                        pass1_results[t_idx]["card"] = matching_cands[0]
+                        pass1_results[t_idx]["sal_match"] = 1
+                        if len(matching_cands) == 1:
+                            pass1_results[t_idx]["ambiguous"] = False
+                            pass1_results[t_idx]["confidence"] = "strong"
+
+    # Resolve duplicate PIDs without wiping slots.
+    _resolve_duplicate_pids(pass1_results)
+
+    # Decide custom layout (Squad Maker) vs canonical SLOTS template.
+    outfield_with_coords = sum(
+        1
+        for p in raw_players
+        if str(p.get("pos") or "").strip().upper() != "GK"
+        and _parse_screenshot_coord(p.get("x")) is not None
+        and _parse_screenshot_coord(p.get("y")) is not None
+    )
+    extracted_roles = [str(p.get("pos") or "").strip().upper() for p in raw_players if str(p.get("pos") or "").strip().upper() in _PITCH_ZONE_BOUNDS]
+    template_roles = [str(t["slot"]).upper() for t in templates]
+    use_custom_layout = preserve_layout and (
+        outfield_with_coords >= 5
+        or (len(extracted_roles) >= 8 and Counter(extracted_roles) != Counter(template_roles))
+    )
+
     with (db_lock or nullcontext()):
-        slots = [{**tpl, "player": None} for tpl in templates]
+        if use_custom_layout:
+            slots, ambiguous, unmatched, matched_count, fm = _build_custom_screenshot_slots(
+                conn, raw_players, pass1_results, fm
+            )
+        else:
+            slots = [{**tpl, "player": None} for tpl in templates]
+            used_indices: set[int] = set()
+            matched_count = 0
+            ambiguous = []
+            unmatched = []
+
+            # Place GK-roled items first so outfield players can never steal GK.
+            ordered_pairs = sorted(
+                enumerate(zip(raw_players, pass1_results)),
+                key=lambda pair: (0 if str(pair[1][0].get("pos") or "").strip().upper() == "GK" else 1, pair[0]),
+            )
+            for _, (item, match_res) in ordered_pairs:
+                name = str(item.get("name") or "").strip()
+                pos = str(item.get("pos") or "").strip().upper()
+                card_info = match_res.get("card")
+                if not card_info:
+                    if name:
+                        unmatched.append(name)
+                    continue
+
+                role = pos or str(card_info.get("main_position") or "")
+                target_idx = _pick_partial_slot(slots, role, used_indices)
+                if target_idx is None:
+                    continue
+
+                ext_grade = _parse_screenshot_int(item.get("grade"))
+                grade = max(1, min(13, ext_grade)) if ext_grade is not None else _pick_default_grade(card_info)
+                tpl = slots[target_idx]
+                mat = materialize_card(card_info, grade=grade, slot_pos=tpl["slot"], code=tpl["code"])
+                slots[target_idx]["player"] = mat
+                used_indices.add(target_idx)
+                matched_count += 1
+
+                if match_res.get("ambiguous"):
+                    cands = []
+                    for c in (match_res.get("candidates") or [])[:4]:
+                        c_mat = materialize_card(c, grade=grade, slot_pos=tpl["slot"], code=tpl["code"])
+                        cands.append({
+                            "sp_id": c_mat["sp_id"],
+                            "name": c_mat["name"],
+                            "season": c_mat.get("season") or "",
+                            "season_img": c_mat.get("season_img"),
+                            "salary": c_mat.get("salary"),
+                            "ovr": c_mat.get("ovr"),
+                            "grade": grade,
+                            "price": c_mat.get("price"),
+                            "price_text": c_mat.get("price"),
+                            "player": c_mat,
+                        })
+                    if len(cands) > 1:
+                        ambiguous.append({
+                            "slot_index": target_idx,
+                            "slot": tpl["slot"],
+                            "chosen_spid": mat["sp_id"],
+                            "extracted": {"name": name or "(가려진 선수)", "season": item.get("season"), "salary": item.get("salary")},
+                            "candidates": cands,
+                        })
+
         subs = [{"index": i, "player": None} for i in range(BENCH_COUNT)]
-        used_indices: set[int] = set()
-        matched_count = 0
-        ambiguous: list[dict[str, Any]] = []
-        unmatched: list[str] = []
-
-        for item, match_res in zip(raw_players, pass1_results):
-            name = str(item.get("name") or "").strip()
-            pos = str(item.get("pos") or "").strip().upper()
-            card_info = match_res.get("card")
-            if not card_info:
-                if name:
-                    unmatched.append(name)
-                continue
-
-            role = pos or str(card_info.get("main_position") or "")
-            target_idx = _pick_partial_slot(slots, role, used_indices)
-            if target_idx is None:
-                continue
-
-            ext_grade = _parse_screenshot_int(item.get("grade"))
-            grade = max(1, min(13, ext_grade)) if ext_grade is not None else _pick_default_grade(card_info)
-            tpl = slots[target_idx]
-            _clear_duplicate_pid(slots, subs, int(card_info["pid"]), keep_starter_idx=target_idx)
-            mat = materialize_card(card_info, grade=grade, slot_pos=tpl["slot"], code=tpl["code"])
-            slots[target_idx]["player"] = mat
-            used_indices.add(target_idx)
-            matched_count += 1
-
-            if match_res.get("ambiguous"):
-                cands = []
-                for c in match_res.get("candidates") or []:
-                    c_mat = materialize_card(c, grade=grade, slot_pos=tpl["slot"], code=tpl["code"])
-                    cands.append({
-                        "sp_id": c_mat["sp_id"],
-                        "name": c_mat["name"],
-                        "season": c_mat.get("season") or "",
-                        "season_img": c_mat.get("season_img"),
-                        "salary": c_mat.get("salary"),
-                        "ovr": c_mat.get("ovr"),
-                        "grade": grade,
-                        "price": c_mat.get("price"),
-                        "price_text": c_mat.get("price"),
-                        "player": c_mat,
-                    })
-                if len(cands) > 1:
-                    ambiguous.append({
-                        "slot_index": target_idx,
-                        "slot": tpl["slot"],
-                        "chosen_spid": mat["sp_id"],
-                        "extracted": {"name": name or "(가려진 선수)", "season": item.get("season"), "salary": item.get("salary")},
-                        "candidates": cands,
-                    })
-
         final_state = _finalize_state(
             conn,
             title="스크린샷 스쿼드",

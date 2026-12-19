@@ -2206,7 +2206,9 @@ function mention(bubble, vc = null, players = []) {
 function dropTeam() {
   if (!team) return;
   if (sessionId) fetch("/api/team?session_id=" + encodeURIComponent(sessionId), { method: "DELETE", headers: headers() }).catch(() => {});
-  team = null; showTeam(); $("msg").focus();
+  team = null; showTeam();
+  document.querySelector("#log .ss-amb-card")?.remove();
+  $("msg").focus();
 }
 $("msg").addEventListener("input", () => {
   const v = $("msg").value;
@@ -2379,9 +2381,13 @@ function encodeScreenshotCanvas(img, cropNorm = null, maxSide = 1920) {
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";
   ctx.drawImage(img, sx, sy, sw, sh, 0, 0, dw, dh);
-  sharpenScreenshotCanvas(ctx, dw, dh, 0.32);
-  let dataUrl = canvas.toDataURL("image/jpeg", 0.88);
-  if (dataUrl.length > 2_800_000) dataUrl = canvas.toDataURL("image/jpeg", 0.76);
+  sharpenScreenshotCanvas(ctx, dw, dh, 0.24);
+  let dataUrl = canvas.toDataURL("image/webp", 0.94);
+  if (!dataUrl.startsWith("data:image/webp") || dataUrl.length > 2_600_000) {
+    const pngUrl = canvas.toDataURL("image/png");
+    dataUrl = pngUrl.length <= 2_600_000 ? pngUrl : canvas.toDataURL("image/jpeg", 0.9);
+  }
+  if (dataUrl.length > 2_800_000) dataUrl = canvas.toDataURL("image/jpeg", 0.8);
   return dataUrl;
 }
 
@@ -2463,6 +2469,96 @@ $("ss-box").addEventListener("keydown", (ev) => {
   if (ev.key === "Escape") { ev.stopPropagation(); closeScreenshotBox(); }
 });
 
+function addScreenshotAmbiguousCard(ambiguous, unmatched = []) {
+  document.querySelector("#log .ss-amb-card")?.remove();
+  if (!Array.isArray(ambiguous) || !ambiguous.length) return;
+  const list = el("div", { class: "ss-amb-list" });
+  const errEl = el("div", { class: "ss-amb-err", role: "alert" });
+  for (const amb of ambiguous) {
+    const candsWrap = el("div", { class: "ss-amb-cands" });
+    let activeSpid = amb.chosen_spid;
+    const btns = [];
+    const syncBtns = () => {
+      for (const [spid, b] of btns) b.classList.toggle("is-active", spid === activeSpid);
+    };
+    for (const cand of amb.candidates || []) {
+      const sImg = cand.season_img ? el("img", { class: "ss-amb-simg", src: cand.season_img, alt: cand.season || "" }) : null;
+      const lbl = [cand.season || "", cand.salary != null ? `급여 ${cand.salary}` : null, cand.price_text || cand.price || null].filter(Boolean).join(" · ");
+      const btn = el("button", { type: "button", class: "ss-amb-cand" }, sImg, el("span", { text: lbl || cand.name }));
+      btn.addEventListener("click", async () => {
+        if (btn.disabled || !sessionId) return;
+        recordFeature("squad_screenshot_pick");
+        errEl.textContent = "";
+        const prevActive = activeSpid;
+        const prevView = team?.view || null;
+        activeSpid = cand.sp_id;
+        syncBtns();
+        btn.disabled = true;
+        try {
+          const res = await fetch("/api/team/screenshot-pick", {
+            method: "POST",
+            headers: { ...headers(), ...adminHeader() },
+            body: JSON.stringify({
+              session_id: sessionId,
+              slot_index: amb.slot_index,
+              sp_id: cand.sp_id,
+              grade: cand.grade || 8,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            activeSpid = prevActive;
+            syncBtns();
+            errEl.textContent = data.detail || "선수를 바꾸지 못했어요.";
+            return;
+          }
+          if (data.view) {
+            if (team) {
+              team = { ...team, view: data.view, label: data.label || team.label };
+              showTeam();
+            }
+            if (prevView && shownSquad === prevView) showSquad(data.view);
+          }
+        } catch {
+          activeSpid = prevActive;
+          syncBtns();
+          errEl.textContent = "연결이 끊겨 선수를 바꾸지 못했어요.";
+        } finally {
+          btn.disabled = false;
+        }
+      });
+      btns.push([cand.sp_id, btn]);
+      candsWrap.append(btn);
+    }
+    syncBtns();
+    list.append(el("div", { class: "ss-amb-row" },
+      el("div", { class: "ss-amb-head" },
+        el("span", { class: "ss-amb-slot", text: amb.slot }),
+        el("strong", { text: amb.extracted?.name || amb.candidates?.[0]?.name || "" })),
+      candsWrap));
+  }
+  const close = () => card.remove();
+  const dismissBtn = el("button", { type: "button", class: "ss-amb-x", ariaLabel: "닫기", text: "✕" });
+  dismissBtn.addEventListener("click", close);
+  const doneBtn = el("button", { type: "button", class: "ss-amb-done", text: "확인 완료" });
+  doneBtn.addEventListener("click", close);
+  const missNote = Array.isArray(unmatched) && unmatched.length
+    ? el("p", { class: "ss-amb-miss", text: `인식하지 못한 선수: ${unmatched.join(", ")}` })
+    : null;
+  const card = el("div", { class: "ss-amb-card", role: "region", ariaLabel: "헷갈리는 선수 확인" },
+    el("div", { class: "ss-amb-top" },
+      el("div", { class: "ss-amb-titles" },
+        el("strong", { text: `헷갈리는 선수 확인 (${ambiguous.length}자리)` }),
+        el("span", { text: "가장 유력한 카드로 먼저 첨부했어요. 다르면 눌러서 바로 바꿀 수 있어요." })),
+      dismissBtn),
+    list,
+    missNote,
+    errEl,
+    el("div", { class: "ss-amb-foot" }, doneBtn));
+  appendChatMessage(card);
+  $("log").scrollTop = $("log").scrollHeight;
+}
+
 $("ss-ok").addEventListener("click", async () => {
   if (!ssImg || ssBusy) return;
   ssBusy = true;
@@ -2506,6 +2602,12 @@ $("ss-ok").addEventListener("click", async () => {
     showTeam();
     ssBusy = false;
     closeScreenshotBox();
+    if (data.ambiguous?.length) {
+      addScreenshotAmbiguousCard(data.ambiguous, data.unmatched);
+    } else if (data.unmatched?.length) {
+      appendChatMessage(el("div", { class: "msg note", text: `스크린샷에서 인식하지 못한 선수: ${data.unmatched.join(", ")}` }));
+      $("log").scrollTop = $("log").scrollHeight;
+    }
   } catch {
     recordFeature("squad_screenshot_fail");
     ssDrop.reset();

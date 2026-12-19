@@ -939,6 +939,34 @@
   .ss-ok { padding: 7px 14px; font-size: 12.5px; font-weight: 700; border-radius: 9px;
            background: var(--text); color: var(--on-text); border: 0; flex: none; margin-left: auto; }
   .ss-ok:disabled { opacity: .45; cursor: default; }
+  /* 메인 챗봇 스크린샷 첨부 헷갈리는 선수 1클릭 확정 카드 */
+  .ss-amb-card { align-self: stretch; background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+                 padding: 12px 13px; display: flex; flex-direction: column; gap: 10px; animation: quiz-in .3s ease-out; }
+  .ss-amb-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+  .ss-amb-titles { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .ss-amb-titles strong { font-size: 13.5px; font-weight: 700; color: var(--text); }
+  .ss-amb-titles span { font-size: 12px; color: var(--muted); }
+  .ss-amb-x { flex: none; width: 26px; height: 26px; padding: 0; border-radius: 8px; border: 1px solid transparent;
+              background: none; color: var(--muted); font-size: 12px; display: grid; place-items: center; }
+  @media (hover: hover) { .ss-amb-x:hover { color: var(--text); border-color: var(--line); opacity: 1; } }
+  .ss-amb-list { display: flex; flex-direction: column; gap: 9px; }
+  .ss-amb-row { display: flex; flex-direction: column; gap: 5px; }
+  .ss-amb-head { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text); }
+  .ss-amb-slot { padding: 1px 6px; border-radius: 5px; background: var(--panel-strong); border: 1px solid var(--line-strong);
+                 color: var(--text); font-size: 11px; font-weight: 700; }
+  .ss-amb-cands { display: flex; flex-wrap: wrap; gap: 6px; }
+  .ss-amb-cand { display: inline-flex; align-items: center; gap: 5px; padding: 5px 9px; border-radius: 8px;
+                 border: 1px solid var(--line-strong); background: var(--panel-strong); color: var(--text);
+                 font-size: 12px; font-weight: 600; transition: background .15s, border-color .15s, color .15s; }
+  .ss-amb-cand.is-active { background: var(--text); color: var(--on-text); border-color: var(--text); }
+  .ss-amb-cand:disabled { opacity: .6; cursor: wait; }
+  .ss-amb-simg { width: 16px; height: 16px; object-fit: contain; flex: none; }
+  .ss-amb-miss { margin: 0; font-size: 12px; color: var(--muted); }
+  .ss-amb-err { font-size: 12px; color: var(--loss); }
+  .ss-amb-err:empty { display: none; }
+  .ss-amb-foot { display: flex; justify-content: flex-end; }
+  .ss-amb-done { padding: 6px 14px; border-radius: 9px; border: 0; background: var(--text); color: var(--on-text);
+                 font-size: 12.5px; font-weight: 600; }
   .team-mode .rubber-segment { border-radius: 999px; --rs-thumb-radius: 999px; }
   .team-mode .rubber-segment__item { padding: 3px 9px; font-size: 12px; }
   #team-box .field { position: relative; }

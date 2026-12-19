@@ -3004,9 +3004,13 @@ export function mountSquadMakerView(container, deps) {
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(img, sx, sy, sw, sh, 0, 0, dw, dh);
-    sharpenCanvas(ctx, dw, dh, 0.32);
-    let dataUrl = canvas.toDataURL("image/jpeg", 0.88);
-    if (dataUrl.length > 2_800_000) dataUrl = canvas.toDataURL("image/jpeg", 0.76);
+    sharpenCanvas(ctx, dw, dh, 0.24);
+    let dataUrl = canvas.toDataURL("image/webp", 0.94);
+    if (!dataUrl.startsWith("data:image/webp") || dataUrl.length > 2_600_000) {
+      const pngUrl = canvas.toDataURL("image/png");
+      dataUrl = pngUrl.length <= 2_600_000 ? pngUrl : canvas.toDataURL("image/jpeg", 0.9);
+    }
+    if (dataUrl.length > 2_800_000) dataUrl = canvas.toDataURL("image/jpeg", 0.8);
     return dataUrl;
   }
 
