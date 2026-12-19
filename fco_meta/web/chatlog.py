@@ -1,6 +1,7 @@
 """Chat log for the admin page: one record per /api/chat question (time, question, outcome, error, tools,
 model, duration), and per question its details — what /trace shows (route, thoughts, tools, results, times) and the
-answer — kept for DETAIL_DAYS. A detail the admin saves is kept for good (saved/<id>.json) until unsaved.
+answer. Summary logs, feature usage logs, and details are kept for DETAIL_DAYS (7 days) and auto-deleted afterwards.
+A detail the admin saves is kept for good (saved/<id>.json) until unsaved.
 
 Render's disk is not kept across sleeps and deploys, so records are kept in memory and written to the private
 Hugging Face dataset now and then (logs/YYYY-MM-DD/HHMMSS-xxxx.jsonl, a new file each time — nothing is
@@ -28,7 +29,8 @@ log = logging.getLogger(__name__)
 FLUSH_EVERY = 600.0  # 초: 이만큼마다 모아 둔 기록을 데이터셋에 올린다 (서버가 꺼질 때도)
 MAX_PENDING = 2000  # 올리지 못한 기록을 이 이상 쌓지 않는다 (오래된 것부터 버림)
 RECENT = 300  # 관리자 페이지에 보여 줄 최근 기록 수
-DETAIL_DAYS = 7  # 질문마다의 trace·답변을 이만큼만 둔다 (지난 날짜 폴더는 저장소에서 지운다, 저장한 것은 빼고)
+DETAIL_DAYS = 7  # logs·details·features 모두 이만큼만 둔다 (지난 날짜 폴더는 저장소에서 지운다, saved/는 빼고)
+LOG_DAYS = DETAIL_DAYS
 # 결과 종류: ok 답함 · cached 캐시된 답 · busy 혼잡 안내(모델·서버 오류) · limited 질문 수 제한 · cancelled 사용자가 정지
 # · compare /compare (칸별 모델·시간·도구·답은 panes). 비교에서 고른 답은 compare_pick 기록으로 따로 남아 그 비교의 chosen이 된다
 # · blocked 범위 밖·프롬프트 공격이라 모델 없이 거절 (Jev 판단, route에 이유)
@@ -252,7 +254,9 @@ class ChatLog:
         today = now.strftime("%Y-%m-%d")
         if self.cleaned != today:
             try:
-                self.store.delete_before("details", self._detail_since().strftime("%Y-%m-%d"))
+                cutoff = self._detail_since().strftime("%Y-%m-%d")
+                for folder in ("details", "logs", "features"):
+                    self.store.delete_before(folder, cutoff)
                 for folder in ("logs", "details", "features"):  # 지난 날짜는 파일 하나로 (관리자 페이지가 받을 파일 수를 줄인다)
                     self.store.compact(folder, today)
                 self.cleaned = today

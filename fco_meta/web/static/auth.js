@@ -3,8 +3,17 @@
 // 토큰은 이 기기 localStorage에 두고 서버 요청에 Authorization으로 붙인다. 권한(user_roles)은 서버와 Supabase(행 단위 보안)가 막는다.
 const KEY = "fclm-auth";
 let cfg = null; // { url, anon_key }
-let sess = null; // { access_token, refresh_token, expires_at(초), user: { id, name } }
-try { sess = JSON.parse(localStorage.getItem(KEY) || "null"); } catch {}
+let sess = null; // { access_token, refresh_token, expires_at(초), user: { id, name, email, provider, since } }
+let refreshing = null;
+
+function readStored() {
+  try { sess = JSON.parse(localStorage.getItem(KEY) || "null"); } catch {}
+  return sess;
+}
+readStored();
+window.addEventListener("storage", (ev) => {
+  if (ev.key === KEY || ev.key === null) readStored();
+});
 
 const store = (s) => { sess = s; try { s ? localStorage.setItem(KEY, JSON.stringify(s)) : localStorage.removeItem(KEY); } catch {} };
 const nowSec = () => Math.floor(Date.now() / 1000);
@@ -21,19 +30,41 @@ async function gotrue(path, { headers, ...opts } = {}) {
 
 const userOf = (u) => {
   const m = u?.user_metadata || {};
-  return { id: u.id, name: m.name || m.full_name || m.nickname || m.preferred_username || u.email || "회원" };
+  return { id: u.id, name: m.name || m.full_name || m.nickname || m.preferred_username || u.email || "회원",
+           email: u.email || "", provider: u.app_metadata?.provider || "", since: u.created_at || "" };
 };
 
-async function refresh() {
+async function doRefresh(force = false) {
+  const cur = readStored();
+  if (!cfg || !cur || !cur.refresh_token || (!force && cur.expires_at - 300 >= nowSec())) return;
   try {
-    const d = await gotrue("token?grant_type=refresh_token", { method: "POST", body: JSON.stringify({ refresh_token: sess.refresh_token }) });
+    const d = await gotrue("token?grant_type=refresh_token", { method: "POST", body: JSON.stringify({ refresh_token: cur.refresh_token }) });
     store({ access_token: d.access_token, refresh_token: d.refresh_token, expires_at: d.expires_at || nowSec() + d.expires_in, user: userOf(d.user) });
   } catch (e) {
-    if (e.status >= 400 && e.status < 500) store(null); // 만료·취소된 로그인 → 로그아웃 (네트워크 오류면 다음에 다시)
+    if (e.status >= 400 && e.status < 500) {
+      const latest = readStored();
+      if (!latest || latest.refresh_token === cur.refresh_token) store(null); // 만료·취소된 로그인 → 로그아웃 (다른 탭이 먼저 갈아 끼웠으면 유지)
+    }
   }
 }
+function refresh(force = false) {
+  if (refreshing) return refreshing;
+  const run = typeof navigator !== "undefined" && navigator.locks?.request
+    ? navigator.locks.request("fclm-auth-refresh", () => doRefresh(force))
+    : doRefresh(force);
+  refreshing = Promise.resolve(run).finally(() => { refreshing = null; });
+  return refreshing;
+}
+// 서버가 토큰을 거절했을 때(401): 만료 전이라도 새 토큰을 받아 본다. 리프레시 토큰까지 거절되면 로그아웃 (네트워크 오류면 그대로 둔다)
+export async function recheckAuth() {
+  await refresh(true);
+  return authUser();
+}
 // 토큰은 1시간짜리: 만료 5분 전부터 새로 받는다 (요청 헤더는 동기라 미리 갈아 둔다)
-const keepFresh = () => { if (cfg && sess && sess.expires_at - 300 < nowSec()) return refresh(); };
+const keepFresh = () => {
+  const cur = readStored();
+  if (cfg && cur && cur.expires_at - 300 < nowSec()) return refresh();
+};
 
 // 첫 화면에서 한 번: 로그인 설정을 받고, 로그인에서 막 돌아왔으면 주소의 토큰을 저장한다. /api/beta 응답을 돌려준다
 export async function initAuth() {

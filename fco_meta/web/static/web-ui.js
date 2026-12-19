@@ -15,7 +15,7 @@ import { mountFileDrop } from "/static/file-drop.js";
 import { mountSquadValueFilter, formatSvRange } from "/static/range-slider.js";
 import { mountSidebar } from "/static/sidebar.js";
 import { createSessionStore, formatRelativeTime, sessionDateBucket, sessionPreview } from "/static/chat-sessions.js";
-import { initAuth, authHeader, authUser, login, logout, remoteSessions } from "/static/auth.js";
+import { initAuth, authHeader, authUser, login, logout, recheckAuth, remoteSessions } from "/static/auth.js";
 import { mountRecordView } from "/static/record-view.js";
 import { mountToolsView } from "/static/tools-view.js";
 import { mountEfficiencyView } from "/static/efficiency-view.js";
@@ -1814,10 +1814,29 @@ function reportVisit(path, ref = "") {
   reportedVisits.add(norm);
   fetch("/api/visit", { method: "POST", keepalive: true, headers: { ...headers(), ...adminHeader() }, body: JSON.stringify({ path: norm, ref }) }).catch(() => {}); // 방문 통계 (IP·UA는 서버가 해시로만)
 }
-reportVisit(location.pathname, document.referrer);
+function syncAccountUI() {
+  const user = authUser();
+  const label = user ? user.name : "로그인";
+  $("account-wrap").hidden = !beta;
+  $("account-link").textContent = label;
+  const mobileAcc = $("mobile-acc");
+  if (mobileAcc) {
+    mobileAcc.hidden = !beta;
+    mobileAcc.setAttribute("aria-label", user ? `${label} 계정` : "로그인");
+    const mLabel = $("mobile-acc-label");
+    if (mLabel) mLabel.textContent = label;
+  }
+  sidebar?.setAccount(beta ? label : null);
+}
 // 계정 창: 로그아웃 상태면 안내 + 구글·카카오 버튼, 로그인 상태면 이름 + 로그아웃
-function askLogin(note = "") {
-  const dialog = $("login-dialog"), user = authUser();
+function askLogin(note = "", checked = false) {
+  const dialog = $("login-dialog");
+  const user = authUser();
+  if (user && !note) return openAccount(); // 로그인한 사람이 내 이름을 누르면 계정 창
+  if (user && !checked) { // 로그인했는데 서버가 401로 거절 → 토큰을 새로 받아 본다 (리프레시도 거절되면 로그아웃돼 로그인 버튼이 보인다)
+    recheckAuth().then((u) => { syncAccountUI(); askLogin(u ? "로그인을 다시 확인했어요. 한 번 더 시도해 주세요." : note, true); });
+    return;
+  }
   $("login-note").textContent = note;
   $("login-title").textContent = user ? `${user.name}님으로 로그인했어요` : "로그인";
   $("login-out").hidden = !!user;
@@ -1828,17 +1847,67 @@ function askLogin(note = "") {
   const stop = $("login-dither").offsetWidth ? mountDither($("login-dither")) : () => {}; // 모바일은 그림 패널이 숨어 있어 안 돌린다
   dialog.addEventListener("close", stop, { once: true });
 }
+// 로그인한 뒤의 계정 창: 이름·이메일·로그인 방식, 오늘 남은 질문·저장된 대화 수, 대화 기록·관리자 페이지, 로그아웃
+const PROVIDER_NAME = { google: "Google", kakao: "카카오" };
+function openAccount() {
+  const dialog = $("account-dialog"), user = authUser();
+  if (!user) return askLogin();
+  $("acc-name").textContent = user.name;
+  $("acc-email").textContent = user.email && user.email !== user.name ? user.email : "";
+  const prov = $("acc-provider");
+  prov.textContent = PROVIDER_NAME[user.provider] ? `${PROVIDER_NAME[user.provider]} 로그인` : "";
+  prov.classList.toggle("kakao", user.provider === "kakao");
+  const since = user.since && new Date(user.since);
+  $("acc-since").textContent = since && !isNaN(since) ? `${since.getFullYear()}년 ${since.getMonth() + 1}월부터 함께했어요` : "";
+  $("acc-saved").innerHTML = `${mainSessions.list().length}<small> 개</small>`;
+  $("acc-left").textContent = "–";
+  $("acc-reset").textContent = "";
+  fetch("/api/account", { headers: authHeader() }).then((r) => {
+    if (r.status === 401) {
+      if (dialog.open) dialog.close();
+      askLogin("로그인이 만료됐어요. 다시 로그인해 주세요.");
+      return null;
+    }
+    return r.ok ? r.json() : null;
+  }).then((d) => {
+    if (!d) return;
+    $("acc-plan").textContent = (d.plan || "free").toUpperCase();
+    $("acc-left").innerHTML = d.questions_left == null ? "무제한" : `${d.questions_left}<small> / ${d.per_day}회</small>`;
+    if (d.questions_left != null) $("acc-reset").textContent = untilKstMidnight();
+    $("acc-admin-badge").hidden = !d.admin;
+    $("acc-admin").hidden = !d.admin;
+  }).catch(() => {});
+  if (!dialog.open) dialog.showModal();
+}
+// 하루 질문 수는 한국 시간 자정에 다시 채워진다 → "6시간 뒤 초기화" / "40분 뒤 초기화"
+function untilKstMidnight() {
+  const day = 86_400_000, kst = (Date.now() + 9 * 3_600_000) % day, left = day - kst;
+  return left >= 3_600_000 ? `${Math.floor(left / 3_600_000)}시간 뒤 초기화` : `${Math.max(1, Math.ceil(left / 60_000))}분 뒤 초기화`;
+}
+$("acc-close").addEventListener("click", () => $("account-dialog").close());
+$("account-dialog").addEventListener("click", (ev) => { if (ev.target === ev.currentTarget) ev.currentTarget.close(); }); // 바깥(배경) 누르면 닫기
+$("acc-logout").addEventListener("click", () => logout());
+$("acc-history").addEventListener("click", () => {
+  $("account-dialog").close();
+  setNavView("home");
+  setSessDrawer(true);
+});
 $("login-cancel").addEventListener("click", () => $("login-dialog").close());
 $("login-logout").addEventListener("click", () => logout());
 for (const b of document.querySelectorAll("[data-login]")) b.addEventListener("click", () => login(b.dataset.login));
 $("account-link").addEventListener("click", (ev) => { ev.preventDefault(); askLogin(); });
+$("mobile-acc")?.addEventListener("click", () => askLogin());
 const authReady = initAuth().then((b) => {
   beta = !!b.login;
   mainSessions = sessionStore();
-  $("account-wrap").hidden = !beta;
-  $("account-link").textContent = authUser() ? authUser().name : "로그인";
-  sidebar?.setAccount(beta ? authUser()?.name || "로그인" : null);
-  if (b.loginError) askLogin(b.loginError);
+  syncAccountUI();
+  reportVisit(location.pathname, document.referrer);
+  if (b.loginError) askLogin(b.loginError, true); // 로그인 실패 안내 (예전 로그인은 그대로)
+  if (beta && !authUser()) { // 로그인 전용 기능의 입구를 보여 준다 (누르면 로그인 창)
+    refreshScreenshotMenus();
+    $("chat-sess-bar").hidden = false;
+    $("chat").classList.add("has-sessions");
+  }
 });
 // 답을 기다리는 동안 보내기 버튼은 정지 버튼이 되고, 누르면 그 요청을 취소한다
 let inflight = null;
@@ -2580,16 +2649,19 @@ $("msg").addEventListener("input", () => {
 $("msg").addEventListener("input", updateSendButton);
 let screenshotEnabled = false;
 const screenshotListeners = new Set();
+// 비로그인: 로그인하면 쓸 수 있는 기능도 메뉴엔 보이고, 누르면 로그인 창을 띄운다
+const screenshotLocked = () => !screenshotEnabled && beta && !authUser();
+const askScreenshotLogin = () => askLogin("스크린샷으로 스쿼드 가져오기는 로그인하면 쓸 수 있어요.");
 const buildMainGooActions = () => {
   const actions = [
     { mark: "@", label: "구단주명으로 스쿼드 가져오기", run: () => openTeamBox("@") },
     { mark: "#", label: "스쿼드 피드 ID로 스쿼드 가져오기", run: () => openTeamBox("#") },
   ];
-  if (screenshotEnabled) {
+  if (screenshotEnabled || screenshotLocked()) {
     actions.push({
       mark: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block;margin:auto"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.5"/><path d="m21 16-5-5-4 4-2-2-7 7"/></svg>',
       label: "스크린샷으로 스쿼드 가져오기",
-      run: () => openScreenshotBox(),
+      run: () => (screenshotLocked() ? askScreenshotLogin() : openScreenshotBox()),
     });
   }
   // 메뉴는 + 위로 쌓이므로 마지막 항목이 맨 위: 화면 연결을 맨 위, 그 아래 스쿼드 가져오기들
@@ -2598,7 +2670,12 @@ const buildMainGooActions = () => {
 };
 // 입력창의 + (구 메뉴): @·#·>를 몰라도 팀·화면 연결을 찾을 수 있게
 let gooMenu = mountGooMenu($("goo"), buildMainGooActions());
-$("sess-list-btn")?.addEventListener("click", () => setSessDrawer(!sessDrawerOpen));
+function refreshScreenshotMenus() {
+  gooMenu.destroy();
+  gooMenu = mountGooMenu($("goo"), buildMainGooActions());
+  for (const fn of screenshotListeners) fn(true);
+}
+$("sess-list-btn")?.addEventListener("click", () => (sessionsEnabled ? setSessDrawer(!sessDrawerOpen) : askLogin("대화 기록 저장은 로그인하면 쓸 수 있어요.")));
 $("sess-close-btn")?.addEventListener("click", () => setSessDrawer(false));
 $("chat-sess-scrim")?.addEventListener("click", () => setSessDrawer(false));
 $("sess-drawer-new")?.addEventListener("click", () => startNewSession());
@@ -2643,17 +2720,29 @@ authReady.then(() => fetch("/api/meta", { headers: { ...adminHeader(), ...authHe
   .then(async (d) => {
     if (d?.screenshot_enabled && !screenshotEnabled) {
       screenshotEnabled = true;
-      gooMenu.destroy();
-      gooMenu = mountGooMenu($("goo"), buildMainGooActions());
-      for (const fn of screenshotListeners) fn(true);
+      refreshScreenshotMenus();
     }
     if (d?.sessions_enabled && !sessionsEnabled) {
       sessionsEnabled = true;
       $("chat-sess-bar").hidden = false;
       $("chat-sess-layer").hidden = false;
       $("chat").classList.add("has-sessions");
+      const pullStartedAt = Date.now();
       const pulled = await remoteSessions.pull(30).catch(() => null); // 회원: 다른 기기에서 쓴 대화까지 (실패하면 이 기기의 사본)
-      if (pulled) mainSessions.replaceAll(pulled);
+      if (Array.isArray(pulled)) {
+        const merged = new Map();
+        for (const s of pulled) {
+          if (s && typeof s.id === "string" && Array.isArray(s.turns)) merged.set(s.id, s);
+        }
+        for (const loc of mainSessions.list()) {
+          if (merged.has(loc.id)) {
+            if ((loc.updatedAt || 0) > (merged.get(loc.id).updatedAt || 0)) merged.set(loc.id, loc);
+          } else if ((loc.updatedAt || 0) >= pullStartedAt || (activeSessionId && loc.id === activeSessionId)) {
+            merged.set(loc.id, loc);
+          }
+        }
+        mainSessions.replaceAll([...merged.values()]);
+      }
       const lastId = mainSessions.getActiveId();
       const saved = lastId ? mainSessions.get(lastId) : null;
       if (saved && saved.turns?.length && !$("log").childElementCount && !inflight) {
@@ -3171,6 +3260,11 @@ async function sessionCommand(name) {
     const res = await fetch("/api/chat", { method: "POST", headers: headers(),
                                            body: JSON.stringify({ message: name, session_id: sessionId }) });
     if (res.status === 404) return invalidCommand(); // 로그인하지 않았거나, /labs는 웹 조사를 쓸 수 없는 서버면 없는 명령어
+    if (res.status === 401) {
+      const d = await res.json().catch(() => ({}));
+      if (beta) askLogin(typeof d.detail === "string" ? d.detail : "로그인하면 쓸 수 있어요.");
+      return;
+    }
     let text = "";
     for (const line of (await res.text()).split("\n")) {
       if (!line) continue;
@@ -3492,6 +3586,9 @@ function loadSquadMaker() {
       TRAIT_ICON,
       betaHeaders: authHeader,
       isScreenshotEnabled: () => screenshotEnabled,
+      screenshotLocked,
+      askScreenshotLogin,
+      onAuthRequired: (msg) => { if (beta) askLogin(msg || "로그인하면 계속 쓸 수 있어요."); },
       onScreenshotAccessChange: (fn) => { screenshotListeners.add(fn); if (screenshotEnabled) fn(true); },
       sendToMainChat: (sqView) => {
         setNavView("home");

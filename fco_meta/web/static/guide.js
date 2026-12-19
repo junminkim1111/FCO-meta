@@ -422,7 +422,7 @@ document.body.append(html(`<footer class="foot">
     FC온라인 데이터센터의 공개 정보를 기반으로 제공됩니다. FCLM은 NEXON 및 EA SPORTS와 공식적으로 관련이 없습니다.
     게임 관련 상표, 이미지, 선수 정보 및 저작권은 EA SPORTS 및 NEXON에 있습니다.</p>
   <p>질문은 AI 모델(DeepSeek·OpenAI)로 처리되며 서비스 개선을 위해 기록됩니다.</p>
-  <p class="contact">버그 / 문의사항
+  <p class="contact"><a href="/privacy" style="color: inherit">개인정보 처리방침</a><span aria-hidden="true">·</span>버그 / 문의사항
     <a href="https://open.kakao.com/o/s3axuDWi" target="_blank" rel="noopener noreferrer" aria-label="카카오톡 오픈채팅으로 문의하기" title="카카오톡 오픈채팅">
       <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><rect width="24" height="24" rx="6" fill="#FEE500"/>
         <path fill="#191919" d="M12 5.5c-3.9 0-7 2.4-7 5.4 0 1.9 1.3 3.6 3.2 4.6l-.7 2.5c-.1.3.2.5.4.3l3-2c.4 0 .7.1 1.1.1 3.9 0 7-2.4 7-5.5S15.9 5.5 12 5.5z"/></svg></a>

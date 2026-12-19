@@ -173,6 +173,11 @@ class RateLimit:
                 self.keys[k] = self.keys.get(k, 0) + n
                 self.total += n
 
+    def used(self, key: str) -> int:
+        """Today's (KST) questions counted for `key`, without counting one."""
+        with self.lock:
+            return self.keys.get(key, 0) if self.day == datetime.fromtimestamp(self.now(), KST).date() else 0
+
     def check(self, who: str, key: str | None = None, key_per_day: int = 0, trial_per_day: int = 0) -> str | None:
         """Counts one question; returns why it is refused instead (nothing is counted then).
         With a beta `key` the day's limit is the key's (key_per_day) instead of the visitor's; the per-minute limit stays per IP.
@@ -256,7 +261,7 @@ class Accounts:
         return found
 
 
-VISIT_PATHS = {"/", *SPA_PATHS, "/guide", "/send", "/changelog", *(f"/guide/{t}" for t in GUIDE_TOPICS)}
+VISIT_PATHS = {"/", *SPA_PATHS, "/guide", "/send", "/changelog", "/privacy", *(f"/guide/{t}" for t in GUIDE_TOPICS)}
 VISIT_DEDUPE = 1800  # 초: 같은 방문자·페이지는 이만큼에 한 번만 기록
 MOBILE_UA = re.compile(r"Mobi|Android|iPhone|iPad", re.I)
 
@@ -1318,7 +1323,7 @@ def create_app(
 
     @app.api_route("/sitemap.xml", methods=["GET", "HEAD"], include_in_schema=False)
     def sitemap() -> Response:
-        urls = "".join(f"  <url>\n    <loc>{SITE}{p}</loc>\n  </url>\n" for p in ("/", *SPA_PATHS, "/guide", *(f"/guide/{t}" for t in GUIDE_TOPICS)))
+        urls = "".join(f"  <url>\n    <loc>{SITE}{p}</loc>\n  </url>\n" for p in ("/", *SPA_PATHS, "/guide", *(f"/guide/{t}" for t in GUIDE_TOPICS), "/privacy"))
         body = f'<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n{urls}</urlset>\n'
         return Response(body, media_type="application/xml")
 
@@ -1418,6 +1423,15 @@ def create_app(
             "screenshot_enabled": _screenshot_enabled_for(request),
             "sessions_enabled": _sessions_enabled_for(request),
         }
+
+    @app.get("/api/account")
+    def account_status(request: Request) -> dict[str, Any]:
+        """계정 창: 플랜(관리자 admin, 나머지는 아직 모두 free), 오늘 남은 질문 수 (관리자는 무제한 = None)."""
+        if not (kid := member_id(request)):
+            raise HTTPException(status_code=401, detail="로그인이 필요해요.")
+        restore_counts()
+        admin = kid == "admin"
+        return {"admin": admin, "plan": "admin" if admin else "free", "per_day": beta.per_day, "questions_left": None if admin else max(0, beta.per_day - limit.used(kid))}
 
     @app.get("/api/beta")
     def beta_status() -> dict[str, Any]:
@@ -2209,8 +2223,10 @@ def create_app(
         is_admin = kid == "admin"
         ident = kid or who
         if labs:  # 로그인한 회원이 켜고 끈다. 관리자 말고는 실제 조사가 하루 LABS_PER_DAY번
-            if not research_available or not logged_in(request):
+            if not research_available or not beta.enabled:
                 raise HTTPException(status_code=404, detail="invalid command.")
+            if not logged_in(request):
+                raise HTTPException(status_code=401, detail="/labs는 로그인하면 쓸 수 있어요.")
             session_id = req.session_id or uuid.uuid4().hex
             session = session_for(session_id)
             try:
@@ -2227,7 +2243,7 @@ def create_app(
                      _event(type="done", tool_calls=[])]
             return StreamingResponse(iter(lines), media_type="application/x-ndjson")
         if unlimit:
-            if backend != "llm" or not logged_in(request):
+            if backend != "llm" or not is_admin:
                 raise HTTPException(status_code=404, detail="invalid command.")
             session_id = req.session_id or uuid.uuid4().hex
             session = session_for(session_id)
@@ -2643,7 +2659,9 @@ def create_app(
     def _check_screenshot_access(request: Request) -> None:
         """로그인한 회원 전용. 추후 유료 플랜/공개 전환 시 이 한 곳에서 연다."""
         if not _screenshot_enabled_for(request):
-            raise HTTPException(status_code=403, detail="스쿼드 스크린샷 복구는 현재 관리자 전용 기능이에요.")
+            if beta.enabled:  # 401이면 화면이 로그인 창을 띄운다
+                raise HTTPException(status_code=401, detail="스크린샷으로 스쿼드 가져오기는 로그인하면 쓸 수 있어요.")
+            raise HTTPException(status_code=403, detail="지금은 쓸 수 없는 기능이에요.")
 
     @app.post("/api/squad-maker/import-screenshot")
     def api_squad_maker_import_screenshot(req: ScreenshotImportRequest, request: Request) -> dict[str, Any]:
@@ -3059,6 +3077,10 @@ def create_app(
     @app.get("/changelog", include_in_schema=False)
     def changelog_page() -> FileResponse:
         return FileResponse(STATIC_DIR / "changelog.html")  # 업데이트 내역
+
+    @app.api_route("/privacy", methods=["GET", "HEAD"], include_in_schema=False)
+    def privacy_page() -> FileResponse:
+        return FileResponse(STATIC_DIR / "privacy.html")  # 개인정보 처리방침
 
     @app.get("/send", include_in_schema=False)
     def send_page() -> FileResponse:

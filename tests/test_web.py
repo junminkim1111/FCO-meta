@@ -1126,6 +1126,18 @@ def test_each_member_has_its_own_daily_limit_that_resets_at_kst_midnight(beta):
     assert chat(c, MEMBER).status_code == 200
 
 
+def test_account_shows_questions_left_today(beta):
+    from fco_meta.web.app import RateLimit
+
+    c = beta(per_day=3, admin=ADMIN, limit=RateLimit(per_minute=100))
+    assert c.get("/api/account").status_code == 401
+    assert c.get("/api/account", headers=bearer(MEMBER)).json() == {"admin": False, "plan": "free", "per_day": 3, "questions_left": 3}
+    chat(c, MEMBER)
+    assert c.get("/api/account", headers=bearer(MEMBER)).json()["questions_left"] == 2
+    assert c.get("/api/account", headers=bearer(MEMBER2)).json()["questions_left"] == 3
+    assert c.get("/api/account", headers=bearer(ADMIN)).json() == {"admin": True, "plan": "admin", "per_day": 3, "questions_left": None}
+
+
 def test_the_per_minute_limit_still_applies_to_members(beta):
     from fco_meta.web.app import RateLimit
 
@@ -1270,8 +1282,8 @@ def test_logging_in_opens_every_feature(db, tmp_path, monkeypatch):  # noqa: F81
     assert meta(None) == meta("tok-nope") == {"screenshot_enabled": False, "sessions_enabled": False}
     assert meta(PLAIN) == {"screenshot_enabled": True, "sessions_enabled": True}
     shot = {"image": "data:image/png;base64," + "A" * 40}
-    assert c.post("/api/squad-maker/import-screenshot", json=shot).status_code == 403
-    assert c.post("/api/squad-maker/import-screenshot", json=shot, headers=bearer(PLAIN)).status_code != 403
+    assert c.post("/api/squad-maker/import-screenshot", json=shot).status_code == 401  # 401 → 화면이 로그인 창을 띄운다
+    assert c.post("/api/squad-maker/import-screenshot", json=shot, headers=bearer(PLAIN)).status_code not in (401, 403)
 
 
 def test_total_per_day_can_be_set_by_env(client, db, tmp_path, monkeypatch):  # noqa: F811
@@ -1377,13 +1389,41 @@ def test_search_engine_files(client):
     locs = [u.find(f"{ns}loc").text.removeprefix("https://fclm.kr") for u in root.findall(f"{ns}url")]
     for path in ("/sitemap.xml", "/robots.txt"):  # HEAD도 200 (405면 검사기가 가져올 수 없음으로 본다)
         assert client.head(path).status_code == 200, path
-    assert locs == ["/", *SPA_PATHS, "/guide", *(f"/guide/{t}" for t in GUIDE_TOPICS)]
+    assert locs == ["/", *SPA_PATHS, "/guide", *(f"/guide/{t}" for t in GUIDE_TOPICS), "/privacy"]
     for path in locs:  # 지도에 있는 페이지는 모두 열리고, 자기 주소를 canonical로 단다
         page = client.get(path)
         assert page.status_code == 200 and f'<link rel="canonical" href="https://fclm.kr{path}">' in page.text, path
         assert "onrender" not in page.text, path
     assert 'name="robots" content="noindex"' in client.get("/send").text
     assert client.get("/").headers["strict-transport-security"]
+
+
+def test_privacy_page_and_links(db, tmp_path):  # noqa: F811
+    c, log = visit_app(tmp_path, [1_800_000_000.0])
+    page = c.get("/privacy")
+    assert page.status_code == 200 and page.headers["content-type"].startswith("text/html")
+    assert c.head("/privacy").status_code == 200
+    assert '<link rel="canonical" href="https://fclm.kr/privacy">' in page.text
+    for expected in (
+        "김준민",
+        "2026년 12월 20일",
+        "adssettings.google.com",
+        "Supabase",
+        "OpenRouter",
+        "Hugging Face",
+        "사이오닉에이아이",
+        "7일",
+        "fclmdev@gmail.com",
+    ):
+        assert expected in page.text, expected
+    home = c.get("/").text
+    assert home.count('href="/privacy"') >= 2
+    guide_data = c.get("/guide/data").text
+    assert 'id="privacy"' in guide_data and 'href="/privacy"' in guide_data
+    assert 'href="/guide/data"' in page.text
+    assert 'href="/privacy" aria-current="page">개인정보 처리방침</a>' in page.text
+    assert visit(c, path="/privacy", ref="").status_code == 204
+    assert log.pending[-1]["outcome"] == "visit" and log.pending[-1]["path"] == "/privacy"
 
 
 def test_spa_subpaths_and_visit_tracking(db, tmp_path):  # noqa: F811
@@ -1781,12 +1821,14 @@ def test_unlimit_toggles_only_the_requested_conversation(db, tmp_path, monkeypat
     asked = []
     monkeypatch.setattr(web_app, "_deepseek_chat", lambda tools, reasoning: Recorder("deep", asked))
     monkeypatch.setattr(web_app, "_deepseek_ready", lambda: True)
-    client = TestClient(create_app(tmp_path / "db.sqlite", backend="llm", accounts=accounts(admin="secret")))
-    res = client.post("/api/chat", json={"message": "/unlimit"})  # 관리자가 아니면 없는 명령어, 모델에도 가지 않는다
-    assert res.status_code == 404 and res.json()["detail"] == "invalid command." and not asked
+    client = TestClient(create_app(tmp_path / "db.sqlite", backend="llm", accounts=accounts(users={"tok-member": ("uid-member", [])}, admin="secret")))
+    res = client.post("/api/chat", json={"message": "/unlimit"})  # 관리자가 아니면 없는 명령어(404), 모델에도 가지 않는다
+    assert res.status_code == 404 and not asked
     res = client.post("/api/chat", json={"message": "/unlimit"}, headers={"Authorization": "Bearer wrong"})
-    assert res.status_code == 404 and not asked  # 틀린 비밀번호도 없는 명령어 (AdminGuard가 틀린 횟수를 센다)
-    client.headers["Authorization"] = "Bearer secret"  # /admin으로 기억한 관리자 비밀번호
+    assert res.status_code == 404 and not asked  # 틀린 토큰도 없는 명령어
+    res = client.post("/api/chat", json={"message": "/unlimit"}, headers={"Authorization": "Bearer tok-member"})
+    assert res.status_code == 404 and not asked  # 일반 회원도 없는 명령어
+    client.headers["Authorization"] = "Bearer secret"  # 관리자 토큰
     _, start = ask(client, "/unlimit")
     sid = start["session_id"]
     assert not asked
@@ -2017,9 +2059,9 @@ def test_labs_turns_on_research_per_conversation_once_a_day_except_admin(db, tmp
     monkeypatch.setattr(web_app, "_luna_chat", lambda tools, reasoning: Researcher("luna", asked))
     client = TestClient(create_app(tmp_path / "db.sqlite", backend="llm", accounts=accounts(admin="secret"), limit=web_app.RateLimit(per_minute=20)))
     enabled = lambda: [opts.get("research_enabled", False) for _, _, opts in asked]
-    for headers in ({}, bearer("tok-nope")):  # 로그인하지 않으면 없는 명령어
+    for headers in ({}, bearer("tok-nope")):  # 로그인하지 않으면 401 → 화면이 로그인 창을 띄운다
         res = client.post("/api/chat", json={"message": "/labs"}, headers=headers)
-        assert res.status_code == 404 and res.json()["detail"] == "invalid command."
+        assert res.status_code == 401 and "로그인" in res.json()["detail"]
     client.headers.update(bearer(PLAIN))  # 로그인한 회원은 누구나
     _, first = ask(client, "이번 주말 이벤트")  # /labs 전에는 꺼져 있다
     sid = first["session_id"]
@@ -3354,7 +3396,11 @@ def test_poster_image_proxy_caches_and_serves_png_urls(client, monkeypatch):
     calls = []
     png = b"\x89PNG\r\n\x1a\n" + b"x" * 10
 
+    real_get = httpx.Client.get
+
     def fake_get(self, url, **kw):
+        if not str(url).startswith("https://"):
+            return real_get(self, url, **kw)
         calls.append(url.rsplit("/", 1)[1])
         found = url.endswith("/p1.png")
         return httpx.Response(200 if found else 403, content=png if found else b"no", request=httpx.Request("GET", url))
@@ -3628,12 +3674,12 @@ def test_squad_screenshot_main_chat_attaches_team_and_paid_gate(db, tmp_path, mo
     assert gated.get("/api/meta", headers={"Authorization": "Bearer wrong"}).json()["screenshot_enabled"] is False
     assert gated.get("/api/meta", headers={"Authorization": "Bearer secret123"}).json()["screenshot_enabled"] is True
 
-    assert gated.post("/api/squad-maker/import-screenshot", json={"image": fake_jpg}).status_code == 403
+    assert gated.post("/api/squad-maker/import-screenshot", json={"image": fake_jpg}).status_code == 401
     assert gated.post(
         "/api/squad-maker/import-screenshot",
         headers={"Authorization": "Bearer wrong"},
         json={"image": fake_jpg},
-    ).status_code == 403
+    ).status_code == 401
 
     res = gated.post(
         "/api/squad-maker/import-screenshot",
@@ -3690,7 +3736,7 @@ def test_screenshot_pick_endpoint_and_merge_consensus(db, tmp_path, monkeypatch)
     assert client.post(
         "/api/team/screenshot-pick",
         json={"session_id": "missing", "slot_index": 0, "sp_id": 854998001, "grade": 10},
-    ).status_code == 403
+    ).status_code == 401
     assert client.post(
         "/api/team/screenshot-pick",
         headers={"Authorization": "Bearer secret123"},

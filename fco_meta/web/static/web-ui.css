@@ -68,15 +68,22 @@
   /* 저작권·안내: 두 칸 아래에 구분선을 긋고 그 밑에, 칸들과 같은 폭으로 */
   footer.foot { width: min(calc(var(--page-max) - 32px), 100% - 32px); margin: 24px auto 0; padding: 16px 4px 32px; border-top: 1px solid var(--line);
                 word-break: keep-all; overflow-wrap: break-word; } /* 한국어는 낱말 중간에서 줄을 바꾸지 않는다 */
-  /* 가이드 링크는 오른쪽 칸(.side) 안에 있다. 좁은 화면: main 기준으로 로고 줄 오른쪽 끝 */
-  .guide-link { position: absolute; z-index: 2; right: 16px; top: calc(16px + var(--head-h) / 2); transform: translateY(-50%);
-                padding: 6px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel);
-                color: var(--muted); font-size: 13px; text-decoration: none; }
-  @media (hover: hover) { .guide-link:hover { color: var(--text); border-color: var(--line-strong); } }
+  /* 상단 우측 버튼 묶음(모바일 로그인 + 가이드 링크)은 오른쪽 칸(.side) 안에 있다. 좁은 화면: main 기준으로 로고 줄 오른쪽 끝 */
+  .top-actions { position: absolute; z-index: 2; right: 16px; top: calc(16px + var(--head-h) / 2); transform: translateY(-50%);
+                 display: flex; align-items: center; gap: 6px; }
+  .guide-link { position: relative; display: inline-block; padding: 6px 14px; border-radius: 8px; border: 1px solid var(--line);
+                background: var(--panel); color: var(--muted); font-size: 13px; text-decoration: none; white-space: nowrap; }
+  .mobile-acc { display: inline-flex; align-items: center; gap: 5px; max-width: 112px; padding: 6px 10px; border-radius: 8px;
+                border: 1px solid var(--line); background: var(--panel); color: var(--text); font-size: 13px; font-weight: 600; line-height: 1.25; }
+  .mobile-acc[hidden] { display: none; }
+  .mobile-acc svg { flex: none; color: var(--muted); }
+  .mobile-acc span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  @media (hover: hover) { .guide-link:hover, .mobile-acc:hover { color: var(--text); border-color: var(--line-strong); } }
   /* 넓은 화면: 챗봇 칸 위 빈 줄의 오른쪽 끝. sticky인 .side 기준이라 스크롤해도 같이 머물고,
      페이지 끝에서 칸이 밀려 올라갈 때도 같이 올라가 챗봇 칸과 겹치지 않는다 */
-  @media (min-width: 861px) { .guide-link { right: 0; top: calc(var(--head-h) / 2); } }
-  .guide-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  @media (min-width: 861px) { .top-actions { right: 0; top: calc(var(--head-h) / 2); } .mobile-acc { display: none !important; } }
+  @media (max-width: 520px) { header h1 img { height: 24px; } .guide-link { padding: 5px 9px; font-size: 12px; } .mobile-acc { padding: 5px 9px; font-size: 12px; max-width: 88px; } }
+  .guide-link:focus-visible, .mobile-acc:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   /* 처음 온 사람에게 가이드 링크 옆에 붙는 말풍선 (한 번 보면 이 기기에서는 다시 뜨지 않는다 — web-ui.js) */
   .guide-bubble { position: absolute; right: calc(100% + 12px); top: 50%; transform: translateY(-50%);
                   width: max-content; max-width: 236px; padding: 8px 12px; border-radius: 10px; text-align: left;
@@ -103,7 +110,7 @@
     .guide-bubble:not([hidden]) { animation: bubble-in .35s cubic-bezier(.2, .8, .3, 1) backwards; }
     @keyframes bubble-in { from { opacity: 0; scale: .96; } }
   }
-  footer.foot .contact { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+  footer.foot .contact { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
   footer.foot .contact a { display: inline-flex; align-items: center; gap: 4px; border-radius: 4px; }
   footer.foot .contact a:focus-visible { outline: 2px solid var(--muted); outline-offset: 2px; }
   button { font: inherit; background: var(--text); color: var(--on-text); border: none; border-radius: 10px; padding: 8px 16px;
@@ -270,6 +277,7 @@
              opacity: 0; scale: .6; transition: opacity .2s ease, scale .3s ease; }
   .lb[data-lb="load"] .lb-spin { opacity: 1; scale: 1; animation: lb-rot .75s linear infinite; }
   @keyframes lb-rot { to { rotate: 360deg; } }
+  .lb-spin, .lb-done { pointer-events: none; } /* 꾸밈 층: 끝난 뒤에도 남아 있어서, 버튼 여러 개가 든 메뉴(랭커 이름 메뉴)에선 아래 버튼 클릭을 가로챘다 */
   .lb-done { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 6px; opacity: 0; transform: translateY(12px);
              transition: opacity .2s ease, transform .35s cubic-bezier(.23, 1, .32, 1); }
   .lb[data-lb="ok"] .lb-done, .lb[data-lb="fail"] .lb-done { opacity: 1; transform: none; transition-delay: .12s; }
@@ -865,50 +873,126 @@
   .rate.feed a { padding: 2px 10px; border: 1px solid var(--line); border-radius: 8px; color: var(--text); text-decoration: none; }
   @media (hover: hover) { .rate.feed a:hover { background: var(--panel-strong); } }
   .applied { align-self: flex-start; color: var(--faint); font-size: 12px; margin-top: -4px; } /* 이 답을 낸 모델 (/model) */
-  :is(#model-dialog, #login-dialog) { background: var(--tip-bg); color: var(--text); border: 1px solid var(--line-strong); border-radius: 14px; padding: 18px 20px; max-width: 360px; }
-  :is(#model-dialog, #login-dialog)::backdrop { background: rgba(0, 0, 0, .55); }
-  :is(#model-dialog, #login-dialog), :is(#model-dialog, #login-dialog)::backdrop { transition: opacity .18s ease-out, transform .18s ease-out, overlay .18s allow-discrete, display .18s allow-discrete; }
-  :is(#model-dialog, #login-dialog):not([open]), :is(#model-dialog, #login-dialog):not([open])::backdrop { opacity: 0; transform: scale(.96); }
-  @starting-style { :is(#model-dialog, #login-dialog)[open], :is(#model-dialog, #login-dialog)[open]::backdrop { opacity: 0; transform: scale(.96); } }
-  :is(#model-dialog, #login-dialog)::backdrop { transform: none !important; }
+  /* 두 창 모두 #chat 안에 있어서, 다른 화면(스쿼드메이커 등)에서 숨겨진 #side의 visibility·pointer-events를 물려받으면
+     창은 안 보이거나 안 눌리면서 화면 전체만 막는다 → 창에서 되돌린다 */
+  :is(#model-dialog, #login-dialog, #account-dialog) { visibility: visible; pointer-events: auto; background: var(--tip-bg); color: var(--text); border: 1px solid var(--line-strong); border-radius: 14px; padding: 18px 20px; max-width: 360px; }
+  :is(#model-dialog, #login-dialog, #account-dialog)::backdrop { background: rgba(0, 0, 0, .55); }
+  :is(#model-dialog, #login-dialog, #account-dialog), :is(#model-dialog, #login-dialog, #account-dialog)::backdrop { transition: opacity .18s ease-out, transform .18s ease-out, overlay .18s allow-discrete, display .18s allow-discrete; }
+  :is(#model-dialog, #login-dialog, #account-dialog):not([open]), :is(#model-dialog, #login-dialog, #account-dialog):not([open])::backdrop { opacity: 0; transform: scale(.96); }
+  @starting-style { :is(#model-dialog, #login-dialog, #account-dialog)[open], :is(#model-dialog, #login-dialog, #account-dialog)[open]::backdrop { opacity: 0; transform: scale(.96); } }
+  :is(#model-dialog, #login-dialog, #account-dialog)::backdrop { transform: none !important; }
   :is(#model-dialog, #login-dialog) .row { display: flex; justify-content: flex-end; gap: 8px; }
   :is(#model-dialog, #login-dialog) button { padding: 6px 14px; }
   :is(#model-dialog, #login-dialog) .yes { background: var(--pick); color: var(--on-text); border-color: transparent; font-weight: 600; }
   /* 로그인 창: 왼쪽 그림 패널(어두운 경기장, 테마와 무관) + 오른쪽 큰 제목·알약 버튼 */
-  #login-dialog { max-width: 1200px; width: min(78vw, 1200px); height: min(78vh, 760px); padding: 0; border: 0; border-radius: 24px; overflow: hidden; }
-  dialog#login-dialog form { display: grid; grid-template-columns: 1fr 1fr; height: 100%; margin: 0; } /* #chat form 여백 덮기 */
-  #login-dialog .login-art { position: relative; display: flex; flex-direction: column; justify-content: space-between; padding: 40px;
+  :is(#login-dialog, #account-dialog) { --login-h: min(78vh, 760px); max-width: 1200px; width: min(78vw, 1200px); height: var(--login-h); padding: 0; border: 0; border-radius: 24px; overflow: hidden; }
+  dialog:is(#login-dialog, #account-dialog) form { display: grid; grid-template-columns: 1fr 1fr; height: 100%; margin: 0; } /* #chat form 여백 덮기 */
+  :is(#login-dialog, #account-dialog) .login-art { position: relative; display: flex; flex-direction: column; justify-content: space-between; padding: 40px;
                              overflow: hidden; border-radius: 24px 0 0 24px; color: #f4f4f5; isolation: isolate; background: #0d1410; }
-  #login-dialog #login-dither { position: absolute; inset: 0; z-index: -1; width: 100%; height: 100%; image-rendering: pixelated; }
-  #login-dialog .login-art > :not(canvas) { pointer-events: none; }
-  #login-dialog .login-brand { display: flex; align-items: center; gap: 10px; font: 800 22px/1 var(--font-display); }
-  #login-dialog .login-brand img { border-radius: 10px; }
-  #login-dialog .login-tagline { margin: 0; color: #f4f4f5; font: 800 48px/1.15 var(--font-display); letter-spacing: -.02em; }
-  #login-dialog .login-body { position: relative; display: flex; flex-direction: column; justify-content: center; padding: 48px max(40px, calc(50% - 210px)); }
-  #login-dialog .login-body h3:focus { outline: none; } /* 열 때 제목에 포커스만 두고 버튼 테두리는 안 보이게 */
-  #login-dialog .login-body h3 { margin: 0 0 24px; font: 800 44px/1.15 var(--font-display); letter-spacing: -.02em; color: var(--text); }
-  #login-dialog .login-close { position: absolute; top: 16px; right: 16px; display: grid; place-items: center; width: 36px; height: 36px; padding: 0;
+  :is(#login-dialog, #account-dialog) .login-art canvas { position: absolute; inset: 0; z-index: -1; width: 100%; height: 100%; image-rendering: pixelated; }
+  :is(#login-dialog, #account-dialog) .login-art > :not(canvas) { pointer-events: none; }
+  :is(#login-dialog, #account-dialog) .login-brand { align-self: flex-start; height: 36px; width: auto; }
+  :is(#login-dialog, #account-dialog) .login-tagline { margin: 0; color: #f4f4f5; font: 800 48px/1.15 var(--font-display); letter-spacing: -.02em; }
+  :is(#login-dialog, #account-dialog) .login-body { position: relative; display: flex; flex-direction: column; justify-content: center; padding: 48px max(40px, calc(50% - 210px)); }
+  :is(#login-dialog, #account-dialog) .login-body h3:focus { outline: none; } /* 열 때 제목에 포커스만 두고 버튼 테두리는 안 보이게 */
+  :is(#login-dialog, #account-dialog) .login-body h3 { margin: 0 0 36px; font: 800 44px/1.15 var(--font-display); letter-spacing: -.02em; color: var(--text); }
+  :is(#login-dialog, #account-dialog) .login-close { position: absolute; top: 16px; right: 16px; display: grid; place-items: center; width: 36px; height: 36px; padding: 0;
                                border: 0; border-radius: 50%; background: none; color: var(--muted); cursor: pointer; }
-  #login-dialog .login-close:hover { background: var(--panel-strong); color: var(--text); }
+  :is(#login-dialog, #account-dialog) .login-close:hover { background: var(--panel-strong); color: var(--text); }
   #login-dialog p { margin: 0 0 12px; font-size: 13px; color: var(--muted); }
   #login-dialog #login-note { color: var(--error); }
   #login-dialog #login-note:empty { display: none; }
-  #login-dialog .providers { display: grid; gap: 12px; margin-bottom: 20px; }
+  #login-dialog .providers { display: grid; gap: 12px; margin-bottom: 36px; }
   #login-dialog .providers button { display: flex; align-items: center; justify-content: center; gap: 10px; height: 52px; padding: 0 18px;
                                     border-radius: 999px; font-family: inherit; font-size: 15px; font-weight: 600; cursor: pointer;
                                     background: var(--tip-bg); color: var(--text); border: 1px solid var(--line-strong); }
   #login-dialog .providers button:hover { background: var(--panel-strong); }
   #login-dialog .providers [data-login="kakao"] { background: #FEE500; color: rgba(0, 0, 0, .85); border-color: #FEE500; }
   #login-dialog .providers [data-login="kakao"]:hover { background: #f5dc00; }
-  #login-dialog .login-perks { font-size: 14px; line-height: 1.6; word-break: keep-all; }
-  #login-dialog .login-foot { margin: 8px 0 0; font-size: 12px; color: var(--faint); }
+  #login-dialog .login-or { display: flex; align-items: center; gap: 12px; font-size: 13px; color: var(--faint); }
+  #login-dialog .login-or::before, #login-dialog .login-or::after { content: ""; flex: 1; height: 1px; background: linear-gradient(to left, var(--line-strong), transparent); }
+  #login-dialog .login-or::after { background: linear-gradient(to right, var(--line-strong), transparent); } /* 바깥 끝으로 갈수록 흐려지는 선 */
+  #login-dialog .login-legal { margin: -24px 0 24px; font-size: 12px; color: var(--faint); text-align: center; line-height: 1.5; word-break: keep-all; }
+  #login-dialog .login-legal a { color: var(--muted); text-decoration: underline; text-underline-offset: 3px; }
+  #login-dialog .login-legal a:hover { color: var(--text); }
+  #login-dialog .login-more { position: relative; interpolate-size: allow-keywords; }
+  #login-dialog .login-more summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 0; list-style: none;
+                                      font-size: 14px; font-weight: 600; color: var(--text); cursor: pointer; }
+  #login-dialog .login-more summary::-webkit-details-marker { display: none; }
+  #login-dialog .login-more summary::after { content: ""; width: 7px; height: 7px; border: solid var(--muted); border-width: 0 2px 2px 0;
+                                             transform: translateY(-2px) rotate(45deg); transition: transform .2s; }
+  #login-dialog .login-more[open] summary::after { transform: translateY(2px) rotate(-135deg); }
+  #login-dialog .login-more::details-content { position: absolute; top: 100%; left: 0; right: 0; height: 0; overflow: hidden; /* 높이 계산에서 빠져 가운데 정렬이 안 흔들린다 */
+                                                transition: height .25s ease, content-visibility .25s allow-discrete; }
+  #login-dialog .login-more[open]::details-content { height: auto; } /* 지원 브라우저만 부드럽게 열리고, 나머지는 바로 열린다 */
+  #login-dialog .login-more .login-perks { margin: 8px 0 4px; }
+  #login-dialog .login-perks { margin: 0 0 12px; padding: 0; list-style: none; display: grid; gap: 8px; font-size: 14px; line-height: 1.5; color: var(--muted); word-break: keep-all; }
+  #login-dialog ul.login-perks li { display: flex; gap: 8px; }
+  #login-dialog ul.login-perks li::before { content: "✓"; color: var(--muted); font-weight: 700; }
   @media (max-width: 640px) {
-    #login-dialog { width: calc(100% - 32px); height: fit-content; }
-    dialog#login-dialog form { grid-template-columns: 1fr; }
-    #login-dialog .login-art { display: none; }
-    #login-dialog .login-body { padding: 36px 20px 20px; }
+    :is(#login-dialog, #account-dialog) { width: calc(100% - 32px); height: fit-content; margin: min(18vh, 120px) auto auto; max-height: calc(100dvh - 32px); overflow-y: auto; } /* 위를 고정해 아코디언이 아래로만 늘어난다 */
+    dialog#account-dialog { margin: auto; max-height: calc(100dvh - 32px); overflow-y: auto; }
+    dialog:is(#login-dialog, #account-dialog) form { grid-template-columns: 1fr; }
+    :is(#login-dialog, #account-dialog) .login-art { display: none; }
+    #login-dialog .login-more::details-content, #account-dialog .acc-leave::details-content { position: static; } /* 모바일은 창이 내용만큼 늘어나야 목록이 안 잘린다 */
+    dialog#account-dialog .acc-head { gap: 14px; margin-bottom: 24px; }
+    dialog#account-dialog .acc-avatar { width: 64px; height: 64px; }
+    dialog#account-dialog .acc-id h3 { font-size: 26px; }
+    dialog#account-dialog .acc-stats { gap: 6px; margin-bottom: 24px; }
+    dialog#account-dialog .acc-stats > div { min-width: 0; padding: 12px 10px; border-radius: 12px; }
+    dialog#account-dialog .acc-stats dt { font-size: 12px; }
+    dialog#account-dialog .acc-stats dd { font-size: 18px; }
+    dialog#account-dialog .acc-stats dd small { font-size: 11.5px; }
+    dialog#account-dialog .acc-stats dd.acc-reset { font-size: 11px; white-space: normal; word-break: keep-all; }
+    :is(#login-dialog, #account-dialog) .login-body { padding: 36px 20px 20px; }
+    dialog#account-dialog .login-body { padding: 28px 18px 20px; } /* 아래쪽 계정 규칙보다 우선 */
     #login-dialog .login-body h3 { font-size: 28px; }
   }
+  /* 계정 창: 로그인 창과 같은 크기·왼쪽 그림. 오른쪽은 이름·배지 → 이용 현황(플랜·남은 질문·저장된 대화) → 메뉴 → 로그아웃, 모두 같은 왼쪽 선 */
+  dialog#account-dialog { overflow-y: auto; }
+  dialog#account-dialog form { grid-template-columns: 1fr; } /* 계정 창은 그림 패널 없이 한 칸 */
+  #account-dialog .login-body { padding-inline: max(32px, calc(50% - 280px)); }
+  #account-dialog .acc-head { display: flex; align-items: center; gap: 20px; margin-bottom: 40px; }
+  #account-dialog .acc-avatar { flex: none; display: grid; place-items: center; width: 84px; height: 84px; border-radius: 50%; overflow: hidden;
+                                background: var(--panel-strong); color: var(--muted); }
+  #account-dialog .acc-id { min-width: 0; }
+  #account-dialog .acc-id h3 { margin: 0; font: 800 34px/1.2 var(--font-display); letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #account-dialog .acc-id h3:focus { outline: none; }
+  #account-dialog .acc-id p { margin: 4px 0 0; font-size: 15px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #account-dialog .acc-id p:empty { display: none; }
+  #account-dialog .acc-id .acc-since { margin-top: 10px; font-size: 14px; color: var(--faint); }
+  #account-dialog .acc-badges { display: flex; gap: 6px; margin-top: 10px; }
+  #account-dialog .acc-badge { padding: 4px 12px; border-radius: 999px; font-size: 13.5px; font-weight: 600; color: var(--text); background: var(--panel-strong); }
+  #account-dialog .acc-badge:empty, #account-dialog .acc-badge[hidden] { display: none; }
+  #account-dialog .acc-badge.kakao { color: rgba(0, 0, 0, .85); background: #FEE500; }
+  #account-dialog .acc-badge.admin { color: #3ecf8e; background: rgba(62, 207, 142, .12); }
+  #account-dialog .acc-label { margin: 0 0 12px; font-size: 15px; font-weight: 600; color: var(--muted); }
+  #account-dialog .acc-stats { margin: 0 0 32px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  #account-dialog .acc-stats > div { padding: 18px; border-radius: 16px; background: var(--panel); border: 1px solid var(--line); }
+  #account-dialog .acc-stats dt { font-size: 14px; color: var(--muted); white-space: nowrap; }
+  #account-dialog .acc-stats dd { margin: 8px 0 0; font: 800 30px/1.2 var(--font-display); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #account-dialog .acc-stats dd small { font: 500 14px var(--font-body); color: var(--muted); }
+  #account-dialog .acc-stats dd.acc-reset { margin-top: 6px; font: 500 13px var(--font-body); color: var(--faint); }
+  #account-dialog .acc-stats dd.acc-reset:empty { display: none; }
+  #account-dialog .acc-menu { display: grid; gap: 2px; margin: 0 -12px; }
+  #account-dialog .acc-menu > :is(button, a) { display: flex; align-items: center; gap: 16px; width: 100%; padding: 14px 12px; border: 0; border-radius: 12px;
+                                               background: none; color: var(--text); font: inherit; text-align: left; text-decoration: none; cursor: pointer; }
+  #account-dialog .acc-menu > [hidden] { display: none; }
+  #account-dialog .acc-menu > :is(button, a):hover { background: var(--panel-strong); }
+  #account-dialog .acc-menu > :is(button, a) > svg:first-child { flex: none; width: 24px; height: 24px; color: var(--muted); }
+  #account-dialog .acc-menu span { flex: 1; display: grid; gap: 2px; }
+  #account-dialog .acc-menu strong { font-size: 17px; font-weight: 600; }
+  #account-dialog .acc-menu small { font-size: 14px; color: var(--muted); }
+  #account-dialog .acc-chev { flex: none; color: var(--faint); }
+  #account-dialog .acc-logout { display: flex; align-items: center; gap: 16px; margin: 14px -12px 0; padding: 16px 12px; border: 0; border-top: 1px solid var(--line);
+                                border-radius: 0; background: none; color: var(--muted); font: inherit; font-size: 16px; text-align: left; cursor: pointer; }
+  #account-dialog .acc-logout:hover { color: var(--error); }
+  #account-dialog .acc-leave { position: relative; margin-top: 10px; font-size: 14px; color: var(--faint); }
+  #account-dialog .acc-leave::details-content { position: absolute; top: 100%; left: 0; right: 0; } /* 펼쳐도 가운데 정렬이 안 흔들리게 아래로만 */
+  #account-dialog .acc-leave summary { width: fit-content; cursor: pointer; }
+  #account-dialog .acc-leave summary:hover { color: var(--muted); }
+  #account-dialog .acc-leave p { margin: 8px 0 0; line-height: 1.6; word-break: keep-all; color: var(--muted); }
+  #account-dialog .acc-leave a { color: var(--text); }
   /* /model: 모델 선택창 (고른 줄은 강조색 테두리) */
   #model-dialog { width: calc(100% - 32px); max-width: 380px; }
   #model-dialog h3 { margin: 0 0 12px; font-size: 15px; }
@@ -1755,14 +1839,16 @@
   /* --- 스쿼드메이커 --- */
   @media (min-width: 861px) {
     body[data-nav="squad-maker"] main { grid-template-columns: minmax(0, 1fr) 0px; gap: 0; }
-    /* 가이드 링크만 남긴다 (다른 탭과 같은 우상단 자리) */
+    /* 가이드 링크만 남긴다 (다른 탭과 같은 우상단 자리). #chat 자체는 display:none으로 숨기지 않아 내부 dialog(showModal)가 계속 뜬다 */
     body[data-nav="squad-maker"] .side { position: static; pointer-events: none; overflow: visible; height: 0; min-height: 0; padding-top: 0; visibility: hidden; }
-    body[data-nav="squad-maker"] .guide-link { pointer-events: auto; visibility: visible; white-space: nowrap; right: 16px; top: calc(16px + var(--head-h) / 2); } /* .side가 static이라 main 기준 — main 패딩 16px 만큼 보정 */
+    body[data-nav="squad-maker"] #chat { width: 0; height: 0; min-height: 0; padding: 0; border: 0; overflow: hidden; }
+    body[data-nav="squad-maker"] #chat > :not(dialog) { display: none; }
+    body[data-nav="squad-maker"] .top-actions { pointer-events: auto; visibility: visible; right: 16px; top: calc(16px + var(--head-h) / 2); } /* .side가 static이라 main 기준 — main 패딩 16px 만큼 보정 */
     body[data-nav="squad-maker"] #split { display: none; }
   }
   @media (max-width: 860px) {
     body[data-nav="squad-maker"] .side { visibility: hidden; overflow: hidden; height: 0; padding-top: 0; }
-    body[data-nav="squad-maker"] .guide-link { visibility: visible; white-space: nowrap; }
+    body[data-nav="squad-maker"] .top-actions { pointer-events: auto; visibility: visible; }
   }
   #view-squad-maker.sm-view {
     padding: 0; width: 100%; background: transparent; border: 0; border-radius: 0;
@@ -1987,6 +2073,18 @@
   .is-tc .sm-tc-ic > .sm-tc-initial { font-size: 16px; }
   .is-tc .sm-tc-ic small { font-size: 13px; }
   @media (hover: hover) { .sm-tc-ic:hover { opacity: 1; transform: translateY(-1px); } }
+  @media (min-width: 981px) and (max-width: 1240px) {
+    .sm-summary { grid-template-columns: minmax(0, 1.55fr) minmax(0, 1.05fr) minmax(0, .75fr) minmax(0, 1.15fr); }
+    .sm-sum-cell { padding: 8px 10px; }
+    .sm-sum-cell .v { font-size: clamp(15px, 1.55vw, 19px); }
+    .sm-sum-cell.is-tc { column-gap: 8px; }
+    .sm-sum-cell.is-tc .sm-sum-tcs { gap: clamp(8px, 1.2vw, 18px); }
+    .is-tc .sm-tc-ic > :is(svg, img, .gr, .sm-tc-initial) { width: 28px; height: 28px; }
+    .is-tc .sm-tc-ic > .gr { font-size: 13px; border-radius: 6px; }
+    .is-tc .sm-tc-ic > .sm-tc-initial { font-size: 13px; }
+    .is-tc .sm-tc-ic small { font-size: 11.5px; }
+    .sm-tool-stack { width: 122px; }
+  }
 
   /* 카드: 올리면 오른쪽 위 ✕, 강화 배지·시즌 아이콘은 눌러서 바꾼다 */
   .sm-slot-rm {
@@ -2014,6 +2112,8 @@
     .sm-pitch-wrap { flex: 1 1 0; min-height: 0; container-type: size; }
     .sm-pitch-wrap > .sm-pitch { width: min(100cqw, 100cqh * 68 / 76); min-width: 0; max-width: none; }
   }
+  @media (min-width: 981px) and (max-width: 1480px) { .sm-pitch-wrap { padding-right: 140px; } }
+  @media (min-width: 981px) and (max-width: 1240px) { .sm-pitch-wrap { padding-right: 130px; } }
   .sm-slot { cursor: grab; user-select: none; -webkit-user-select: none; touch-action: none; }
   .sm-sub-slot, .sm-card-row { user-select: none; -webkit-user-select: none; }
   :is(.sm-slot, .sm-sub-slot, .sm-card-row) img { -webkit-user-drag: none; pointer-events: none; }
@@ -2109,6 +2209,34 @@
   .sm-pitch .sm-slot .sm-slot-pill { font-size: 11.5px; margin-top: 1px; }
   .sm-slot-pill .pos-fw { color: #f87171; } .sm-slot-pill .pos-mf { color: #4ade80; }
   .sm-slot-pill .pos-df { color: #60a5fa; } .sm-slot-pill .pos-gk { color: #facc15; }
+  @media (min-width: 981px) {
+    @container (max-height: 580px) or (max-width: 520px) {
+      .sm-pitch .sm-slot.is-filled { --sm-inset: 44px; }
+      .sm-pitch .sm-slot.is-empty { --sm-inset: 36px; }
+      .sm-pitch .sm-slot .ph { width: 46px; height: 46px; }
+      .sm-pitch .sm-empty-circle { width: 42px; height: 42px; font-size: 17px; }
+      .sm-pitch .sm-slot .nm { font-size: 13.5px; margin-top: 2px; }
+      .sm-pitch .sm-slot .nm img { height: 14px; }
+      .sm-pitch .sm-slot .gr { font-size: 11.5px; line-height: 16px; padding: 0 4px; right: -4px; bottom: -2px; }
+      .sm-pitch .sm-slot .sal { width: 18px; height: 20px; font-size: 9.5px; bottom: 15px; right: -4px; }
+      .sm-pitch .sm-slot .tr img { width: 20px; height: 20px; }
+      .sm-pitch .sm-slot .sm-slot-ovr { font-size: 14px; right: calc(100% - 12px); top: -2px; }
+      .sm-pitch .sm-slot .sm-slot-pill { font-size: 10px; padding: 0 5px; margin-top: 1px; }
+    }
+    @container (max-height: 480px) or (max-width: 420px) {
+      .sm-pitch .sm-slot.is-filled { --sm-inset: 36px; }
+      .sm-pitch .sm-slot.is-empty { --sm-inset: 30px; }
+      .sm-pitch .sm-slot .ph { width: 38px; height: 38px; }
+      .sm-pitch .sm-empty-circle { width: 34px; height: 34px; font-size: 15px; }
+      .sm-pitch .sm-slot .nm { font-size: 12px; margin-top: 1px; }
+      .sm-pitch .sm-slot .nm img { height: 12px; }
+      .sm-pitch .sm-slot .gr { font-size: 10.5px; line-height: 14px; padding: 0 3px; right: -4px; bottom: -2px; }
+      .sm-pitch .sm-slot .sal { width: 16px; height: 17px; font-size: 8.5px; bottom: 13px; right: -4px; }
+      .sm-pitch .sm-slot .tr img { width: 16px; height: 16px; }
+      .sm-pitch .sm-slot .sm-slot-ovr { font-size: 12.5px; right: calc(100% - 10px); top: -2px; }
+      .sm-pitch .sm-slot .sm-slot-pill { font-size: 9.5px; padding: 0 4px; margin-top: 1px; }
+    }
+  }
   @media (max-width: 980px) {
     .sm-empty-circle { width: 34px; height: 34px; font-size: 15px; }
     .sm-pitch .sm-slot .sm-slot-pill { font-size: 11px; padding: 0 4px; }
@@ -2329,6 +2457,7 @@
   .sm-card-top strong:not(:has(.sm-hl)) { color: var(--text); }
   .sm-hl { background: none; color: var(--text); font-weight: 800; }
   .sm-card-row {
+    flex: none;
     display: grid; grid-template-columns: 26px auto minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: 104px;
     padding: 12px var(--sm-s2); border-radius: 8px; cursor: pointer;
   }
@@ -2553,11 +2682,23 @@
     .is-placed .ph { animation: sm-flash .5s var(--sm-delay) ease-out; }
   }
   @media (min-width: 981px) and (hover: hover) { .sm-card-info-btn { display: none; } }
-  @media (min-width: 981px) and (max-width: 1140px) {
-    .sm-card-row { position: relative; gap: 8px; }
-    .sm-card-info { position: static; }
-    .sm-card-trs { position: absolute; left: 46px; top: calc(50% + 18px); width: 60px; justify-content: center; }
+  @media (min-width: 981px) and (max-width: 1200px) {
+    .sm-card-row { position: relative; grid-template-columns: 24px auto minmax(0, 1fr) auto; gap: 8px; min-height: 88px; padding: 10px 6px; }
     .sm-card-thumb { margin-bottom: 16px; }
+    .sm-card-thumb .ph { width: 46px; height: 46px; }
+    .sm-card-info { position: static; gap: 3px; }
+    .sm-card-trs { position: absolute; left: 38px; top: calc(50% + 14px); width: 46px; justify-content: center; }
+    .sm-card-tr { width: 18px; height: 18px; }
+    .sm-card-top strong { font-size: 15px; }
+    .sm-card-meta { gap: 4px; }
+    .sm-card-meta .sm-card-sal { width: 22px; height: 24px; font-size: 11px; }
+    .sm-card-ovr { font-size: 13.5px; }
+    .sm-card-grade { min-width: 28px; height: 22px; padding: 0 5px; font-size: 12.5px; }
+    .sm-card-foot { font-size: 12.5px; }
+    .sm-card-price { font-size: 12.5px; }
+    .sm-card-hover-acts { gap: 4px; }
+    .sm-card-act { width: 40px; height: 40px; border-radius: 10px; }
+    .sm-card-act svg { width: 20px; height: 20px; }
   }
   @keyframes sm-arrive {
     from { scale: .82; opacity: .45; }

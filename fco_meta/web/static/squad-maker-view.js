@@ -212,7 +212,7 @@ export function mountSquadMakerView(container, deps) {
   const {
     api, el, photo, eyeTracker, rubberSegment, roll, IMG,
     POS, POS_LINE, playerTip, hover, betaHeaders, sendToMainChat, TRAIT_IMG, TRAIT_ICON,
-    isScreenshotEnabled = () => false, onScreenshotAccessChange,
+    isScreenshotEnabled = () => false, onScreenshotAccessChange, screenshotLocked = () => false, askScreenshotLogin, onAuthRequired,
   } = deps;
 
   let meta = {
@@ -845,7 +845,7 @@ export function mountSquadMakerView(container, deps) {
       { value: "import", label: "팀 가져오기", icon: ICON('<circle cx="12" cy="12" r="3.5"/><path d="M15.5 12v1.5a2.5 2.5 0 0 0 5 0V12a8.5 8.5 0 1 0-3.4 6.8"/>') },
       { value: "feed", label: "피드 ID로 가져오기", icon: ICON('<path d="M10 3 8 21M16 3l-2 18M4 8.5h16M3.5 15.5h16"/>') },
     ];
-    if (isScreenshotEnabled()) {
+    if (isScreenshotEnabled() || screenshotLocked()) {
       opts.push({ value: "screenshot", label: "스크린샷으로 가져오기", icon: ICON('<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.8"/><path d="m21 16-5-5-4 4-2-2-7 7"/>') });
     }
     opts.push({ node: priceRow });
@@ -3463,6 +3463,9 @@ export function mountSquadMakerView(container, deps) {
         go.disabled = false;
         hint.textContent = err?.message || "이미지를 분석하지 못했어요.";
         card.style.height = "";
+        if (err?.status === 401 && onAuthRequired) {
+          onAuthRequired(err.message || "이미지로 스쿼드 불러오기는 로그인하면 쓸 수 있어요.");
+        }
       }
     });
 
@@ -3657,6 +3660,7 @@ export function mountSquadMakerView(container, deps) {
   }
 
   async function askScreenshotImport() {
+    if (screenshotLocked()) return askScreenshotLogin?.(); // 비로그인: 로그인 창
     if (!isScreenshotEnabled()) return;
     setChatOpen(true);
     if (askingImport) return;
@@ -3727,7 +3731,7 @@ export function mountSquadMakerView(container, deps) {
       { mark: "@", label: "구단주명으로 스쿼드 가져오기", run: () => { closeCompPop(); askImport("@"); } },
       { mark: "#", label: "스쿼드 피드 ID로 스쿼드 가져오기", run: () => { closeCompPop(); askImport("#"); } },
     ];
-    if (isScreenshotEnabled()) {
+    if (isScreenshotEnabled() || screenshotLocked()) {
       opts.push({
         mark: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block;margin:auto"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.5"/><path d="m21 16-5-5-4 4-2-2-7 7"/></svg>',
         label: "스크린샷으로 스쿼드 가져오기",
@@ -4163,7 +4167,9 @@ export function mountSquadMakerView(container, deps) {
       });
       if (!res.ok) {
         const d = await res.json().catch(() => ({}));
-        throw new Error(typeof d.detail === "string" ? d.detail : "잠시 문제가 생겼어요.");
+        const err = new Error(typeof d.detail === "string" ? d.detail : "잠시 문제가 생겼어요.");
+        err.status = res.status;
+        throw err;
       }
 
       const reader = res.body.getReader();
@@ -4251,7 +4257,11 @@ export function mountSquadMakerView(container, deps) {
       }
     } catch (err) {
       if (err.name === "AbortError") reply.fail("요청을 멈췄어요.");
-      else {
+      else if (err.status === 401 && onAuthRequired) {
+        reply.fail(err.message || "로그인하면 계속 쓸 수 있어요.");
+        if (textOverride == null && !chatInput.value) chatInput.value = msg;
+        onAuthRequired(err.message || "로그인하면 계속 쓸 수 있어요.");
+      } else {
         reply.fail(err.message || "AI 응답에 실패했어요.");
         headerEye.sad?.();
       }

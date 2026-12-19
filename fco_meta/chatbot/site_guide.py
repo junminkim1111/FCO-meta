@@ -298,6 +298,7 @@ def _feature_with_runtime(
     *,
     screenshot_public: bool,
     sessions_public: bool,
+    beta_enabled: bool,
 ) -> dict[str, Any]:
     """Return a copy of a feature entry reflecting runtime access flags."""
     item = dict(feature)
@@ -305,31 +306,59 @@ def _feature_with_runtime(
         if screenshot_public:
             item["access"] = "public"
             item["access_note"] = "현재 공개 활성화 상태 (추후 유료 요금제 전용으로 전환 예정)."
+        elif beta_enabled:
+            item["access"] = "login_required"
+            item["access_note"] = "카카오·구글 로그인 시 무료 이용 가능 (추후 유료 요금제 전용으로 전환 예정)."
         else:
             item["access"] = "admin_only"
-            item["access_note"] = "현재 관리자 테스트 전용이라 일반 이용자는 사용할 수 없으며, 추후 유료 요금제 전용으로 제공 예정."
+            item["access_note"] = "현재 관리자 전용 테스트 중이라 일반 이용자는 사용할 수 없으며, 추후 유료 요금제 전용으로 제공 예정."
     elif item["id"] == "chat_sessions":
         if sessions_public:
             item["access"] = "public"
             item["access_note"] = "현재 공개 활성화 상태 (추후 유료 요금제 전용으로 전환 예정)."
+        elif beta_enabled:
+            item["access"] = "login_required"
+            item["access_note"] = "카카오·구글 로그인 시 무료 이용 가능 (계정 동기화 지원, 추후 유료 요금제 전용으로 전환 예정)."
         else:
             item["access"] = "admin_only"
-            item["access_note"] = "현재 관리자 테스트 전용이라 일반 이용자는 사용할 수 없으며, 추후 유료 요금제 전용으로 제공 예정."
+            item["access_note"] = "현재 관리자 전용 테스트 중이라 일반 이용자는 사용할 수 없으며, 추후 유료 요금제 전용으로 제공 예정."
     return item
+
+
+def _faq_with_runtime(
+    *,
+    screenshot_public: bool,
+    beta_enabled: bool,
+) -> list[dict[str, str]]:
+    """Return FAQ entries aligned with current runtime access flags."""
+    faq = [dict(item) for item in SITE_FAQ]
+    if screenshot_public:
+        faq[0]["a"] = (
+            "스쿼드 스크린샷 자동 복구 기능은 현재 공개 테스트 중이라 누구나 이용할 수 있습니다. "
+            "정식 유료 요금제 도입 시 유료 전용으로 전환될 수 있습니다(구체적인 가격·일정은 미정)."
+        )
+    elif beta_enabled:
+        faq[0]["a"] = (
+            "스쿼드 스크린샷 자동 복구 기능은 현재 카카오·구글 로그인 회원에게 무료로 열려 있습니다. "
+            "추후 유료 요금제 전용으로 전환될 예정입니다(구체적인 가격·일정은 미정)."
+        )
+    return faq
 
 
 def _pricing_payload(*, screenshot_public: bool, sessions_public: bool, beta_enabled: bool) -> dict[str, Any]:
     """Build current free/paid/beta pricing status from runtime flags."""
-    screenshot_status = (
-        "현재 공개 테스트 중(추후 유료 요금제 전용으로 전환 예정)"
-        if screenshot_public
-        else "현재 관리자 전용 테스트 중(추후 유료 요금제 전용 출시 예정)"
-    )
-    sessions_status = (
-        "현재 공개 테스트 중(추후 유료 요금제 전용으로 전환 예정)"
-        if sessions_public
-        else "현재 관리자 전용 테스트 중(추후 유료 요금제 전용 출시 예정)"
-    )
+    if screenshot_public:
+        screenshot_status = "현재 공개 테스트 중(추후 유료 요금제 전용으로 전환 예정)"
+    elif beta_enabled:
+        screenshot_status = "현재 카카오·구글 로그인 회원에게 무료 개방 중(추후 유료 요금제 전용으로 전환 예정)"
+    else:
+        screenshot_status = "현재 관리자 전용 테스트 중(추후 유료 요금제 전용 출시 예정)"
+    if sessions_public:
+        sessions_status = "현재 공개 테스트 중(추후 유료 요금제 전용으로 전환 예정)"
+    elif beta_enabled:
+        sessions_status = "현재 카카오·구글 로그인 회원에게 무료 개방 중(계정 동기화 지원, 추후 유료 요금제 전용으로 전환 예정)"
+    else:
+        sessions_status = "현재 관리자 전용 테스트 중(추후 유료 요금제 전용 출시 예정)"
     return {
         "current_model": "기본 기능 전체 무료 (일부 고비용 AI 기능은 추후 유료 요금제 예정)",
         "free_features": [
@@ -413,9 +442,15 @@ def lookup_site_guide(
         beta_enabled=beta_enabled,
     )
     features = [
-        _feature_with_runtime(f, screenshot_public=screenshot_public, sessions_public=sessions_public)
+        _feature_with_runtime(
+            f,
+            screenshot_public=screenshot_public,
+            sessions_public=sessions_public,
+            beta_enabled=beta_enabled,
+        )
         for f in SITE_FEATURES
     ]
+    faq = _faq_with_runtime(screenshot_public=screenshot_public, beta_enabled=beta_enabled)
 
     reminder = "이 결과에 없는 기능·유료 가격·출시 일정은 추측하지 말고 미정/미지원이라고 안내하세요."
 
@@ -433,7 +468,7 @@ def lookup_site_guide(
         matched_features = [f for _, f in scored_features[:6]]
 
         matched_faq = [
-            item for item in SITE_FAQ
+            item for item in faq
             if _score_text(item["q"] + " " + item["a"], terms, q, keywords=item["q"].split()) > 0
         ][:4]
 
@@ -443,7 +478,7 @@ def lookup_site_guide(
             "matched_faq": matched_faq,
             "policy_reminder": reminder,
         }
-        if any(k in q for k in ("유료", "무료", "요금", "가격", "결제", "플랜", "구독", "베타", "스크린", "스샷", "캡처", "세션", "대화 저장", "권한", "관리자")):
+        if any(k in q for k in ("유료", "무료", "요금", "가격", "결제", "플랜", "구독", "베타", "스크린", "스샷", "캡처", "세션", "대화 저장", "권한", "관리자", "로그인", "회원", "계정")):
             out["pricing"] = pricing
         if any(k in q for k in ("데이터", "갱신", "업데이트", "시간", "문의", "버그", "오류", "이메일", "메일", "카카오", "오픈채팅", "가이드", "도움", "출처")):
             out["data_and_contact"] = SITE_DATA_AND_CONTACT
@@ -473,14 +508,14 @@ def lookup_site_guide(
     if t == "data":
         return {"data_and_contact": SITE_DATA_AND_CONTACT, "policy_reminder": reminder}
     if t == "faq":
-        return {"faq": SITE_FAQ, "pricing": pricing, "policy_reminder": reminder}
+        return {"faq": faq, "pricing": pricing, "policy_reminder": reminder}
     if t == "all":
         return {
             "overview": SITE_OVERVIEW,
             "features": features,
             "pricing": pricing,
             "data_and_contact": SITE_DATA_AND_CONTACT,
-            "faq": SITE_FAQ,
+            "faq": faq,
             "policy_reminder": reminder,
         }
 

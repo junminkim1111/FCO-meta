@@ -46,13 +46,15 @@ grant select, insert, update, delete on public.chat_sessions to authenticated;
 2. **앱 키**의 `REST API 키`를 복사해 두었다가, 6번에서 Supabase Kakao 설정의 **Client ID** 칸에 붙여 넣습니다.
 3. **카카오 로그인**을 활성화하고 Redirect URI에 Supabase Kakao 설정 화면의 Callback URL(`https://<프로젝트>.supabase.co/auth/v1/callback`)을 등록합니다.
 4. **보안 → Client Secret**에서 코드를 만들고 상태를 사용함으로 바꿉니다. 이 코드를 6번에서 Supabase의 **Client Secret** 칸에 붙여 넣습니다.
-5. **동의항목**: 닉네임·프로필 사진을 켭니다. 이메일(`account_email`)은 비즈 앱 전환이 필요합니다.
-   - 이메일 없이 쓰려면 Supabase의 Kakao 설정에서 "Allow users without an email"을 켭니다(있는 경우). 없으면 비즈 앱 전환이 필요합니다.
+5. **동의항목**: 닉네임·프로필 사진을 필수로, 이메일(`account_email`)을 선택으로 켭니다(이메일 동의항목은 비즈 앱 전환 필요).
+   - 개인정보 처리방침 URL: `https://fclm.kr/privacy`
+   - 이메일은 선택이라 동의하지 않는 사람이 있습니다. Supabase의 Kakao 설정에서 "Allow users without an email"을 꼭 켜세요(안 켜면 그 사람은 로그인이 실패합니다).
 6. Supabase **Authentication → Providers → Kakao**를 켜고 Client ID와 Client Secret을 넣습니다.
 
 ## 3. 구글
 
 1. https://console.cloud.google.com → API 및 서비스 → OAuth 동의 화면을 만듭니다(외부, 앱 이름 FCLM).
+   - 개인정보 처리방침 URL: `https://fclm.kr/privacy`
 2. 사용자 인증 정보 → OAuth 클라이언트 ID → 웹 애플리케이션
    - 승인된 리디렉션 URI: `https://<프로젝트>.supabase.co/auth/v1/callback`
 3. Supabase **Authentication → Providers → Google**을 켜고 클라이언트 ID와 보안 비밀을 넣습니다.
@@ -71,8 +73,8 @@ grant select, insert, update, delete on public.chat_sessions to authenticated;
 | 구분 | 하루 질문 | 기능 |
 |---|---|---|
 | 비로그인 | 5개 (`TRIAL_PER_VISITOR`) | 기본 기능 |
-| 로그인한 회원 | 30개 (`BETA_PER_DAY`) | 모든 기능 (대화 기록·이미지로 스쿼드 불러오기·/labs·/unlimit) |
-| 관리자 (`user_roles`에 `admin`) | 무제한 | 모든 기능 + `/admin` 답변 기록 |
+| 로그인한 회원 | 30개 (`BETA_PER_DAY`) | 모든 기능 (대화 기록·이미지로 스쿼드 불러오기·/labs) |
+| 관리자 (`user_roles`에 `admin`) | 무제한 | 모든 기능 + `/admin` 답변 기록·`/unlimit` |
 
 관리자로 만들려면 그 계정으로 한 번 로그인한 뒤 SQL Editor에서:
 
