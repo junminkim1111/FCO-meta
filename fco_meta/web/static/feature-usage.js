@@ -1,6 +1,6 @@
 const storageKey = "fclm-usage-visit";
-// 이 기기에 관리자 비밀번호가 기억돼 있으면(/admin) 같이 보내 방문·이용 흐름 통계에서 빠진다
-export const adminHeader = () => { try { const k = localStorage.getItem("fclm-admin"); return k ? { "X-Admin-Key": k } : {}; } catch { return {}; } };
+// 로그인 토큰(auth.js가 둔 것)을 같이 보낸다: 관리자 계정이면 서버가 방문·이용 흐름 통계에서 뺀다
+export const adminHeader = () => { try { const t = JSON.parse(localStorage.getItem("fclm-auth") || "null")?.access_token; return t ? { Authorization: `Bearer ${t}` } : {}; } catch { return {}; } };
 let visit;
 
 

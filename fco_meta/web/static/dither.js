@@ -1,0 +1,87 @@
+// 디더링 물결 배경 (React Bits "Dither" 참고, three.js 없이 WebGL 한 장).
+// 캔버스를 pixel 배 작게 그리고 CSS로 키워(pixelated) 한 조각 = 한 픽셀. 멈추는 함수를 돌려준다.
+const FRAG = `
+precision mediump float;
+uniform vec2 res; uniform float time; uniform vec2 mouse; uniform vec3 color;
+vec2 fade(vec2 t) { return t * t * t * (t * (t * 6.0 - 15.0) + 10.0); }
+vec4 perm(vec4 x) { return mod(((x * 34.0) + 1.0) * x, 289.0); }
+float cnoise(vec2 P) {
+  vec4 Pi = floor(P.xyxy) + vec4(0.0, 0.0, 1.0, 1.0), Pf = fract(P.xyxy) - vec4(0.0, 0.0, 1.0, 1.0);
+  Pi = mod(Pi, 289.0);
+  vec4 i = perm(perm(Pi.xzxz) + Pi.yyww);
+  vec4 gx = 2.0 * fract(i * 0.0243902439) - 1.0, gy = abs(gx) - 0.5;
+  gx -= floor(gx + 0.5);
+  vec2 g00 = vec2(gx.x, gy.x), g10 = vec2(gx.y, gy.y), g01 = vec2(gx.z, gy.z), g11 = vec2(gx.w, gy.w);
+  vec4 n = 1.79284291400159 - 0.85373472095314 * vec4(dot(g00, g00), dot(g01, g01), dot(g10, g10), dot(g11, g11));
+  g00 *= n.x; g01 *= n.y; g10 *= n.z; g11 *= n.w;
+  vec2 f = fade(Pf.xy);
+  vec2 x = mix(vec2(dot(g00, Pf.xy), dot(g01, Pf.xw)), vec2(dot(g10, Pf.zy), dot(g11, Pf.zw)), f.x);
+  return 2.3 * mix(x.x, x.y, f.y);
+}
+float fbm(vec2 p) {
+  float v = 0.0, a = 1.0;
+  for (int i = 0; i < 4; i++) { v += a * abs(cnoise(p)); p *= 3.0; a *= 0.3; }
+  return v;
+}
+float bayer2(vec2 a) { a = floor(a); return fract(a.x / 2.0 + a.y * a.y * 0.75); }
+float bayer4(vec2 a) { return bayer2(0.5 * a) * 0.25 + bayer2(a); }
+float bayer8(vec2 a) { return bayer4(0.5 * a) * 0.25 + bayer2(a); }
+void main() {
+  vec2 uv = gl_FragCoord.xy / res - 0.5;
+  uv.x *= res.x / res.y;
+  vec2 p = uv * 2.0;
+  float f = fbm(p + fbm(p - time * 0.05));
+  vec2 m = mouse - 0.5; m.x *= res.x / res.y;
+  f -= 0.5 * (1.0 - smoothstep(0.0, 0.35, length(uv - m)));   // 커서 주변은 물결이 비어 보인다
+  vec3 c = clamp(color * f + (bayer8(gl_FragCoord.xy) - 0.25) * 0.25 - 0.2, 0.0, 1.0);
+  gl_FragColor = vec4(floor(c * 3.0 + 0.5) / 3.0, 1.0);   // 4단계로 끊어 디더 무늬
+}`;
+
+export function mountDither(canvas, { color = [0.3, 0.55, 0.38], pixel = 3 } = {}) {
+  const gl = canvas.getContext("webgl", { antialias: false });
+  if (!gl) return () => {};
+  const shader = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; };
+  const prog = gl.createProgram();
+  gl.attachShader(prog, shader(gl.VERTEX_SHADER, "attribute vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }"));
+  gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, FRAG));
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return () => {};
+  gl.useProgram(prog);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  const u = (name) => gl.getUniformLocation(prog, name);
+  gl.uniform3fv(u("color"), color);
+
+  const mouse = [-9, -9];
+  const onMove = (e) => {
+    const r = canvas.getBoundingClientRect();
+    mouse[0] = (e.clientX - r.left) / r.width;
+    mouse[1] = 1 - (e.clientY - r.top) / r.height;
+  };
+  const onLeave = () => { mouse[0] = mouse[1] = -9; };
+  canvas.parentElement.addEventListener("pointermove", onMove);
+  canvas.parentElement.addEventListener("pointerleave", onLeave);
+
+  const t0 = performance.now();
+  const draw = () => {
+    const w = Math.max(1, Math.round(canvas.clientWidth / pixel)), h = Math.max(1, Math.round(canvas.clientHeight / pixel));
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; gl.viewport(0, 0, w, h); }
+    gl.uniform2f(u("res"), w, h);
+    gl.uniform1f(u("time"), (performance.now() - t0) / 1000);
+    gl.uniform2f(u("mouse"), mouse[0], mouse[1]);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  };
+  let raf = 0;
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const loop = () => { draw(); if (!still) raf = requestAnimationFrame(loop); };
+  if (still) canvas.parentElement.addEventListener("pointermove", draw);
+  loop();
+  return () => {
+    cancelAnimationFrame(raf);
+    canvas.parentElement.removeEventListener("pointermove", onMove);
+    canvas.parentElement.removeEventListener("pointerleave", onLeave);
+    canvas.parentElement.removeEventListener("pointermove", draw);
+  };
+}

@@ -29,7 +29,7 @@ import anyio
 import httpx
 
 from ..chatbot import research
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -52,7 +52,6 @@ from ..analytics import (
     upgrade_top,
 )
 from ..analytics.rankers import SQUAD_VALUE_BAND_MAP
-from ..beta_keys import key_hash
 from ..chatbot.llm import BUBBLE_END, LUNA_MODEL, RESET, Cancelled, Recheck, ResearchStep, Thought, ToolCall, ToolResult, describe_error
 from ..chatbot.router import REFUSAL, Route, classify, jev_ready
 from ..chatbot.rules import RuleBot
@@ -149,9 +148,9 @@ DEEP_LABEL = {"deep": "DeepSeek V4.1 Flash Eco 생각 끔", "deep_r": "DeepSeek 
 LUNA_LABEL = {"luna": "GPT-6 Luna 생각 끔", "luna_r": "GPT-6 Luna 생각 켬"}
 
 
-TRIAL_PER_VISITOR = 10  # 베타 키 없는 방문자의 하루 체험 질문 수
-LABS_PER_DAY = 1  # /labs 웹 조사: 관리자 말고는 한 사람(베타 키, 없으면 IP)이 하루에 실제로 조사한 횟수
-TRIAL_USED = "체험 질문을 다 썼어요. 베타 키를 받으면 계속 물어볼 수 있어요."
+TRIAL_PER_VISITOR = 5  # 로그인하지 않은 방문자의 하루 체험 질문 수
+LABS_PER_DAY = 1  # /labs 웹 조사: 관리자 말고는 한 사람(회원)이 하루에 실제로 조사한 횟수
+TRIAL_USED = "체험 질문을 다 썼어요. 로그인하면 하루 30개까지 물어볼 수 있어요."
 
 
 class RateLimit:
@@ -162,7 +161,7 @@ class RateLimit:
         self.per_minute, self.per_day, self.total_per_day, self.now = per_minute, per_day, total_per_day, now
         self.recent: dict[str, deque[float]] = {}
         self.today: dict[str, int] = {}
-        self.keys: dict[str, int] = {}  # 베타 키(해시 앞 12자)별 오늘 질문 수
+        self.keys: dict[str, int] = {}  # 회원(u-…)·관리자·체험 방문자별 오늘 질문 수
         self.total, self.day = 0, None
         self.lock = threading.Lock()
 
@@ -209,48 +208,52 @@ class RateLimit:
             return None
 
 
-class BetaGate:
-    """Closed beta: a request needs a key (X-Beta-Key) whose SHA-256 is in `hashes`; no hashes = beta off, nothing is checked.
-    Wrong keys are counted per visitor (IP): from MAX_FAILS wrong ones in an hour that visitor is blocked for the rest of the hour,
-    even with a right key. In memory, like AdminGuard — a restart clears it."""
+class Accounts:
+    """Supabase login: a request's `Authorization: Bearer <access token>` → (user id, roles). No SUPABASE_URL = login off.
+    The token is checked with Supabase (/auth/v1/user) and the roles are read from the user_roles table with the same token
+    (row-level security shows a user only their own rows), so the server needs no secret key. Answers are cached per token
+    for TTL seconds; a network failure is not cached (that request just counts as a guest)."""
 
-    MAX_FAILS = 10
+    TTL = 300
 
-    def __init__(self, hashes: Iterable[str], per_day: int = 30, closed: bool = False, now: Callable[[], float] = time.time, admin_key: str = "", trial_per_day: int = 0):
-        self.admin_key, self.trial_per_day = admin_key, trial_per_day
-        self.hashes = [h.strip().lower() for h in hashes if h.strip()]
-        self.per_day, self.closed, self.now = per_day, closed, now
-        self.fails: dict[str, deque[float]] = {}
+    def __init__(self, url: str, anon_key: str, per_day: int = 30, closed: bool = False, trial_per_day: int = 0,
+                 client: Any = None, now: Callable[[], float] = time.monotonic):
+        self.url, self.anon_key = url.rstrip("/"), anon_key
+        self.per_day, self.closed, self.trial_per_day = per_day, closed, trial_per_day
+        self.client, self.now = client, now
+        self.cache: OrderedDict[str, tuple[float, tuple[str, frozenset[str]] | None]] = OrderedDict()
         self.lock = threading.Lock()
 
     @property
     def enabled(self) -> bool:
-        return bool(self.hashes)
+        return bool(self.url and self.anon_key)
 
-    def peek(self, key: str | None) -> str | None:
-        """The key's id if it is right, else None — counts nothing (for visit logging)."""
-        if not key:
+    def user(self, token: str | None) -> tuple[str, frozenset[str]] | None:
+        if not (self.enabled and token):
             return None
-        if self.admin_key and hmac.compare_digest(key.encode(), self.admin_key.encode()):
-            return "admin"
-        given = key_hash(key)
-        return given[:12] if any(hmac.compare_digest(given, h) for h in self.hashes) else None
-
-    def identify(self, who: str, key: str | None) -> str:
-        """The key's id (first 12 chars of its hash; "admin" for the admin password) or raises 401 (missing/wrong key) / 429 (too many wrong ones)."""
+        tid = hashlib.sha256(token.encode()).hexdigest()
         with self.lock:
-            fails = self.fails.setdefault(who, deque())
-            while fails and fails[0] <= self.now() - 3600:
-                fails.popleft()
-            if len(fails) >= self.MAX_FAILS:
-                raise HTTPException(status_code=429, detail="틀린 키를 너무 많이 입력해 1시간 동안 막혔어요. 잠시 후 다시 해 주세요.")
-            if not key:
-                raise HTTPException(status_code=401, detail="베타 키가 필요해요")
-            if found := self.peek(key):
-                return found
-            fails.append(self.now())
-        log.warning("wrong beta key from %s", who)
-        raise HTTPException(status_code=401, detail="베타 키가 맞지 않아요")
+            if (hit := self.cache.get(tid)) and hit[0] > self.now():
+                return hit[1]
+        headers = {"apikey": self.anon_key, "Authorization": f"Bearer {token}"}
+        client = self.client or _http()
+        try:
+            res = client.get(f"{self.url}/auth/v1/user", headers=headers, timeout=5)
+            found = None
+            if res.status_code == 200:
+                rows = client.get(f"{self.url}/rest/v1/user_roles", params={"select": "role"}, headers=headers, timeout=5)
+                rows.raise_for_status()
+                found = (res.json()["id"], frozenset(r["role"] for r in rows.json()))
+            elif res.status_code not in (401, 403):
+                res.raise_for_status()
+        except Exception:  # Supabase가 안 되면 이번 요청만 손님으로 (캐시하지 않는다)
+            log.warning("supabase login check failed", exc_info=True)
+            return None
+        with self.lock:
+            self.cache[tid] = (self.now() + self.TTL, found)
+            while len(self.cache) > 2000:
+                self.cache.popitem(last=False)
+        return found
 
 
 VISIT_PATHS = {"/", *SPA_PATHS, "/guide", "/send", "/changelog", *(f"/guide/{t}" for t in GUIDE_TOPICS)}
@@ -282,54 +285,6 @@ class VisitTracker:
                 return False
             self.seen[(v, path)] = now
             return True
-
-
-class AdminGuard:
-    """Admin password checks per visitor: a warning from the WARN_AT-th wrong password, and from the BLOCK_AT-th
-    that visitor (IP) can't reach the admin page at all, even with the right password. Kept in memory: a restart
-    or redeploy (Render sleeps after 15 minutes without visitors) clears it."""
-
-    WARN_AT, BLOCK_AT = 3, 5
-    LOCK_AT = 20  # 모든 IP를 합쳐 1시간에 이만큼 틀리면 1시간 잠금 (IP 헤더를 바꿔 가며 시도하는 것을 막는다)
-
-    def __init__(self, key: str, now: Callable[[], float] = time.time):
-        self.key, self.now = key, now
-        self.failures: dict[str, int] = {}
-        self.recent: deque[float] = deque()  # 최근 1시간의 틀린 시각 (모든 IP)
-        self.lock = threading.Lock()
-
-    def open_to(self, who: str) -> None:
-        """Raises 404 (no admin page) or 403 (this visitor is blocked)."""
-        if not self.key:
-            raise HTTPException(status_code=404)
-        if self.failures.get(who, 0) >= self.BLOCK_AT:
-            raise HTTPException(status_code=403, detail=self._blocked())
-
-    def check(self, who: str, given: str | None) -> None:
-        """Raises 404 (no admin page), 403 (blocked) or 401 (wrong or missing password)."""
-        with self.lock:
-            self.open_to(who)
-            if not given:  # 아직 입력 전 (틀린 횟수에 넣지 않음)
-                raise HTTPException(status_code=401, detail="관리자 비밀번호를 입력하세요")
-            while self.recent and self.recent[0] <= self.now() - 3600:
-                self.recent.popleft()
-            if len(self.recent) >= self.LOCK_AT:  # 맞는 비밀번호도 잠금이 풀릴 때까지 받지 않는다
-                raise HTTPException(status_code=429, detail="틀린 비밀번호가 많아 관리자 로그인이 잠시 잠겼습니다. 1시간 뒤에 다시 해 주세요.")
-            if hmac.compare_digest(given.encode(), self.key.encode()):
-                self.failures.pop(who, None)
-                return
-            n = self.failures[who] = self.failures.get(who, 0) + 1
-            self.recent.append(self.now())
-        log.warning("wrong admin password from %s (%d)", who, n)
-        if n >= self.BLOCK_AT:
-            raise HTTPException(status_code=403, detail=self._blocked())
-        detail = "관리자 비밀번호가 맞지 않습니다."
-        if n >= self.WARN_AT:
-            detail += f" {n}회 틀렸습니다 — {self.BLOCK_AT}회 틀리면 이 IP에서 관리자 페이지 접근이 막힙니다."
-        raise HTTPException(status_code=401, detail=detail)
-
-    def _blocked(self) -> str:
-        return f"비밀번호를 {self.BLOCK_AT}회 틀려 이 IP에서 관리자 페이지 접근이 막혔습니다."
 
 
 class HourlyLimit:
@@ -833,10 +788,6 @@ class ScreenshotTeamPickRequest(BaseModel):
     grade: int = Field(default=8, ge=1, le=13)
 
 
-class BetaCheck(BaseModel):
-    key: str = Field(max_length=64)
-
-
 class FeatureUsage(BaseModel):
     event: Literal["squad_send", "squad_loaded", "squad_failed", "poster_start", "poster_ready",
                    "poster_failed", "poster_download", "manager_open", "fc_open", "mileage_open",
@@ -1204,26 +1155,24 @@ def create_app(
     backend: str = "rules",
     limit: RateLimit | None = None,
     chat_log: ChatLog | None = None,
-    admin_key: str | None = None,
     shop_catalog_path: Path | None = None,
     shop_prob_path: Path | None = None,
     card_cache_path: Path | str | None = None,
+    accounts: Accounts | None = None,
 ) -> FastAPI:
-    """`admin_key` (기본: 환경 변수 ADMIN_KEY) 가 있으면 /admin 에서 답변 기록을 볼 수 있다.
-    환경 변수 BETA_KEY_HASHES (쉼표로 구분한 키 SHA-256, 없으면 베타 꺼짐)·BETA_PER_DAY (키당 하루 질문, 30)·BETA_CLOSED (1이면 질문 거절)로
-    클로즈드 베타, CHAT_TOTAL_PER_DAY로 서비스 전체 하루 질문 수(300)."""
+    """환경 변수 SUPABASE_URL·SUPABASE_ANON_KEY (없으면 로그인 꺼짐 — 관리자 페이지도 없음)·BETA_PER_DAY (회원의 하루 질문, 30)·
+    BETA_CLOSED (1이면 관리자 말고는 질문 거절)로 로그인, CHAT_TOTAL_PER_DAY로 서비스 전체 하루 질문 수(300).
+    관리자 = Supabase user_roles에 admin이 있는 회원 (/admin 답변 기록, 질문 수 무제한)."""
     db_path = Path(db_path)
     shop_cat = Path(shop_catalog_path) if shop_catalog_path is not None else DEFAULT_SHOP_CATALOG
     shop_prob = Path(shop_prob_path) if shop_prob_path is not None else DEFAULT_SHOP_PROBABILITIES
     shop_lock = threading.Lock()
     limit = limit or RateLimit(total_per_day=int(os.environ.get("CHAT_TOTAL_PER_DAY", "300")))
-    admin_key = admin_key if admin_key is not None else os.environ.get("ADMIN_KEY", "")
-    beta = BetaGate(os.environ.get("BETA_KEY_HASHES", "").split(","), int(os.environ.get("BETA_PER_DAY", "30")), os.environ.get("BETA_CLOSED") == "1", admin_key=admin_key,
-                    trial_per_day=int(os.environ.get("BETA_TRIAL_PER_DAY", "200")))  # 체험 질문 하루 합계 (방문자당 TRIAL_PER_VISITOR)
+    beta = accounts or Accounts(os.environ.get("SUPABASE_URL", ""), os.environ.get("SUPABASE_ANON_KEY", ""), int(os.environ.get("BETA_PER_DAY", "30")),
+                                os.environ.get("BETA_CLOSED") == "1", trial_per_day=int(os.environ.get("BETA_TRIAL_PER_DAY", "200")))  # 체험 질문 하루 합계 (방문자당 TRIAL_PER_VISITOR)
     chat_log = chat_log or ChatLog()
     cost_workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix="chat-cost")
-    visits = VisitTracker(os.environ.get("VISIT_SALT") or admin_key, chat_log.now)
-    admin = AdminGuard(admin_key)
+    visits = VisitTracker(os.environ.get("VISIT_SALT") or os.environ.get("ADMIN_KEY", ""), chat_log.now)  # 재시작해도 같은 방문자 id (체험 횟수)
     if not db_path.exists():
         raise FileNotFoundError(db_path)
     cache_file = (
@@ -1278,15 +1227,39 @@ def create_app(
     squads: OrderedDict[str, tuple[str, dict[str, Any]]] = OrderedDict()  # 답 id → 그 답의 스쿼드 도구 호출 (최근 것만)
     restored = threading.Lock()  # 첫 베타 질문에서 한 번만 오늘 기록으로 키별 카운터를 채운다 (잡은 채로 둠 = 끝)
 
-    def beta_id(request: Request) -> str | None:
-        """The beta key's id for a request that needs a key (None when the beta is off); raises 401/429 otherwise."""
-        return beta.identify(_visitor(request), request.headers.get("x-beta-key")) if beta.enabled else None
+    def account(request: Request) -> tuple[str, frozenset[str]] | None:
+        """(Supabase user id, roles) of a logged-in request, else None."""
+        auth = request.headers.get("authorization", "")
+        return beta.user(auth[7:].strip()) if auth[:7].lower() == "bearer " else None
 
-    def trial_id(request: Request) -> str | None:
-        """Only /api/chat: a request with no key at all gets a daily trial id (None when trials are off or a key was given — wrong keys are not trials)."""
-        if beta.enabled and beta.trial_per_day > 0 and not request.headers.get("x-beta-key"):
-            return "trial-" + visits.visitor_id(_visitor(request), request.headers.get("user-agent", ""))
-        return None
+    def from_admin(request: Request) -> bool:
+        """관리자 계정(user_roles에 admin)으로 로그인한 요청인지."""
+        return bool((acct := account(request)) and "admin" in acct[1])
+
+    def logged_in(request: Request) -> bool:
+        """로그인한 회원은 모든 기능을 쓴다 (스크린샷·대화 기록·/labs·/unlimit)."""
+        return account(request) is not None
+
+    def member_id(request: Request) -> str | None:
+        """"admin", or "u-…" (회원 id 해시 앞 12자) for a logged-in member, else None."""
+        if not (acct := account(request)):
+            return None
+        return "admin" if "admin" in acct[1] else "u-" + hashlib.sha256(acct[0].encode()).hexdigest()[:12]
+
+    def require_admin(request: Request) -> None:
+        """관리자 API: 로그인이 꺼져 있으면 없는 페이지(404), 로그인 전 401, 관리자가 아니면 403."""
+        if not beta.enabled:
+            raise HTTPException(status_code=404)
+        if not (acct := account(request)):
+            raise HTTPException(status_code=401, detail="관리자 계정으로 로그인해 주세요.")
+        if "admin" not in acct[1]:
+            raise HTTPException(status_code=403, detail="관리자 계정이 아니에요.")
+
+    def kid_for(request: Request) -> str | None:
+        """Whose daily question count a question goes to: a member (member_id), else this visitor's daily trial id. Login off = None (per IP)."""
+        if not beta.enabled:
+            return None
+        return member_id(request) or "trial-" + visits.visitor_id(_visitor(request), request.headers.get("user-agent", ""))
 
     def restore_counts() -> None:
         # Render가 잠들었다 깨면 메모리 카운터가 비므로 오늘(KST) 기록에서 다시 센다. 실패해도 다시 시도하지 않는다 (느린 읽기가 질문마다 붙지 않게)
@@ -1447,32 +1420,18 @@ def create_app(
         }
 
     @app.get("/api/beta")
-    def beta_status() -> dict[str, bool]:
-        return {"beta": beta.enabled, "closed": beta.enabled and beta.closed}
-
-    @app.post("/api/beta/check")
-    def beta_check(req: BetaCheck, request: Request) -> dict[str, bool]:
-        if beta.enabled:
-            try:
-                beta.identify(_visitor(request), req.key)
-            except HTTPException:
-                chat_log.record(outcome="beta_check", ok=False)
-                raise
-            chat_log.record(outcome="beta_check", ok=True)
-        return {"ok": True}
-
-    def from_admin(request: Request) -> bool:
-        """관리자 기기(관리자 비밀번호를 기억한 브라우저)의 요청인지 — 틀린 값은 그냥 일반 방문으로 센다 (막거나 횟수를 세지 않는다)."""
-        given = request.headers.get("x-admin-key") or ""
-        return bool(admin_key and given) and hmac.compare_digest(given.encode(), admin_key.encode())
+    def beta_status() -> dict[str, Any]:
+        """로그인 설정 (anon key는 브라우저에 공개되는 키 — 권한은 Supabase의 행 단위 보안이 막는다)."""
+        login = {"url": beta.url, "anon_key": beta.anon_key} if beta.enabled else None
+        return {"login": login, "closed": beta.enabled and beta.closed}
 
     def _screenshot_enabled_for(request: Request) -> bool:
-        """스쿼드 스크린샷 복구 권한: 기본은 관리자(ADMIN_KEY) 전용. 공개 전환 시 SCREENSHOT_PUBLIC=1로 연다."""
-        return os.environ.get("SCREENSHOT_PUBLIC") == "1" or from_admin(request)
+        """스쿼드 스크린샷 복구 권한: 로그인한 회원. 공개 전환 시 SCREENSHOT_PUBLIC=1로 연다."""
+        return os.environ.get("SCREENSHOT_PUBLIC") == "1" or logged_in(request)
 
     def _sessions_enabled_for(request: Request) -> bool:
-        """대화 세션 저장·복원 권한: 기본은 관리자(ADMIN_KEY) 전용. 공개 전환 시 SESSIONS_PUBLIC=1로 연다."""
-        return os.environ.get("SESSIONS_PUBLIC") == "1" or from_admin(request)
+        """대화 세션 저장·복원 권한: 로그인한 회원. 공개 전환 시 SESSIONS_PUBLIC=1로 연다."""
+        return os.environ.get("SESSIONS_PUBLIC") == "1" or logged_in(request)
 
     @app.post("/api/feature-usage", status_code=204, include_in_schema=False)
     def feature_usage(req: FeatureUsage, request: Request) -> Response:
@@ -1486,7 +1445,7 @@ def create_app(
         path = req.path.split("?")[0].split("#")[0].rstrip("/") or "/"
         ua = request.headers.get("user-agent", "")
         v = visits.visitor_id(_visitor(request), ua)
-        kid = beta.peek(request.headers.get("x-beta-key")) if beta.enabled else None
+        kid = member_id(request)
         if from_admin(request) or kid == "admin":
             return Response(status_code=204)
         if path in VISIT_PATHS and visits.first(v, path) and visit_limit.check(_visitor(request)):
@@ -2237,7 +2196,7 @@ def create_app(
         reset = 지금까지 보낸 글을 지운다 (도구를 부르기 전에 쓴 글이었음). tool = 지금 부르는 도구(name, args).
         trace = (/trace) 모델 선택·생각·도구 결과·모델 전환. 질문 수 제한에 걸리면 429 (detail = 안내 문구)."""
         who = _visitor(request)
-        kid = trial_id(request) or beta_id(request)
+        kid = kid_for(request)
         if beta.enabled and beta.closed and kid != "admin":  # 관리자는 종료 후에도 점검할 수 있다
             raise HTTPException(status_code=403, detail="베타가 종료됐어요")
         log_context = {"source": "main", **({"key": kid} if kid else {})}  # 기록에는 키 해시 앞 12자만 (원문 키·IP는 남기지 않는다)
@@ -2249,14 +2208,8 @@ def create_app(
         research_available = backend == "llm" and research.configured()
         is_admin = kid == "admin"
         ident = kid or who
-        if (unlimit or research_available) and not is_admin and (given := request.headers.get("x-admin-key")):
-            try:
-                admin.check(who, given)
-                is_admin = True
-            except HTTPException:
-                pass
-        if labs:  # 누구나 켜고 끌 수 있다. 관리자 말고는 실제 조사가 하루 LABS_PER_DAY번
-            if not research_available:
+        if labs:  # 로그인한 회원이 켜고 끈다. 관리자 말고는 실제 조사가 하루 LABS_PER_DAY번
+            if not research_available or not logged_in(request):
                 raise HTTPException(status_code=404, detail="invalid command.")
             session_id = req.session_id or uuid.uuid4().hex
             session = session_for(session_id)
@@ -2274,7 +2227,7 @@ def create_app(
                      _event(type="done", tool_calls=[])]
             return StreamingResponse(iter(lines), media_type="application/x-ndjson")
         if unlimit:
-            if backend != "llm" or not is_admin:
+            if backend != "llm" or not logged_in(request):
                 raise HTTPException(status_code=404, detail="invalid command.")
             session_id = req.session_id or uuid.uuid4().hex
             session = session_for(session_id)
@@ -2484,8 +2437,6 @@ def create_app(
     def attach_team(req: TeamRequest, request: Request) -> dict[str, Any]:
         """@닉네임: that user's latest starting XI, attached to the conversation (sent ahead of each question).
         "#피드ID" instead: the starting XI of that squad maker feed. Visitors on a trial (no key) may attach a team too."""
-        if not trial_id(request):  # 체험 방문자도 @·# 팀을 붙일 수 있다 (넥슨 API는 TEAM_PER_HOUR로 따로 제한)
-            beta_id(request)
         nickname = req.nickname.strip().removeprefix("@").strip()  # 스쿼드메이커는 "@닉네임"으로 보낸다
         if not nickname:
             raise HTTPException(status_code=400, detail="구단주명을 입력해 주세요.")
@@ -2531,8 +2482,6 @@ def create_app(
         session_id: str = Query(max_length=64),
         surface: Literal["chat", "squad_maker"] = Query(default="chat"),
     ) -> dict[str, bool]:
-        if not trial_id(request):
-            beta_id(request)
         pool = sm_sessions if surface == "squad_maker" else sessions
         session = session_for(session_id, pool)
         session.team = session.attached = None
@@ -2661,8 +2610,6 @@ def create_app(
         force_refresh: bool = Query(default=False),
     ) -> dict[str, Any]:
         """로컬 DB에 없는 카드까지 넥슨 데이터센터에서 실시간 검색 + 사이드카 캐시 저장."""
-        if not trial_id(request):
-            beta_id(request)
         has_filter = f.position.strip().upper() not in ("", "ALL") or any(
             v.strip() if isinstance(v, str) else v is not None
             for v in f.model_dump(exclude={"position", "sort", "grade"}).values()
@@ -2694,7 +2641,7 @@ def create_app(
         return {"cards": cards, "source": "cache" if meta_out.get("cache_hit") else "datacenter"}
 
     def _check_screenshot_access(request: Request) -> None:
-        """기본은 관리자(X-Admin-Key) 전용. 추후 유료 플랜/공개 전환 시 이 한 곳에서 연다."""
+        """로그인한 회원 전용. 추후 유료 플랜/공개 전환 시 이 한 곳에서 연다."""
         if not _screenshot_enabled_for(request):
             raise HTTPException(status_code=403, detail="스쿼드 스크린샷 복구는 현재 관리자 전용 기능이에요.")
 
@@ -2702,8 +2649,6 @@ def create_app(
     def api_squad_maker_import_screenshot(req: ScreenshotImportRequest, request: Request) -> dict[str, Any]:
         """스쿼드 스크린샷 이미지를 비전 AI + DB 교차매칭으로 스쿼드메이커 상태에 복원."""
         _check_screenshot_access(request)
-        if not from_admin(request) and not trial_id(request):
-            beta_id(request)
         _, raw_bytes = _decode_screenshot_data_url(req.image)
         digest = hashlib.sha256(raw_bytes).hexdigest()
 
@@ -2831,8 +2776,6 @@ def create_app(
     def api_team_screenshot_pick(req: ScreenshotTeamPickRequest, request: Request) -> dict[str, Any]:
         """메인 챗봇 스크린샷 첨부의 헷갈리는 슬롯을 사용자가 고른 카드로 1클릭 확정."""
         _check_screenshot_access(request)
-        if not from_admin(request) and not trial_id(request):
-            beta_id(request)
         with lock:
             session = sessions.get(req.session_id)
             if session is None or session.screenshot_state is None:
@@ -2870,8 +2813,6 @@ def create_app(
     @app.post("/api/squad-maker/export")
     def api_squad_maker_export(req: SquadMakerExportRequest, request: Request) -> dict[str, Any]:
         """스쿼드메이커에서 직접 짠 11명 스쿼드를 /send?id=... 내보내기 링크로 저장."""
-        if not trial_id(request):
-            beta_id(request)
         try:
             fm, templates = formation_slots(req.formation, strict=True)
         except ValueError:
@@ -2961,7 +2902,7 @@ def create_app(
     def api_squad_maker_chat(req: SquadMakerChatRequest, request: Request) -> StreamingResponse:
         """스쿼드메이커 전용 AI 채팅 (짧은 답변 + 캔버스 즉시 반영)."""
         who = _visitor(request)
-        kid = trial_id(request) or beta_id(request)
+        kid = kid_for(request)
         if beta.enabled and beta.closed and kid != "admin":
             raise HTTPException(status_code=403, detail="베타가 종료됐어요")
         log_context = {"source": "squad", **({"key": kid} if kid else {})}
@@ -3084,10 +3025,7 @@ def create_app(
         """스쿼드메이커로 내보내기 (/send 페이지): the answer's squad as a squad maker link for the FCLM bookmarklet,
         with the players on their slots for the preview."""
         if req.id in custom_exports:
-            if not trial_id(request):
-                beta_id(request)
             return custom_exports[req.id]
-        beta_id(request)
         with lock:
             found = squads.get(req.id)
         if not found:
@@ -3101,7 +3039,7 @@ def create_app(
     @app.post("/api/feedback")
     def feedback(req: Feedback, request: Request) -> dict[str, bool]:
         """👍/👎 under an answer (shown only now and then): kept as its own record, joined to the question by id."""
-        kid = beta_id(request)
+        kid = member_id(request)
         if not feedback_limit.check(_visitor(request)):
             raise HTTPException(status_code=429, detail="잠시 후 다시 눌러 주세요.")
         chat_log.record(outcome="feedback", ref=req.id, vote=req.vote, **({"key": kid} if kid else {}))
@@ -3128,34 +3066,35 @@ def create_app(
 
     @app.get("/admin", include_in_schema=False)
     def admin_page(request: Request) -> FileResponse:
-        admin.open_to(_visitor(request))
-        return FileResponse(STATIC_DIR / "admin.html")  # 비밀번호는 페이지에서 입력받아 아래 API에 헤더로 보낸다
+        if not beta.enabled:
+            raise HTTPException(status_code=404)
+        return FileResponse(STATIC_DIR / "admin.html")  # 관리자 확인은 페이지가 로그인 토큰으로 부르는 아래 API에서
 
     @app.get("/api/admin/logs", include_in_schema=False)
     def admin_logs(
-        request: Request, days: int = Query(default=7, ge=1, le=90), x_admin_key: str | None = Header(default=None)
+        request: Request, days: int = Query(default=7, ge=1, le=90)
     ) -> dict[str, Any]:
-        admin.check(_visitor(request), x_admin_key)
+        require_admin(request)
         return chat_log.summary(days)
 
     @app.get("/api/admin/detail", include_in_schema=False)
-    def admin_detail(request: Request, id: str = Query(max_length=40), x_admin_key: str | None = Header(default=None)) -> dict[str, Any]:
+    def admin_detail(request: Request, id: str = Query(max_length=40)) -> dict[str, Any]:
         """A question's trace and answer (saved ones always, others for the last week)."""
-        admin.check(_visitor(request), x_admin_key)
+        require_admin(request)
         if (found := chat_log.detail(id)) is None:
             raise HTTPException(status_code=404, detail="일주일이 지나 지워졌거나 없는 기록이에요.")
         return found
 
     @app.post("/api/admin/saved/{item_id}", include_in_schema=False)
-    def admin_save(item_id: str, request: Request, x_admin_key: str | None = Header(default=None)) -> dict[str, Any]:
-        admin.check(_visitor(request), x_admin_key)
+    def admin_save(item_id: str, request: Request) -> dict[str, Any]:
+        require_admin(request)
         if (item := chat_log.save(item_id)) is None:
             raise HTTPException(status_code=404, detail="일주일이 지나 지워졌거나 없는 기록이에요.")
         return item
 
     @app.delete("/api/admin/saved/{item_id}", include_in_schema=False)
-    def admin_unsave(item_id: str, request: Request, x_admin_key: str | None = Header(default=None)) -> dict[str, bool]:
-        admin.check(_visitor(request), x_admin_key)
+    def admin_unsave(item_id: str, request: Request) -> dict[str, bool]:
+        require_admin(request)
         if not chat_log.unsave(item_id):
             raise HTTPException(status_code=404, detail="저장한 기록이 아니에요.")
         return {"ok": True}
@@ -3172,8 +3111,8 @@ def create_app(
         }
 
     @app.get("/api/admin/shop/status", include_in_schema=False)
-    def admin_shop_status(request: Request, x_admin_key: str | None = Header(default=None)) -> dict[str, Any]:
-        admin.check(_visitor(request), x_admin_key)
+    def admin_shop_status(request: Request) -> dict[str, Any]:
+        require_admin(request)
         with shop_lock:
             cat_exists = shop_cat.exists()
             prob_exists = shop_prob.exists()
@@ -3199,9 +3138,8 @@ def create_app(
         request: Request,
         force: bool = Query(default=False),
         skip_crawl: bool = Query(default=False),
-        x_admin_key: str | None = Header(default=None),
     ) -> dict[str, Any]:
-        admin.check(_visitor(request), x_admin_key)
+        require_admin(request)
         with shop_lock:
             if not skip_crawl:
                 try:
@@ -3239,9 +3177,8 @@ def create_app(
     @app.post("/api/admin/shop/import-prob", include_in_schema=False)
     async def admin_shop_import_prob(
         request: Request,
-        x_admin_key: str | None = Header(default=None),
     ) -> dict[str, Any]:
-        admin.check(_visitor(request), x_admin_key)
+        require_admin(request)
         body = await request.body()
         if len(body) > 10 * 1024 * 1024:
             raise HTTPException(status_code=413, detail="요청 본문이 10MB를 초과했어요.")

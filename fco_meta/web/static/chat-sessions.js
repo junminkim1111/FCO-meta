@@ -1,4 +1,5 @@
-// Decoupled conversation session store (currently localStorage; swappable for remote DB API later).
+// Conversation session store: localStorage, plus an optional `remote` ({ save(session), remove(id) }) that mirrors every change
+// (로그인한 회원은 Supabase로 — auth.js remoteSessions). replaceAll() fills the local copy from the remote list.
 
 export function formatRelativeTime(ts, now = Date.now()) {
   if (!ts || !Number.isFinite(ts)) return "";
@@ -48,7 +49,7 @@ function stripHeavySnapshots(session) {
   };
 }
 
-export function createSessionStore(namespace = "main", { maxSessions = 30 } = {}) {
+export function createSessionStore(namespace = "main", { maxSessions = 30, remote = null } = {}) {
   const listKey = `fclm-sessions-${namespace}-v1`;
   const activeKey = `fclm-sessions-${namespace}-active-v1`;
 
@@ -106,7 +107,12 @@ export function createSessionStore(namespace = "main", { maxSessions = 30 } = {}
       if (!session || typeof session.id !== "string") return false;
       const items = readAll().filter((s) => s.id !== session.id);
       items.unshift(session);
+      remote?.save(session);
       return writeAll(items);
+    },
+
+    replaceAll(items) {
+      writeAll(items.filter((s) => s && typeof s.id === "string" && Array.isArray(s.turns)));
     },
 
     rename(id, newTitle) {
@@ -119,6 +125,7 @@ export function createSessionStore(namespace = "main", { maxSessions = 30 } = {}
       target.customTitle = true;
       target.updatedAt = Date.now();
       writeAll(items);
+      remote?.save(target);
       return target;
     },
 
@@ -126,6 +133,7 @@ export function createSessionStore(namespace = "main", { maxSessions = 30 } = {}
       if (!id) return;
       const next = readAll().filter((s) => s.id !== id);
       writeAll(next);
+      remote?.remove(id);
       if (this.getActiveId() === id) this.setActiveId(null);
     },
 

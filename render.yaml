@@ -16,9 +16,13 @@ services:
         sync: false
       - key: OPENGATEWAY_API_KEY  # /model deepseek (DeepSeek V4.1 Flash Eco, OpenGateway). 없으면 그 모델만 꺼짐
         sync: false
-      - key: ADMIN_KEY      # /admin 답변 기록 페이지 비밀번호 (없으면 페이지가 꺼져 있음)
+      - key: ADMIN_KEY      # 방문자 id의 소금 (재시작해도 체험 횟수 유지). 관리자는 이제 Supabase user_roles의 admin 계정
         sync: false
       - key: OPENROUTER_API_KEY  # Jev(질문 거르기·모델 선택)와 기본 모델 GPT-6 Luna (없으면 Jev 없이, 기본 모델은 "지금은 쓸 수 없어요")
         sync: false
       - key: NEXON_API_KEY  # 채팅의 @닉네임 팀 불러오기 (없으면 그 기능만 꺼짐)
+        sync: false
+      - key: SUPABASE_URL   # 로그인 (docs/LOGIN_SETUP.md). 없으면 로그인이 꺼지고 누구나 IP별 제한으로 쓴다
+        sync: false
+      - key: SUPABASE_ANON_KEY  # Supabase anon public 키 (브라우저에 공개되는 키, service_role 키가 아님)
         sync: false

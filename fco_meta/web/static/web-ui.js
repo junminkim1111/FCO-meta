@@ -6,6 +6,7 @@ import { rubberSegment } from "/static/rubber-segment.js"; // 분포 전환 (Rea
 import { mountSpringInput } from "/static/spring-input.js";
 import { traceBox } from "/static/trace.js";
 import { mountOrb } from "/static/orb.js"; // 생각 중 오브
+import { mountDither } from "/static/dither.js"; // 로그인 창 왼쪽 물결
 import { botAvatar as eyeTracker } from "/static/bot-avatar.js"; // 챗봇 칸 제목·스쿼드메이커의 봇 아바타 (bot-avatars, MIT)
 import { renderMarkdown } from "/static/md.js"; // 답의 마크다운 표시
 import { mountGooMenu } from "/static/goo-menu.js"; // 입력창 + → @ 내 팀 · # 스쿼드 피드 · > 보고 있는 화면
@@ -14,6 +15,7 @@ import { mountFileDrop } from "/static/file-drop.js";
 import { mountSquadValueFilter, formatSvRange } from "/static/range-slider.js";
 import { mountSidebar } from "/static/sidebar.js";
 import { createSessionStore, formatRelativeTime, sessionDateBucket, sessionPreview } from "/static/chat-sessions.js";
+import { initAuth, authHeader, authUser, login, logout, remoteSessions } from "/static/auth.js";
 import { mountRecordView } from "/static/record-view.js";
 import { mountToolsView } from "/static/tools-view.js";
 import { mountEfficiencyView } from "/static/efficiency-view.js";
@@ -1182,7 +1184,7 @@ async function attachRankerTeam(nickname, rm, btn, { circle } = {}) {
       body: JSON.stringify({ nickname, session_id: sessionId, mode: rm }),
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok && res.status === 401 && beta) rejectedKey(data.detail);
+    if (!res.ok && res.status === 401 && beta) askLogin(data.detail);
     if (!res.ok) {
       btn.title = data.detail || "팀을 불러오지 못했어요.";
       lb.fail("불러오기 실패");
@@ -1249,7 +1251,7 @@ async function requestCoachCoaching(nickname, rm = "official", btn = null) {
           body: JSON.stringify({ nickname, session_id: sessionId, mode: rm }),
         });
         const data = await res.json().catch(() => ({}));
-        if (!res.ok && res.status === 401 && beta) rejectedKey(data.detail);
+        if (!res.ok && res.status === 401 && beta) askLogin(data.detail);
         if (res.ok) {
           recordFeature("team_attach");
           sessionId = data.session_id;
@@ -1360,7 +1362,9 @@ function stopSnow() {
   snowFall?.destroy();
   snowFall = null;
 }
-const mainSessions = createSessionStore("main", { maxSessions: 30 });
+// 로그인한 회원은 자기 칸(u-회원id)에 두고 Supabase와 맞춘다. 로그인에서 막 돌아온 첫 화면은 authReady 뒤에 다시 만든다
+const sessionStore = () => createSessionStore(authUser() ? `u-${authUser().id}` : "main", { maxSessions: 30, remote: authUser() ? remoteSessions : null });
+let mainSessions = sessionStore();
 let sessionsEnabled = false;
 let activeSessionId = null;
 let needsHistoryRestore = false;
@@ -1800,11 +1804,10 @@ const MODELS = { deepseek: ["deep_r", "Standard"], gpt: ["luna_r", "Preview"] };
 const DEFAULT_MODEL = "deepseek"; // 서버 mode auto가 답하는 모델 (선택창에 '기본' 표시)
 const modelText = (m) => `model: ${MODELS[m.key][1]}`;
 const modeOf = (m) => (m ? MODELS[m.key][0] : "auto"); // 서버에 보낼 mode
-// 클로즈드 베타: 서버가 켜져 있다고 알리면 키(localStorage)를 X-Beta-Key로 붙인다. 키가 없어도 하루 체험(질문 10개·팀 불러오기)은 되고, 서버가 401을 주면 입력창을 띄운다
-let beta = false, betaClosed = false, betaKey = "";
-try { betaKey = localStorage.getItem("fclm-beta-key") || ""; } catch {}
-const setBetaKey = (v) => { betaKey = v; try { v ? localStorage.setItem("fclm-beta-key", v) : localStorage.removeItem("fclm-beta-key"); } catch {} };
-const headers = () => ({ "Content-Type": "application/json", ...(betaKey && { "X-Beta-Key": betaKey }) });
+// 로그인 (auth.js): 서버가 로그인을 켜 두면 토큰을 Authorization으로 붙인다. 로그인 없이도 하루 체험(질문 5개·팀 불러오기)은 되고,
+// 서버가 401을 주면(체험을 다 씀·회원 전용) 로그인 창을 띄운다
+let beta = false;
+const headers = () => ({ "Content-Type": "application/json", ...authHeader() });
 function reportVisit(path, ref = "") {
   const norm = (path || "/").split("?")[0].split("#")[0].replace(/\/+$/, "") || "/";
   if (reportedVisits.has(norm)) return;
@@ -1812,29 +1815,31 @@ function reportVisit(path, ref = "") {
   fetch("/api/visit", { method: "POST", keepalive: true, headers: { ...headers(), ...adminHeader() }, body: JSON.stringify({ path: norm, ref }) }).catch(() => {}); // 방문 통계 (IP·UA는 서버가 해시로만)
 }
 reportVisit(location.pathname, document.referrer);
-function askKey(note = "") {
-  const dialog = $("beta-dialog");
-  $("beta-note").textContent = note; $("beta-key").value = "";
-  if (!dialog.open) dialog.showModal();
-  $("beta-key").focus();
+// 계정 창: 로그아웃 상태면 안내 + 구글·카카오 버튼, 로그인 상태면 이름 + 로그아웃
+function askLogin(note = "") {
+  const dialog = $("login-dialog"), user = authUser();
+  $("login-note").textContent = note;
+  $("login-title").textContent = user ? `${user.name}님으로 로그인했어요` : "로그인";
+  $("login-out").hidden = !!user;
+  $("login-in").hidden = !user;
+  $("login-logout").hidden = !user;
+  if (dialog.open) return;
+  dialog.showModal();
+  const stop = $("login-dither").offsetWidth ? mountDither($("login-dither")) : () => {}; // 모바일은 그림 패널이 숨어 있어 안 돌린다
+  dialog.addEventListener("close", stop, { once: true });
 }
-// 서버가 키를 거절했다 → 저장된 키를 지우고 다시 묻는다
-const rejectedKey = (note) => { setBetaKey(""); askKey(note); };
-$("beta-form").addEventListener("submit", async (ev) => {
-  ev.preventDefault();
-  const value = $("beta-key").value.trim();
-  if (!value) return;
-  $("beta-ok").disabled = true;
-  try {
-    const res = await fetch("/api/beta/check", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: value }) });
-    if (res.ok) { setBetaKey(value); $("beta-dialog").close(); $("msg").focus(); return; }
-    $("beta-note").textContent = (await res.json().catch(() => ({}))).detail || "키를 확인하지 못했어요. 잠시 뒤 다시 입력해 주세요.";
-  } catch { $("beta-note").textContent = "연결이 끊겼어요. 인터넷 연결을 확인하고 다시 해 주세요."; }
-  finally { $("beta-ok").disabled = false; }
+$("login-cancel").addEventListener("click", () => $("login-dialog").close());
+$("login-logout").addEventListener("click", () => logout());
+for (const b of document.querySelectorAll("[data-login]")) b.addEventListener("click", () => login(b.dataset.login));
+$("account-link").addEventListener("click", (ev) => { ev.preventDefault(); askLogin(); });
+const authReady = initAuth().then((b) => {
+  beta = !!b.login;
+  mainSessions = sessionStore();
+  $("account-wrap").hidden = !beta;
+  $("account-link").textContent = authUser() ? authUser().name : "로그인";
+  sidebar?.setAccount(beta ? authUser()?.name || "로그인" : null);
+  if (b.loginError) askLogin(b.loginError);
 });
-$("beta-cancel").addEventListener("click", () => $("beta-dialog").close());
-$("beta-change").addEventListener("click", (ev) => { ev.preventDefault(); askKey(); });
-fetch("/api/beta").then((r) => r.json()).then((b) => { beta = b.beta; betaClosed = b.closed; $("beta-change-wrap").hidden = !beta; }).catch(() => {});
 // 답을 기다리는 동안 보내기 버튼은 정지 버튼이 되고, 누르면 그 요청을 취소한다
 let inflight = null;
 let chatAvatar = null; // 제목의 봇 아바타: 답을 만드는 동안 '작업 중' 동작
@@ -1943,7 +1948,6 @@ async function send(text) {
   };
   try {
     const chatHeaders = headers();
-    try { const admin = localStorage.getItem("fclm-admin"); if (admin) chatHeaders["X-Admin-Key"] = admin; } catch {}
     recordFeature("main_chat");
     const res = await fetch("/api/chat", { method: "POST", headers: chatHeaders, signal: ctrl.signal,
                                            body: JSON.stringify({
@@ -2028,7 +2032,7 @@ async function send(text) {
     traceOutcome = "error";
     // 질문 수 제한(429)은 안내 문구 그대로, 그 밖의 실패는 "오류:"를 붙여 보여 준다
     if (!ctrl.signal.aborted) grow((answer ? "\n\n" : "") + (e.status ? e.message : "연결이 끊겨 답을 받지 못했어요. 잠깐 뒤에 다시 물어봐 주세요.")); // 서버 실패는 failure()의 안내문 그대로
-    if (e.status === 401 && beta) { if (!$("msg").value) $("msg").value = text; rejectedKey(e.message); } // 거절당한 질문 글은 입력창에 되돌려 둔다
+    if (e.status === 401 && beta) { if (!$("msg").value) $("msg").value = text; askLogin(e.message); } // 거절당한 질문 글은 입력창에 되돌려 둔다
   }
   timers.forEach(clearTimeout);
   setBusy(null);
@@ -2516,7 +2520,7 @@ async function loadTeam() {
     const body = { nickname, session_id: sessionId, ...(teamMark === "@" ? { mode: teamMode } : {}) };
     const res = await fetch("/api/team", { method: "POST", headers: headers(), body: JSON.stringify(body) });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok && res.status === 401 && beta) rejectedKey(data.detail);
+    if (!res.ok && res.status === 401 && beta) askLogin(data.detail);
     if (!res.ok) { $("team-hint").className = "hint err"; $("team-hint").textContent = data.detail || "팀을 불러오지 못했어요. 잠깐 뒤에 다시 해 주세요."; teamInput.error(); return; }
     recordFeature("team_attach");
     sessionId = data.session_id;
@@ -2634,9 +2638,9 @@ window.addEventListener("keydown", (ev) => {
     $("sess-list-btn")?.focus({ preventScroll: true });
   }
 });
-fetch("/api/meta", { headers: adminHeader() })
+authReady.then(() => fetch("/api/meta", { headers: { ...adminHeader(), ...authHeader() } }))
   .then((r) => (r.ok ? r.json() : null))
-  .then((d) => {
+  .then(async (d) => {
     if (d?.screenshot_enabled && !screenshotEnabled) {
       screenshotEnabled = true;
       gooMenu.destroy();
@@ -2648,6 +2652,8 @@ fetch("/api/meta", { headers: adminHeader() })
       $("chat-sess-bar").hidden = false;
       $("chat-sess-layer").hidden = false;
       $("chat").classList.add("has-sessions");
+      const pulled = await remoteSessions.pull(30).catch(() => null); // 회원: 다른 기기에서 쓴 대화까지 (실패하면 이 기기의 사본)
+      if (pulled) mainSessions.replaceAll(pulled);
       const lastId = mainSessions.getActiveId();
       const saved = lastId ? mainSessions.get(lastId) : null;
       if (saved && saved.turns?.length && !$("log").childElementCount && !inflight) {
@@ -3077,7 +3083,7 @@ $("ss-ok").addEventListener("click", async () => {
       body: JSON.stringify({ image: dataUrl, mode: ssMode, session_id: sessionId, surface: "main_chat" }),
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok && res.status === 401 && beta) rejectedKey(data.detail);
+    if (!res.ok && res.status === 401 && beta) askLogin(data.detail);
     if (!res.ok) {
       recordFeature("squad_screenshot_fail");
       ssDrop.reset();
@@ -3137,30 +3143,9 @@ $("team-name").addEventListener("keydown", (ev) => {
   if (ev.key === "Enter" && !ev.isComposing) { ev.preventDefault(); loadTeam(); }
   if (ev.key === "Escape") closeTeamBox();
 });
-// 채팅에 "/admin": 질문으로 보내지 않고 관리자 비밀번호를 받아, 맞으면 답변 기록 페이지로 간다
+// 채팅에 "/admin": 답변 기록 페이지로 간다 (관리자 계정인지는 그 페이지가 확인한다)
 function adminPrompt() {
-  const input = el("input", { type: "password", placeholder: "관리자 비밀번호", autocomplete: "current-password", required: true });
-  const note = el("div", { class: "admin-note", role: "alert" });
-  const form = el("form", { class: "msg bot" }, el("div", { text: "관리자 비밀번호를 입력하세요." }),
-                  el("div", { class: "admin-row" }, input, el("button", { type: "submit", text: "확인" })), note);
-  form.addEventListener("submit", async (ev) => {
-    ev.preventDefault();
-    const res = await fetch("/api/admin/logs?days=1", { headers: { "X-Admin-Key": input.value } }).catch(() => null);
-    if (res && res.ok) {
-      try { localStorage.setItem("fclm-admin", input.value); } catch {} // 기록 페이지가 다시 묻지 않도록 (이 기기에서 기억)
-      form.replaceWith(el("div", { class: "msg bot note done", text: "/admin 적용: 답 기록 페이지로 이동해요." }));
-      location.href = "/admin";
-      return;
-    }
-    // 3회부터 남은 기회 안내, 5회 틀리면 이 IP는 막힌다 (서버가 알려 준 문구 그대로)
-    const detail = res && res.status !== 404 ? (await res.json().catch(() => ({}))).detail : null;
-    note.textContent = !res ? "연결이 끊겼어요. 인터넷 연결을 확인해 주세요." : res.status === 404 ? "관리자 페이지가 꺼져 있어요." : detail || "비밀번호가 맞지 않아요.";
-    if (res && res.status === 403) for (const c of form.querySelectorAll("input, button")) c.disabled = true;
-    else input.select();
-  });
-  appendChatMessage(form);
-  $("log").scrollTop = $("log").scrollHeight;
-  input.focus();
+  location.href = "/admin";
 }
 const note = (text) => say("bot note done", text); // 명령어가 적용됐다는 안내
 $("model-cancel").addEventListener("click", () => $("model-dialog").close("no")); // 제출 버튼이 아니어야 창 안의 Enter가 '적용'이 된다
@@ -3183,11 +3168,9 @@ async function pickModel() {
 // /unlimit·/labs: 이 대화(세션)의 설정을 서버가 기억해야 해서 서버에 보내지만, 모델을 거치지 않으니 질문처럼 그리지 않고 안내 한 줄만
 async function sessionCommand(name) {
   try {
-    let admin = "";
-    try { admin = localStorage.getItem("fclm-admin") || ""; } catch {} // /admin으로 이 기기에 기억한 관리자 비밀번호
-    const res = await fetch("/api/chat", { method: "POST", headers: { ...headers(), ...(admin && { "X-Admin-Key": admin }) },
+    const res = await fetch("/api/chat", { method: "POST", headers: headers(),
                                            body: JSON.stringify({ message: name, session_id: sessionId }) });
-    if (res.status === 404) return invalidCommand(); // /unlimit은 관리자가 아니면, /labs는 웹 조사를 쓸 수 없는 서버면 없는 명령어
+    if (res.status === 404) return invalidCommand(); // 로그인하지 않았거나, /labs는 웹 조사를 쓸 수 없는 서버면 없는 명령어
     let text = "";
     for (const line of (await res.text()).split("\n")) {
       if (!line) continue;
@@ -3507,7 +3490,7 @@ function loadSquadMaker() {
       toMan,
       TRAIT_IMG,
       TRAIT_ICON,
-      betaHeaders: () => (betaKey ? { "X-Beta-Key": betaKey } : {}),
+      betaHeaders: authHeader,
       isScreenshotEnabled: () => screenshotEnabled,
       onScreenshotAccessChange: (fn) => { screenshotListeners.add(fn); if (screenshotEnabled) fn(true); },
       sendToMainChat: (sqView) => {
@@ -3655,6 +3638,7 @@ sidebar = mountSidebar({
   mobileRoot: $("mobile-nav"),
   value: activeNav,
   onChange: (id) => setNavView(id),
+  onAccount: () => askLogin(),
 });
 if (activeNav !== "home") setNavView(activeNav, { push: false });
 else syncNavUrl("home", { push: false });

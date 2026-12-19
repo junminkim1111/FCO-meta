@@ -360,9 +360,10 @@ def _pricing_payload(*, screenshot_public: bool, sessions_public: bool, beta_ena
         "beta": {
             "closed_beta_active": beta_enabled,
             "note": (
-                "현재 클로즈드 베타가 켜져 있어 베타 키가 없으면 하루 체험 횟수 제한(질문 10회·팀 불러오기)이 있으며, 베타 키는 안내된 오픈채팅으로 문의 가능."
+                "로그인하지 않으면 하루 질문 5회(팀 불러오기는 가능). 카카오·구글로 로그인하면 하루 질문 30회와 "
+                "대화 기록 저장·이미지로 스쿼드 불러오기 등 모든 기능을 쓸 수 있음."
                 if beta_enabled
-                else "현재 별도 베타 키 없이 이용 가능."
+                else "현재 로그인 없이 이용 가능."
             ),
         },
     }
@@ -400,7 +401,7 @@ def lookup_site_guide(
     if sessions_public is None:
         sessions_public = os.environ.get("SESSIONS_PUBLIC") == "1"
     if beta_enabled is None:
-        beta_enabled = bool(os.environ.get("BETA_KEYS", "").strip())
+        beta_enabled = bool(os.environ.get("SUPABASE_URL", "").strip())
 
     t = (topic or "").strip().casefold()
     q_raw = (query or "").strip()

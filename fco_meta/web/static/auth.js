@@ -1,0 +1,92 @@
+// 로그인 (Supabase · 구글/카카오): 서버 /api/beta가 login 설정(url, anon_key)을 주면 켜진다.
+// supabase-js 없이 REST 몇 개만 쓴다 — /authorize로 보내면 돌아올 때 주소 #뒤에 토큰이 붙어 온다 (implicit flow).
+// 토큰은 이 기기 localStorage에 두고 서버 요청에 Authorization으로 붙인다. 권한(user_roles)은 서버와 Supabase(행 단위 보안)가 막는다.
+const KEY = "fclm-auth";
+let cfg = null; // { url, anon_key }
+let sess = null; // { access_token, refresh_token, expires_at(초), user: { id, name } }
+try { sess = JSON.parse(localStorage.getItem(KEY) || "null"); } catch {}
+
+const store = (s) => { sess = s; try { s ? localStorage.setItem(KEY, JSON.stringify(s)) : localStorage.removeItem(KEY); } catch {} };
+const nowSec = () => Math.floor(Date.now() / 1000);
+
+export const authUser = () => sess?.user || null;
+export const authHeader = () => (sess ? { Authorization: `Bearer ${sess.access_token}` } : {});
+export const loginEnabled = () => !!cfg;
+
+async function gotrue(path, { headers, ...opts } = {}) {
+  const res = await fetch(`${cfg.url}/auth/v1/${path}`, { ...opts, headers: { apikey: cfg.anon_key, "Content-Type": "application/json", ...headers } });
+  if (!res.ok) throw Object.assign(new Error(`auth ${res.status}`), { status: res.status });
+  return res.status === 204 ? null : res.json();
+}
+
+const userOf = (u) => {
+  const m = u?.user_metadata || {};
+  return { id: u.id, name: m.name || m.full_name || m.nickname || m.preferred_username || u.email || "회원" };
+};
+
+async function refresh() {
+  try {
+    const d = await gotrue("token?grant_type=refresh_token", { method: "POST", body: JSON.stringify({ refresh_token: sess.refresh_token }) });
+    store({ access_token: d.access_token, refresh_token: d.refresh_token, expires_at: d.expires_at || nowSec() + d.expires_in, user: userOf(d.user) });
+  } catch (e) {
+    if (e.status >= 400 && e.status < 500) store(null); // 만료·취소된 로그인 → 로그아웃 (네트워크 오류면 다음에 다시)
+  }
+}
+// 토큰은 1시간짜리: 만료 5분 전부터 새로 받는다 (요청 헤더는 동기라 미리 갈아 둔다)
+const keepFresh = () => { if (cfg && sess && sess.expires_at - 300 < nowSec()) return refresh(); };
+
+// 첫 화면에서 한 번: 로그인 설정을 받고, 로그인에서 막 돌아왔으면 주소의 토큰을 저장한다. /api/beta 응답을 돌려준다
+export async function initAuth() {
+  const b = await fetch("/api/beta").then((r) => r.json()).catch(() => ({}));
+  cfg = b.login || null;
+  if (!cfg) return b;
+  const h = new URLSearchParams(location.hash.slice(1));
+  if (h.has("access_token") || h.has("error_description")) {
+    history.replaceState(history.state, "", location.pathname + location.search); // 토큰이 주소창·기록에 남지 않게
+    b.loginError = h.get("error_description") || "";
+    const token = h.get("access_token");
+    if (token) {
+      try {
+        const u = await gotrue("user", { headers: { Authorization: `Bearer ${token}` } });
+        store({ access_token: token, refresh_token: h.get("refresh_token"), expires_at: Number(h.get("expires_at")) || nowSec() + Number(h.get("expires_in") || 3600), user: userOf(u) });
+      } catch { b.loginError = "로그인을 확인하지 못했어요. 다시 해 주세요."; }
+    }
+  }
+  await keepFresh();
+  setInterval(keepFresh, 60_000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) keepFresh(); });
+  return b;
+}
+
+export function login(provider) {
+  location.href = `${cfg.url}/auth/v1/authorize?provider=${provider}&redirect_to=${encodeURIComponent(location.origin + location.pathname)}`;
+}
+
+export async function logout() {
+  try { await gotrue("logout", { method: "POST", headers: authHeader() }); } catch {}
+  const mine = sess?.user?.id && `fclm-sessions-u-${sess.user.id}`; // 이 기기에 둔 대화 사본도 지운다 (같이 쓰는 기기)
+  try { for (const k of Object.keys(localStorage)) if (mine && k.startsWith(mine)) localStorage.removeItem(k); } catch {}
+  store(null);
+  location.reload();
+}
+
+// 대화 기록 동기화 (Supabase chat_sessions 표). sessions 권한이 없으면 Supabase가 거절한다
+const rest = (query, { headers, ...opts } = {}) =>
+  fetch(`${cfg.url}/rest/v1/chat_sessions${query}`, { ...opts, headers: { apikey: cfg.anon_key, ...authHeader(), "Content-Type": "application/json", ...headers } });
+
+export const remoteSessions = {
+  async pull(limit) {
+    if (!cfg || !sess) return null;
+    const res = await rest(`?select=data&order=updated_at.desc&limit=${limit}`);
+    return res.ok ? (await res.json()).map((r) => r.data) : null;
+  },
+  save(s) {
+    if (!cfg || !sess) return;
+    const row = { id: s.id, data: s, updated_at: new Date(s.updatedAt || Date.now()).toISOString() };
+    rest("", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify(row) }).catch(() => {});
+  },
+  remove(id) {
+    if (!cfg || !sess) return;
+    rest(`?id=eq.${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => {});
+  },
+};

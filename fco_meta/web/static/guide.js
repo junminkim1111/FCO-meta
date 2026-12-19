@@ -411,8 +411,8 @@ if (scopeLine) json("/api/meta").then((m) => {
 
 // 방문 통계 (IP·UA는 서버가 해시로만)
 {
-  let key = ""; try { key = localStorage.getItem("fclm-beta-key") || ""; } catch {}
-  fetch("/api/visit", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json", ...(key && { "X-Beta-Key": key }), ...adminHeader() }, body: JSON.stringify({ path: location.pathname, ref: document.referrer }) }).catch(() => {});
+  let token = ""; try { token = JSON.parse(localStorage.getItem("fclm-auth") || "null")?.access_token || ""; } catch {}
+  fetch("/api/visit", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json", ...(token && { Authorization: `Bearer ${token}` }), ...adminHeader() }, body: JSON.stringify({ path: location.pathname, ref: document.referrer }) }).catch(() => {});
 }
 
 // ---------- 꼬리말 ----------

@@ -43,7 +43,7 @@ def no_network(monkeypatch):
     monkeypatch.delenv("NEXON_API_KEY", raising=False)
     monkeypatch.setattr(web_app, "_luna_ready", lambda: True)  # 모델은 가짜로 바꿔 끼우니 키가 있는 것으로 (Jev는 환경 변수를 따로 본다)
     monkeypatch.setattr(web_app, "_deepseek_ready", lambda: False)  # 기본은 OpenGateway 키 없는 서버(→ Luna). DeepSeek 테스트는 True로 켠다
-    for name in ("ADMIN_KEY", "BETA_KEY_HASHES", "BETA_PER_DAY", "BETA_CLOSED", "CHAT_TOTAL_PER_DAY"):  # 로컬 .env의 값에 영향받지 않게
+    for name in ("ADMIN_KEY", "SUPABASE_URL", "SUPABASE_ANON_KEY", "BETA_PER_DAY", "BETA_CLOSED", "CHAT_TOTAL_PER_DAY"):  # 로컬 .env의 값에 영향받지 않게
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(web_app, "_http", lambda: Offline())
     monkeypatch.setattr(web_app, "_nexon", no_nexon)
@@ -373,7 +373,7 @@ def test_chat_outcomes_are_logged_for_the_admin_page(db, tmp_path, monkeypatch):
 
     monkeypatch.setattr(web_app, "_luna_chat", lambda toolbox, reasoning: Bot())
     log = ChatLog()
-    app = create_app(tmp_path / "db.sqlite", backend="llm", chat_log=log, admin_key="secret", limit=RateLimit(per_minute=3))
+    app = create_app(tmp_path / "db.sqlite", backend="llm", chat_log=log, accounts=accounts(admin="secret"), limit=RateLimit(per_minute=3))
     client = TestClient(app)
     ask(client, "아스날 볼란치")
     ask(client, "아스날 볼란치")  # 새 대화의 같은 첫 질문 → 캐시
@@ -391,12 +391,12 @@ def test_chat_outcomes_are_logged_for_the_admin_page(db, tmp_path, monkeypatch):
     # 관리자 페이지: 비밀번호가 맞아야 기록을 준다
     assert client.get("/admin").status_code == 200
     assert client.get("/api/admin/logs").status_code == 401
-    assert client.get("/api/admin/logs", headers={"X-Admin-Key": "wrong"}).status_code == 401
-    summary = client.get("/api/admin/logs", headers={"X-Admin-Key": "secret"}).json()
+    assert client.get("/api/admin/logs", headers={"Authorization": "Bearer wrong"}).status_code == 401
+    summary = client.get("/api/admin/logs", headers={"Authorization": "Bearer secret"}).json()
     assert summary["total"] == 4 and summary["by_outcome"]["busy"] == 1
 
     # 줄을 누르면: /trace를 안 켰어도 그 질문의 trace와 답변, 저장하면 저장한 기록에
-    key = {"X-Admin-Key": "secret"}
+    key = {"Authorization": "Bearer secret"}
     answered = next(r for r in summary["recent"] if r["outcome"] == "ok")
     assert client.get("/api/admin/detail", params={"id": answered["id"]}).status_code == 401
     detail = client.get("/api/admin/detail", params={"id": answered["id"]}, headers=key).json()
@@ -407,36 +407,18 @@ def test_chat_outcomes_are_logged_for_the_admin_page(db, tmp_path, monkeypatch):
     assert client.get("/api/admin/detail", params={"id": "없는id"}, headers=key).status_code == 404
 
 
-def test_admin_page_is_hidden_without_a_key(client):
+def test_admin_page_is_hidden_when_login_is_off(client):
     assert client.get("/admin").status_code == 404
-    assert client.get("/api/admin/logs", headers={"X-Admin-Key": ""}).status_code == 404
+    assert client.get("/api/admin/logs", headers=bearer("secret")).status_code == 404
 
 
-def test_admin_warns_from_the_third_wrong_password_and_blocks_the_ip_at_the_fifth(client, db, tmp_path):  # noqa: F811
-    app = create_app(tmp_path / "db.sqlite", admin_key="secret")
-    c = TestClient(app)
-
-    def logs(key, ip="1.1.1.1"):
-        return c.get("/api/admin/logs", headers={"X-Admin-Key": key, "X-Forwarded-For": ip})
-
-    assert logs("").status_code == 401  # 입력 전은 횟수에 넣지 않는다
-    for n in (1, 2):
-        res = logs("wrong")
-        assert res.status_code == 401 and "회 틀렸습니다" not in res.json()["detail"]
-    for n in (3, 4):
-        res = logs("wrong")
-        assert res.status_code == 401 and f"{n}회 틀렸습니다" in res.json()["detail"] and "5회 틀리면" in res.json()["detail"]
-    res = logs("wrong")
-    assert res.status_code == 403 and "막혔습니다" in res.json()["detail"]
-    assert logs("secret").status_code == 403  # 막힌 뒤에는 맞는 비밀번호도 안 된다
-    assert c.get("/admin", headers={"X-Forwarded-For": "1.1.1.1"}).status_code == 403
-    assert logs("secret", ip="2.2.2.2").status_code == 200  # 다른 IP는 그대로
-
-    # 맞히면 틀린 횟수는 지운다 (2회 틀림 → 맞힘 → 다시 1회부터)
-    for _ in range(2):
-        logs("wrong", ip="3.3.3.3")
-    assert logs("secret", ip="3.3.3.3").status_code == 200
-    assert "회 틀렸습니다" not in logs("wrong", ip="3.3.3.3").json()["detail"]
+def test_admin_api_needs_an_admin_account(db, tmp_path):  # noqa: F811
+    c = TestClient(create_app(tmp_path / "db.sqlite", accounts=accounts(admin="secret")))
+    assert c.get("/admin").status_code == 200  # 페이지는 열리고, 관리자 확인은 API가 한다
+    assert c.get("/api/admin/logs").status_code == 401
+    assert c.get("/api/admin/logs", headers=bearer("wrong")).status_code == 401
+    assert c.get("/api/admin/logs", headers=bearer(MEMBER)).status_code == 403  # 로그인했지만 관리자가 아님
+    assert c.get("/api/admin/logs", headers=bearer("secret")).status_code == 200
 
 
 class Recorder:
@@ -470,7 +452,7 @@ def test_questions_are_routed_by_words_and_deep_mode(db, tmp_path, monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "test")
     monkeypatch.setattr(web_app, "_deepseek_ready", lambda: True)  # OpenGateway 키가 있는 서버: 기본은 DeepSeek
     limit = web_app.RateLimit(per_minute=20)
-    client = TestClient(create_app(tmp_path / "db.sqlite", backend="llm", admin_key="secret", limit=limit))
+    client = TestClient(create_app(tmp_path / "db.sqlite", backend="llm", limit=limit))
 
     _, done = ask(client, "아스널 볼란치 추천")  # 기본은 DeepSeek V4.1 Flash Eco 생각 켬 (Jev가 없으면 생각 켬, 시간 상한 5분)
     sid = done["session_id"]
@@ -611,7 +593,7 @@ def test_failed_default_question_gets_the_busy_note(db, tmp_path, monkeypatch): 
     asked = []
     monkeypatch.setattr(web_app, "_luna_chat", lambda tools, reasoning: Down(f"luna{reasoning}", asked))
     monkeypatch.setenv("OPENROUTER_API_KEY", "test")
-    client = TestClient(create_app(tmp_path / "db.sqlite", backend="llm", admin_key="secret"))
+    client = TestClient(create_app(tmp_path / "db.sqlite", backend="llm", accounts=accounts(admin="secret")))
     res = client.post("/api/chat", json={"message": "리버풀 100억으로 짜 줘", "trace": True})
     events = [json.loads(line) for line in res.text.splitlines()]
     assert [(n, o) for n, _, o in asked] == [("lunaTrue", {"deadline": web_app.LONG_DEADLINE, "wrap_after": web_app.WRAP_UP_AFTER})]  # 기본은 Luna 하나, 다른 모델로 넘기지 않는다
@@ -627,7 +609,7 @@ def test_attached_team_goes_ahead_of_each_question_until_removed(db, tmp_path, m
 
     asked = []
     monkeypatch.setattr(web_app, "_luna_chat", lambda tools, reasoning: Recorder("luna", asked))
-    client = TestClient(create_app(tmp_path / "db.sqlite", backend="llm", admin_key="secret"))
+    client = TestClient(create_app(tmp_path / "db.sqlite", backend="llm", accounts=accounts(admin="secret")))
     assert client.post("/api/team", json={"nickname": "레몬"}).status_code == 503  # 서버에 넥슨 키가 없으면
 
     team = Team("레몬", "공식경기", datetime(2026, 10, 9, tzinfo=timezone.utc), "4-2-3-1",
@@ -664,14 +646,14 @@ def test_feedback_joins_the_question_on_the_admin_page(db, tmp_path, monkeypatch
 
     monkeypatch.setattr(web_app, "_luna_chat", lambda tools, reasoning: Recorder("luna", []))
     log = ChatLog()
-    client = TestClient(create_app(tmp_path / "db.sqlite", backend="llm", chat_log=log, admin_key="secret"))
+    client = TestClient(create_app(tmp_path / "db.sqlite", backend="llm", chat_log=log, accounts=accounts(admin="secret")))
     _, done = ask(client, "리버풀 짜줘")
     assert len(done["id"]) == 12  # 답과 함께 그 질문의 기록 id가 온다
     for vote in ("down", "up"):  # 다시 누르면 나중 것
         assert client.post("/api/feedback", json={"id": done["id"], "vote": vote}).json() == {"ok": True}
     assert client.post("/api/feedback", json={"id": "../x", "vote": "up"}).status_code == 422
     assert client.post("/api/feedback", json={"id": done["id"], "vote": "meh"}).status_code == 422
-    summary = client.get("/api/admin/logs", headers={"X-Admin-Key": "secret"}).json()
+    summary = client.get("/api/admin/logs", headers={"Authorization": "Bearer secret"}).json()
     assert summary["votes"] == {"up": 1} and summary["total"] == 1  # 👍/👎 기록은 질문 수에 들어가지 않는다
     assert summary["recent"][0]["id"] == done["id"] and summary["recent"][0]["vote"] == "up"
 
@@ -704,12 +686,12 @@ def test_each_question_logs_its_model_cost_and_unverified_numbers(db, tmp_path, 
     bot.billed, bot.unverified = {}, []
     monkeypatch.setattr(web_app, "_luna_chat", lambda tools, reasoning: bot)
     log = ChatLog()
-    app = create_app(tmp_path / "db.sqlite", backend="llm", chat_log=log, admin_key="secret")
+    app = create_app(tmp_path / "db.sqlite", backend="llm", chat_log=log, accounts=accounts(admin="secret"))
     with TestClient(app) as client:
         try:
             _, done = ask(client, "첫째 질문")
             ask(client, "둘째 질문", session_id=done["session_id"])
-            pending = client.get("/api/admin/logs", headers={"X-Admin-Key": "secret"}).json()
+            pending = client.get("/api/admin/logs", headers={"Authorization": "Bearer secret"}).json()
             assert pending["cost"] == 0 and pending["cost_pending"] == 2 and pending["cost_incomplete"] == 0
         finally:
             release_lookup.set()
@@ -1015,28 +997,6 @@ def test_card_review_source_on_tool_call_in_live_and_cached_answers(db, tmp_path
         assert [e["url"] for e in events if e.get("kind") == "result"] == (sources if trace else [])
 
 
-def test_admin_locks_for_an_hour_after_many_wrong_passwords_from_any_ip():
-    from fastapi import HTTPException
-
-    from fco_meta.web.app import AdminGuard
-
-    clock = [0.0]
-    guard = AdminGuard("secret", now=lambda: clock[0])
-
-    def status(key, ip):
-        try:
-            guard.check(ip, key)
-            return 200
-        except HTTPException as e:
-            return e.status_code
-
-    # IP 헤더를 바꿔 가며 틀려도 모두 합쳐 센다 (IP마다 5회 제한을 피하는 우회)
-    assert [status("wrong", f"10.0.0.{i}") for i in range(AdminGuard.LOCK_AT)] == [401] * AdminGuard.LOCK_AT
-    assert status("secret", "10.9.9.9") == 429  # 잠긴 동안은 맞는 비밀번호도 안 된다
-    clock[0] = 3601
-    assert status("secret", "10.9.9.9") == 200  # 1시간 지나면 풀린다
-
-
 def test_drawn_team_color_and_formation_become_the_next_questions_conditions():
     import json
     import threading
@@ -1074,209 +1034,221 @@ def test_squad_pitch_places_ram_lam_lineups_on_the_makers_rm_lm_slots():
         pass
 
 
-# --- 클로즈드 베타 (키 게이트 · 키별 하루 제한) ---
-KEY = "fclm-ABCD-EFGH"
+# --- 로그인 (Supabase) · 베타 회원 하루 제한 · 체험 ---
+MEMBER, MEMBER2, PLAIN = "tok-member", "tok-member2", "tok-plain"  # 로그인한 회원 셋 (관리자는 accounts(admin=토큰))
+
+
+class FakeSupabase:
+    """토큰 → (회원 id, 권한). /auth/v1/user와 /rest/v1/user_roles만 흉내 낸다."""
+
+    def __init__(self, users=None):
+        self.users = users or {MEMBER: ("uid-1", []), MEMBER2: ("uid-2", []), PLAIN: ("uid-3", [])}
+        self.calls, self.down = 0, False
+
+    def get(self, url, headers, **kw):
+        self.calls += 1
+        if self.down:
+            raise httpx.ConnectError("down")
+        req = httpx.Request("GET", url)
+        user = self.users.get(headers["Authorization"].removeprefix("Bearer "))
+        if not user:
+            return httpx.Response(401, request=req)
+        body = {"id": user[0]} if url.endswith("/auth/v1/user") else [{"role": r} for r in user[1]]
+        return httpx.Response(200, json=body, request=req)
+
+
+def accounts(per_day=30, closed=False, trial_per_day=200, users=None, admin=None):
+    """가짜 Supabase 로그인. admin = 관리자 계정의 토큰 (user_roles에 admin)."""
+    from fco_meta.web.app import Accounts
+
+    fake = FakeSupabase(users)
+    if admin:
+        fake.users[admin] = ("uid-admin", ["admin"])
+    return Accounts("https://x.supabase.co", "anon", per_day, closed, trial_per_day, client=fake)
+
+
+def member_id(uid):
+    import hashlib
+
+    return "u-" + hashlib.sha256(uid.encode()).hexdigest()[:12]
 
 
 @pytest.fixture
-def beta(client, db, tmp_path, monkeypatch):  # noqa: F811
-    """베타가 켜진 앱을 만드는 함수: beta(per_day=2, closed=False, **create_app 인자)"""
-    from fco_meta.beta_keys import key_hash
+def beta(client, db, tmp_path):  # noqa: F811
+    """로그인이 켜진 앱을 만드는 함수: beta(per_day=2, closed=False, trial_per_day=200, **create_app 인자)"""
 
-    def make(per_day=30, closed=False, keys=(KEY, "fclm-WXYZ-2345"), **kw):
-        monkeypatch.setenv("BETA_KEY_HASHES", ",".join(key_hash(k) for k in keys))
-        monkeypatch.setenv("BETA_PER_DAY", str(per_day))
-        monkeypatch.setenv("BETA_CLOSED", "1" if closed else "0")
-        return TestClient(create_app(tmp_path / "db.sqlite", **kw))
+    def make(per_day=30, closed=False, trial_per_day=200, admin=None, **kw):
+        return TestClient(create_app(tmp_path / "db.sqlite", accounts=accounts(per_day, closed, trial_per_day, admin=admin), **kw))
 
     return make
 
 
-def chat(c, key=None, ip="1.1.1.1"):
-    headers = {"X-Forwarded-For": ip, **({"X-Beta-Key": key} if key else {})}
-    return c.post("/api/chat", json={"message": "아스날 볼란치 1명 추천"}, headers=headers)
+def bearer(token):
+    return {"Authorization": f"Bearer {token}"} if token else {}
 
 
-def test_beta_off_needs_no_key_and_says_so(client):
-    assert client.get("/api/beta").json() == {"beta": False, "closed": False}
+def chat(c, token=None, ip="1.1.1.1", **headers):
+    return c.post("/api/chat", json={"message": "아스날 볼란치 1명 추천"}, headers={"X-Forwarded-For": ip, **bearer(token), **headers})
+
+
+def test_login_off_needs_nothing_and_says_so(client):
+    assert client.get("/api/beta").json() == {"login": None, "closed": False}
     assert chat(client).status_code == 200
-    assert client.post("/api/beta/check", json={"key": "아무거나"}).json() == {"ok": True}
+    assert client.post("/api/feedback", json={"id": "0" * 12, "vote": "up"}).status_code == 200
 
 
-def test_beta_gate_needs_the_right_key_but_meta_stays_open(beta, monkeypatch):
-    monkeypatch.setenv("BETA_TRIAL_PER_DAY", "0")  # 체험이 켜져 있으면 키 없는 첫 질문은 통과한다 (아래 test_no_key_visitor_…)
+def test_login_config_and_open_apis(beta):
     c = beta()
-    assert c.get("/api/beta").json() == {"beta": True, "closed": False}
+    assert c.get("/api/beta").json() == {"login": {"url": "https://x.supabase.co", "anon_key": "anon"}, "closed": False}
     for path in ("/api/meta", "/api/formations", "/api/teamcolors"):
         assert c.get(path).status_code == 200
-    res = chat(c)
-    assert res.status_code == 401 and "베타 키" in res.json()["detail"]
-    assert chat(c, "fclm-NOPE-NOPE").status_code == 401
-    assert chat(c, KEY).status_code == 200
-    assert chat(c, " " + KEY.lower() + " ").status_code == 200  # 소문자·공백은 봐준다
-    # 비용이 드는 다른 API도 키가 필요하다
-    assert c.post("/api/team", json={"nickname": "a"}).status_code == 401
-    assert c.delete("/api/team", params={"session_id": "s"}).status_code == 401
-    assert c.post("/api/squad-link", json={"id": "0" * 12}).status_code == 401
-    assert c.post("/api/feedback", json={"id": "0" * 12, "vote": "up"}).status_code == 401
-    assert c.post("/api/feedback", json={"id": "0" * 12, "vote": "up"}, headers={"X-Beta-Key": KEY}).status_code == 200
-    assert c.delete("/api/team", params={"session_id": "s"}, headers={"X-Beta-Key": KEY}).status_code == 200
+    assert chat(c).status_code == 200  # 손님은 체험으로
+    assert c.delete("/api/team", params={"session_id": "s"}).status_code == 200
+    # 스쿼드메이커로 보내기·피드백은 누구나 (없는 답 id는 404)
+    for token in (None, PLAIN, "tok-nope", MEMBER):
+        assert c.post("/api/squad-link", json={"id": "0" * 12}, headers=bearer(token)).status_code == 404
+        assert c.post("/api/feedback", json={"id": "0" * 12, "vote": "up"}, headers=bearer(token)).status_code == 200
 
 
-def test_each_key_has_its_own_daily_limit_that_resets_at_kst_midnight(beta):
+def test_each_member_has_its_own_daily_limit_that_resets_at_kst_midnight(beta):
     from datetime import datetime
 
     from fco_meta.config import KST
     from fco_meta.web.app import RateLimit
 
     clock = [datetime(2026, 11, 20, 23, 0, tzinfo=KST).timestamp()]
-    c = beta(per_day=2, limit=RateLimit(per_minute=100, per_day=1, now=lambda: clock[0]))  # IP 하루 1개 제한은 베타에선 쓰지 않는다
-    assert [chat(c, KEY).status_code for _ in range(2)] == [200, 200]
-    res = chat(c, KEY)
+    c = beta(per_day=2, limit=RateLimit(per_minute=100, per_day=1, now=lambda: clock[0]))  # IP 하루 1개 제한은 로그인이 켜지면 쓰지 않는다
+    assert [chat(c, MEMBER).status_code for _ in range(2)] == [200, 200]
+    res = chat(c, MEMBER)
     assert res.status_code == 429 and res.json()["detail"] == "오늘 질문 수(2개)를 다 썼어요. 내일 다시 물어봐 주세요."
-    assert chat(c, "fclm-WXYZ-2345").status_code == 200  # 다른 키는 영향 없음 (같은 IP여도)
+    assert chat(c, MEMBER2).status_code == 200  # 다른 회원은 영향 없음 (같은 IP여도)
     clock[0] += 3600  # 한국 시간 자정 지남
-    assert chat(c, KEY).status_code == 200
+    assert chat(c, MEMBER).status_code == 200
 
 
-def test_the_per_minute_limit_still_applies_with_a_key(beta):
+def test_the_per_minute_limit_still_applies_to_members(beta):
     from fco_meta.web.app import RateLimit
 
     c = beta(per_day=30, limit=RateLimit(per_minute=1))
-    assert chat(c, KEY).status_code == 200
-    assert chat(c, KEY).status_code == 429
+    assert chat(c, MEMBER).status_code == 200
+    assert chat(c, MEMBER).status_code == 429
 
 
-def test_wrong_keys_block_the_ip_for_an_hour(beta):
-    c = beta()
-    for _ in range(10):
-        assert c.post("/api/beta/check", json={"key": "fclm-NOPE-NOPE"}, headers={"X-Forwarded-For": "9.9.9.9"}).status_code == 401
-    blocked = c.post("/api/beta/check", json={"key": KEY}, headers={"X-Forwarded-For": "9.9.9.9"})
-    assert blocked.status_code == 429  # 맞는 키도 1시간은 받지 않는다
-    assert chat(c, KEY, ip="9.9.9.9").status_code == 429
-    assert c.post("/api/beta/check", json={"key": KEY}, headers={"X-Forwarded-For": "8.8.8.8"}).json() == {"ok": True}  # 다른 IP는 그대로
+def test_login_checks_are_cached_but_outages_are_not():
+    from fco_meta.web.app import Accounts
+
+    clock = [0.0]
+    fake = FakeSupabase()
+    acc = Accounts("https://x.supabase.co/", "anon", client=fake, now=lambda: clock[0])
+    assert acc.user(MEMBER) == ("uid-1", frozenset()) and fake.calls == 2  # 회원 확인 + 권한
+    assert acc.user(MEMBER) == ("uid-1", frozenset()) and fake.calls == 2
+    assert acc.user("tok-nope") is None and acc.user("tok-nope") is None and fake.calls == 3  # 틀린 토큰도 캐시
+    clock[0] += Accounts.TTL + 1  # 권한이 바뀌면 TTL 안에 반영된다
+    fake.users[MEMBER] = ("uid-1", ["admin"])
+    assert acc.user(MEMBER) == ("uid-1", frozenset({"admin"}))
+    fake.down = True
+    assert acc.user(PLAIN) is None  # Supabase가 안 되면 손님으로
+    fake.down = False
+    assert acc.user(PLAIN) == ("uid-3", frozenset())  # ...캐시하지 않아서 다음엔 회원
+    assert Accounts("", "anon").user(MEMBER) is None and acc.user(None) is None and acc.user("") is None
 
 
-def test_closed_beta_refuses_even_a_right_key(beta):
+def test_closed_beta_refuses_members_and_trials(beta):
     c = beta(closed=True)
-    assert c.get("/api/beta").json() == {"beta": True, "closed": True}
-    res = chat(c, KEY)
+    assert c.get("/api/beta").json()["closed"] is True
+    res = chat(c, MEMBER)
     assert res.status_code == 403 and res.json()["detail"] == "베타가 종료됐어요"
+    assert chat(c).status_code == 403
     assert c.get("/api/meta").status_code == 200
 
 
 ADMIN = "admin-pass-1"
 
 
-def test_admin_key_passes_without_the_per_key_daily_limit(beta):
+def test_admin_passes_without_the_daily_limit(beta):
     from fco_meta.web.app import RateLimit
     from fco_meta.web.chatlog import ChatLog
 
     log = ChatLog()
-    c = beta(per_day=2, chat_log=log, admin_key=ADMIN, limit=RateLimit(per_minute=100))
-    assert all(chat(c, ADMIN).status_code == 200 for _ in range(3))  # BETA_PER_DAY + 1번째도 통과
+    c = beta(per_day=2, chat_log=log, admin=ADMIN, limit=RateLimit(per_minute=100))
+    assert all(chat(c, **{"Authorization": f"Bearer {ADMIN}"}).status_code == 200 for _ in range(3))  # BETA_PER_DAY + 1번째도 통과
     assert {r["key"] for r in log.pending} == {"admin"}
     assert ADMIN not in str(log.pending)
-    chat(c, KEY)
-    keys = [k["key"] for k in c.get("/api/admin/logs", headers={"X-Admin-Key": ADMIN}).json()["by_key"]]
+    chat(c, MEMBER)
+    keys = [k["key"] for k in c.get("/api/admin/logs", headers={"Authorization": f"Bearer {ADMIN}"}).json()["by_key"]]
     assert keys[-1] == "admin" and len(keys) == 2  # 관리자 행은 맨 아래
 
 
-def test_admin_key_passes_a_closed_beta_but_a_plain_key_does_not(beta):
-    c = beta(closed=True, admin_key=ADMIN)
-    assert chat(c, ADMIN).status_code == 200
-    assert chat(c, KEY).status_code == 403
+def test_admin_passes_a_closed_beta_but_a_member_does_not(beta):
+    c = beta(closed=True, admin=ADMIN)
+    assert chat(c, **{"Authorization": f"Bearer {ADMIN}"}).status_code == 200
+    assert chat(c, MEMBER).status_code == 403
 
 
-def test_empty_admin_key_is_not_a_beta_key(beta, monkeypatch):
-    monkeypatch.setenv("BETA_TRIAL_PER_DAY", "0")
-    c = beta(admin_key="")
-    assert chat(c, "").status_code == 401
-    assert c.post("/api/chat", json={"message": "안녕"}, headers={"X-Beta-Key": ""}).status_code == 401
-
-
-def test_beta_check_takes_the_admin_key_and_still_blocks_wrong_ones(beta):
-    c = beta(admin_key=ADMIN)
-    assert c.post("/api/beta/check", json={"key": ADMIN}).json() == {"ok": True}
-    for _ in range(10):
-        c.post("/api/beta/check", json={"key": "틀림"}, headers={"X-Forwarded-For": "9.9.9.9"})
-    assert c.post("/api/beta/check", json={"key": ADMIN}, headers={"X-Forwarded-For": "9.9.9.9"}).status_code == 429
-
-
-def test_log_keeps_the_key_id_never_the_key_or_ip(beta):
-    import json
-
-    from fco_meta.beta_keys import key_hash
+def test_log_keeps_the_member_id_never_the_token_or_ip(beta):
     from fco_meta.web.chatlog import ChatLog
 
     log = ChatLog()
-    c = beta(per_day=1, chat_log=log, admin_key="secret")
-    chat(c, KEY)
-    chat(c, KEY)  # limited
-    kid = key_hash(KEY)[:12]
+    c = beta(per_day=1, chat_log=log, admin="secret")
+    chat(c, MEMBER)
+    chat(c, MEMBER)  # limited
+    kid = member_id("uid-1")
     assert [(r["outcome"], r["key"]) for r in log.pending] == [("ok", kid), ("limited", kid)]
     text = json.dumps(log.pending)
-    assert KEY not in text and "1.1.1.1" not in text and key_hash(KEY) not in text
-    row = c.get("/api/admin/logs", headers={"X-Admin-Key": "secret"}).json()["by_key"]
+    assert MEMBER not in text and "1.1.1.1" not in text and "uid-1" not in text
+    row = c.get("/api/admin/logs", headers={"Authorization": "Bearer secret"}).json()["by_key"]
     assert [(k["key"], k["questions"], k["today"]) for k in row] == [(kid, 1, 1)]  # 제한에 걸린 것은 질문에 넣지 않는다
     assert {"cost", "up", "down", "last"} <= set(row[0])
+    assert c.get("/api/admin/logs", headers={"Authorization": "Bearer secret"}).json()["recent"][0]["key"] == kid
 
 
 def test_restart_refills_todays_counts_from_the_log(beta):
-    from fco_meta.beta_keys import key_hash
     from fco_meta.web.chatlog import ChatLog
 
     log = ChatLog()
     first = beta(per_day=2, chat_log=log)
-    chat(first, KEY)
-    chat(first, KEY)
-    assert chat(first, KEY).status_code == 429
+    chat(first, MEMBER)
+    chat(first, MEMBER)
+    assert chat(first, MEMBER).status_code == 429
     again = beta(per_day=2, chat_log=log)  # 새 앱 = 재시작 (카운터는 비었지만 기록은 남아 있다)
-    assert chat(again, KEY).status_code == 429
-    assert chat(again, "fclm-WXYZ-2345").status_code == 200
-    log.pending.insert(0, {"t": "2020-01-01T00:00:00+09:00", "outcome": "ok", "key": key_hash("fclm-WXYZ-2345")[:12]})  # 어제 기록은 세지 않는다
-    assert log.today_counts()[key_hash("fclm-WXYZ-2345")[:12]] == 1
+    assert chat(again, MEMBER).status_code == 429
+    assert chat(again, MEMBER2).status_code == 200
+    log.pending.insert(0, {"t": "2020-01-01T00:00:00+09:00", "outcome": "ok", "key": member_id("uid-2")})  # 어제 기록은 세지 않는다
+    assert log.today_counts()[member_id("uid-2")] == 1
 
 
-def test_no_key_visitor_gets_trial_questions_a_day(beta):
+def test_guests_get_five_trial_questions_a_day_and_members_thirty(beta):
     from fco_meta.web.app import TRIAL_PER_VISITOR as n, RateLimit
 
+    assert n == 5
     c = beta(limit=RateLimit(per_minute=100))  # 분당 6개 제한은 따로 (체험 수만 본다)
     assert [chat(c).status_code for _ in range(n)] == [200] * n
     second = chat(c)
     assert second.status_code == 401 and "체험 질문을 다 썼어요" in second.json()["detail"]
+    assert chat(c, "tok-nope").status_code == 401  # 틀린 토큰은 손님 (같은 방문자의 체험)
     assert chat(c, ip="2.2.2.2").status_code == 200  # 다른 방문자
-    assert chat(c, ip="3.3.3.3", key="fclm-NOPE-NOPE").json()["detail"] == "베타 키가 맞지 않아요"  # 틀린 키는 체험이 아니다
-    assert [chat(c, ip="3.3.3.3").status_code for _ in range(n + 1)] == [200] * n + [401]  # ...체험을 쓰지도 않았다
-    assert chat(c, KEY).status_code == 200  # 키가 있으면 제한 없이 키 쪽
-    assert c.post("/api/team", json={"nickname": "x", "session_id": "s"}).status_code == 503  # 체험도 팀은 붙인다 (키 검사를 지나 넥슨 키 없음까지)
-    assert c.post("/api/team", json={"nickname": "x"}, headers={"X-Beta-Key": "fclm-NOPE-NOPE"}).status_code == 401  # 틀린 키는 체험이 아니다
+    assert [chat(c, PLAIN).status_code for _ in range(30)] == [200] * 30  # 로그인하면 회원 쪽 하루 30개
+    assert chat(c, PLAIN).status_code == 429
+    assert c.post("/api/team", json={"nickname": "x", "session_id": "s"}).status_code == 503  # 손님도 팀은 붙인다 (넥슨 키 없음까지)
 
 
-def test_trial_total_per_day_and_off_switch(beta, monkeypatch):
-    monkeypatch.setenv("BETA_TRIAL_PER_DAY", "2")
-    c = beta()
+def test_trial_total_per_day_and_off_switch(beta):
+    c = beta(trial_per_day=2)
     assert [chat(c, ip=f"{i}.0.0.1").status_code for i in (1, 2, 3)] == [200, 200, 401]
-    assert chat(c, KEY).status_code == 200  # 키 있는 사람은 체험 상한과 무관
-    monkeypatch.setenv("BETA_TRIAL_PER_DAY", "0")
-    off = chat(beta())
-    assert off.status_code == 401 and off.json()["detail"] == "베타 키가 필요해요"
+    assert chat(c, MEMBER).status_code == 200  # 회원은 체험 상한과 무관
+    off = chat(beta(trial_per_day=0))
+    assert off.status_code == 401 and "체험 질문을 다 썼어요" in off.json()["detail"]
 
 
-def test_closed_beta_blocks_trial_too(beta):
-    assert chat(beta(closed=True)).status_code == 403
-
-
-def test_restart_refills_trial_counts_from_the_log(beta):
+def test_restart_refills_trial_counts_from_the_log(beta, monkeypatch):
+    from fco_meta.web.app import TRIAL_PER_VISITOR as n, RateLimit
     from fco_meta.web.chatlog import ChatLog
 
+    monkeypatch.setenv("VISIT_SALT", "salt")  # 방문자 id의 소금이 같아야 재시작 뒤에도 같은 방문자
     log = ChatLog()
-    from fco_meta.web.app import TRIAL_PER_VISITOR as n, RateLimit
-
-    first = beta(chat_log=log, admin_key="salt", limit=RateLimit(per_minute=100))
-
-    assert [chat(first).status_code for _ in range(n)] == [200] * n  # 방문자 id의 소금은 admin_key(또는 VISIT_SALT)라 재시작 뒤에도 같다
-    again = beta(chat_log=log, admin_key="salt")
+    first = beta(chat_log=log, limit=RateLimit(per_minute=100))
+    assert [chat(first).status_code for _ in range(n)] == [200] * n
+    again = beta(chat_log=log)
     assert chat(again).status_code == 401
     assert chat(again, ip="2.2.2.2").status_code == 200
     assert next(k for k in log.today_counts() if k.startswith("trial-"))
@@ -1287,7 +1259,19 @@ def test_restore_failure_does_not_stop_the_server(beta, monkeypatch):
 
     log = ChatLog()
     monkeypatch.setattr(log, "today_counts", lambda: 1 / 0)
-    assert chat(beta(chat_log=log), KEY).status_code == 200
+    assert chat(beta(chat_log=log), MEMBER).status_code == 200
+
+
+def test_logging_in_opens_every_feature(db, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.delenv("SCREENSHOT_PUBLIC", raising=False)
+    monkeypatch.delenv("SESSIONS_PUBLIC", raising=False)
+    c = TestClient(create_app(tmp_path / "db.sqlite", accounts=accounts()))
+    meta = lambda token: {k: v for k, v in c.get("/api/meta", headers=bearer(token)).json().items() if k.endswith("_enabled")}
+    assert meta(None) == meta("tok-nope") == {"screenshot_enabled": False, "sessions_enabled": False}
+    assert meta(PLAIN) == {"screenshot_enabled": True, "sessions_enabled": True}
+    shot = {"image": "data:image/png;base64," + "A" * 40}
+    assert c.post("/api/squad-maker/import-screenshot", json=shot).status_code == 403
+    assert c.post("/api/squad-maker/import-screenshot", json=shot, headers=bearer(PLAIN)).status_code != 403
 
 
 def test_total_per_day_can_be_set_by_env(client, db, tmp_path, monkeypatch):  # noqa: F811
@@ -1295,34 +1279,6 @@ def test_total_per_day_can_be_set_by_env(client, db, tmp_path, monkeypatch):  # 
     c = TestClient(create_app(tmp_path / "db.sqlite"))
     assert chat(c).status_code == 200
     assert chat(c, ip="2.2.2.2").status_code == 429
-
-
-def test_beta_keys_script(tmp_path, capsys):
-    import csv
-    import re
-
-    from fco_meta import beta_keys
-
-    out = tmp_path / "keys.csv"
-    assert beta_keys.main(["50", "--out", str(out)]) == 0
-    rows = list(csv.DictReader(out.open(encoding="utf-8")))
-    assert len(rows) == 50 and len({r["key"] for r in rows}) == 50
-    assert all(re.fullmatch(r"fclm-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}", r["key"]) for r in rows)  # 0·O·1·I 없음
-    assert all(r["hash"] == beta_keys.key_hash(r["key"]) for r in rows)
-    printed = capsys.readouterr().out
-    assert "BETA_KEY_HASHES=" + ",".join(r["hash"] for r in rows) in printed
-    assert beta_keys.main(["5", "--out", str(out)]) == 2  # 앞에 만든 키 원문을 덮어쓰지 않는다
-
-
-def test_summary_recent_carries_the_beta_key(beta):
-    from fco_meta.beta_keys import key_hash
-    from fco_meta.web.chatlog import ChatLog
-
-    log = ChatLog()
-    c = beta(chat_log=log, admin_key="secret")
-    chat(c, KEY)
-    recent = c.get("/api/admin/logs", headers={"X-Admin-Key": "secret"}).json()["recent"]
-    assert recent[0]["key"] == key_hash(KEY)[:12]
 
 
 # --- 방문 통계 ---
@@ -1339,7 +1295,7 @@ def visit_app(tmp_path, clock, **kw):
 
 def test_visit_is_logged_without_ip_or_user_agent_and_the_id_changes_daily(db, tmp_path):  # noqa: F811
     clock = [1_800_000_000.0]
-    c, log = visit_app(tmp_path, clock, admin_key="secret")
+    c, log = visit_app(tmp_path, clock, accounts=accounts(admin="secret"))
     r = visit(c, ref="https://www.google.com/search?q=x")
     assert r.status_code == 204 and r.content == b""
     rec = log.pending[0]
@@ -1358,12 +1314,12 @@ def test_visit_is_logged_without_ip_or_user_agent_and_the_id_changes_daily(db, t
 
 
 def test_admin_device_stays_out_of_visit_and_journey_stats(db, tmp_path):  # noqa: F811
-    c, log = visit_app(tmp_path, [1_800_000_000.0], admin_key="secret")
-    visit(c, **{"X-Admin-Key": "secret"})
-    c.post("/api/feature-usage", json={"event": "fc_open", "visit_id": "a" * 32, "step": 1}, headers={"X-Admin-Key": "secret"})
+    c, log = visit_app(tmp_path, [1_800_000_000.0], accounts=accounts(admin="secret"))
+    visit(c, **{"Authorization": "Bearer secret"})
+    c.post("/api/feature-usage", json={"event": "fc_open", "visit_id": "a" * 32, "step": 1}, headers={"Authorization": "Bearer secret"})
     assert not log.pending and not log.journey_pending and not log.feature_pending
-    visit(c, **{"X-Admin-Key": "wrong"})  # 틀린 값은 일반 방문으로 센다
-    c.post("/api/feature-usage", json={"event": "fc_open", "visit_id": "b" * 32, "step": 1}, headers={"X-Admin-Key": "wrong"})
+    visit(c, **{"Authorization": "Bearer wrong"})  # 틀린 값은 일반 방문으로 센다
+    c.post("/api/feature-usage", json={"event": "fc_open", "visit_id": "b" * 32, "step": 1}, headers={"Authorization": "Bearer wrong"})
     assert len(log.pending) == 1 and len(log.journey_pending) == 1
 
 
@@ -1395,29 +1351,13 @@ def test_visit_summary_counts_pv_uv_ref_device_and_stays_out_of_question_stats(d
     assert not log.today_counts().keys() - {"k1"} and log.today_counts()["k1"] == 2
 
 
-def test_visit_carries_the_beta_key_id_only_when_valid(beta, tmp_path):
-    from fco_meta.beta_keys import key_hash
+def test_visit_carries_the_member_id_only_when_logged_in(beta, tmp_path):
     from fco_meta.web.chatlog import ChatLog
 
     log = ChatLog()
-    c = beta(chat_log=log)
-    visit(c, **{"X-Beta-Key": KEY}), visit(c, path="/guide", **{"X-Beta-Key": "fclm-NOPE-NOPE"}), visit(c, path="/send")
-    assert [r.get("key") for r in log.pending] == [key_hash(KEY)[:12], None, None]
-    assert chat(c, key=KEY).status_code == 200  # 틀린 키로 방문해도 IP 실패 횟수는 늘지 않는다
-
-
-def test_beta_check_results_are_logged_and_not_counted_as_questions(beta):
-    from fco_meta.web.chatlog import ChatLog
-
-    log = ChatLog()
-    c = beta(chat_log=log)
-    assert c.post("/api/beta/check", json={"key": KEY}).status_code == 200
-    assert c.post("/api/beta/check", json={"key": "fclm-NOPE-NOPE"}).status_code == 401
-    assert [(r["outcome"], r["ok"]) for r in log.pending] == [("beta_check", True), ("beta_check", False)]
-    assert "key" not in json.dumps(log.pending)
-    s = log.summary(1)
-    assert s["total"] == 0 and s["recent"] == [] and s["visits"]["by_day"][0]["beta_ok"] == 1 and s["visits"]["by_day"][0]["beta_fail"] == 1
-
+    c = beta(chat_log=log, admin="secret")
+    visit(c, **bearer(MEMBER)), visit(c, path="/guide", **bearer("tok-nope")), visit(c, path="/send", **bearer("secret"))
+    assert [r.get("key") for r in log.pending] == [member_id("uid-1"), None]  # 관리자 방문은 기록하지 않는다
 
 def test_search_engine_files(client):
     import re
@@ -1492,7 +1432,7 @@ def test_sessions_gate_and_restore_history(db, tmp_path, monkeypatch):  # noqa: 
     monkeypatch.setattr("fco_meta.web.app._deepseek_chat", lambda tools, reasoning=False: fake_llm)
     monkeypatch.setattr("fco_meta.web.app._jev_route", lambda *a, **kw: None)
 
-    c = TestClient(create_app(tmp_path / "db.sqlite", backend="llm", admin_key="secret"))
+    c = TestClient(create_app(tmp_path / "db.sqlite", backend="llm", accounts=accounts(admin="secret")))
     # 기본(일반 이용자): sessions_enabled=False, restore_history 무시
     assert c.get("/api/meta").json()["sessions_enabled"] is False
     r1 = c.post(
@@ -1507,12 +1447,12 @@ def test_sessions_gate_and_restore_history(db, tmp_path, monkeypatch):  # noqa: 
     assert r1.status_code == 200
     assert captured[-1] == []
 
-    # 관리자(X-Admin-Key): sessions_enabled=True, restore_history가 bot.remember로 복원됨
-    assert c.get("/api/meta", headers={"X-Admin-Key": "secret"}).json()["sessions_enabled"] is True
+    # 로그인한 회원: sessions_enabled=True, restore_history가 bot.remember로 복원됨
+    assert c.get("/api/meta", headers={"Authorization": "Bearer secret"}).json()["sessions_enabled"] is True
     fake_llm = _FakeBot()
     r2 = c.post(
         "/api/chat",
-        headers={"X-Admin-Key": "secret"},
+        headers={"Authorization": "Bearer secret"},
         json={
             "message": "유상철 말고 다른 후보는?",
             "session_id": "sess-admin",
@@ -1526,7 +1466,7 @@ def test_sessions_gate_and_restore_history(db, tmp_path, monkeypatch):  # noqa: 
     # 이미 메모리에 history가 있는 같은 세션에 restore_history가 또 와도 덮어쓰지 않음
     r3 = c.post(
         "/api/chat",
-        headers={"X-Admin-Key": "secret"},
+        headers={"Authorization": "Bearer secret"},
         json={
             "message": "세 번째 질문",
             "session_id": "sess-admin",
@@ -1841,12 +1781,12 @@ def test_unlimit_toggles_only_the_requested_conversation(db, tmp_path, monkeypat
     asked = []
     monkeypatch.setattr(web_app, "_deepseek_chat", lambda tools, reasoning: Recorder("deep", asked))
     monkeypatch.setattr(web_app, "_deepseek_ready", lambda: True)
-    client = TestClient(create_app(tmp_path / "db.sqlite", backend="llm", admin_key="secret"))
+    client = TestClient(create_app(tmp_path / "db.sqlite", backend="llm", accounts=accounts(admin="secret")))
     res = client.post("/api/chat", json={"message": "/unlimit"})  # 관리자가 아니면 없는 명령어, 모델에도 가지 않는다
     assert res.status_code == 404 and res.json()["detail"] == "invalid command." and not asked
-    res = client.post("/api/chat", json={"message": "/unlimit"}, headers={"X-Admin-Key": "wrong"})
+    res = client.post("/api/chat", json={"message": "/unlimit"}, headers={"Authorization": "Bearer wrong"})
     assert res.status_code == 404 and not asked  # 틀린 비밀번호도 없는 명령어 (AdminGuard가 틀린 횟수를 센다)
-    client.headers["X-Admin-Key"] = "secret"  # /admin으로 기억한 관리자 비밀번호 (베타 키 자리에 넣어도 된다)
+    client.headers["Authorization"] = "Bearer secret"  # /admin으로 기억한 관리자 비밀번호
     _, start = ask(client, "/unlimit")
     sid = start["session_id"]
     assert not asked
@@ -2075,8 +2015,12 @@ def test_labs_turns_on_research_per_conversation_once_a_day_except_admin(db, tmp
     asked = []
     monkeypatch.setattr(web_app.research, "configured", lambda: True)
     monkeypatch.setattr(web_app, "_luna_chat", lambda tools, reasoning: Researcher("luna", asked))
-    client = TestClient(create_app(tmp_path / "db.sqlite", backend="llm", admin_key="secret", limit=web_app.RateLimit(per_minute=20)))
+    client = TestClient(create_app(tmp_path / "db.sqlite", backend="llm", accounts=accounts(admin="secret"), limit=web_app.RateLimit(per_minute=20)))
     enabled = lambda: [opts.get("research_enabled", False) for _, _, opts in asked]
+    for headers in ({}, bearer("tok-nope")):  # 로그인하지 않으면 없는 명령어
+        res = client.post("/api/chat", json={"message": "/labs"}, headers=headers)
+        assert res.status_code == 404 and res.json()["detail"] == "invalid command."
+    client.headers.update(bearer(PLAIN))  # 로그인한 회원은 누구나
     _, first = ask(client, "이번 주말 이벤트")  # /labs 전에는 꺼져 있다
     sid = first["session_id"]
     text, _ = ask(client, "/labs", sid)
@@ -2087,7 +2031,7 @@ def test_labs_turns_on_research_per_conversation_once_a_day_except_admin(db, tmp
     assert enabled() == [False, True, False, False]
     text, _ = ask(client, "/labs")  # 다른 대화에서 켜도 같은 사람이면 남은 횟수 0번
     assert "오늘 남은 횟수 0번" in text
-    client.headers["X-Admin-Key"] = "secret"  # 관리자는 횟수 제한 없음 (안내에도 횟수가 없다)
+    client.headers["Authorization"] = "Bearer secret"  # 관리자는 횟수 제한 없음 (안내에도 횟수가 없다)
     text, admin = ask(client, "/labs")
     assert "켰어요" in text and "남은 횟수" not in text
     ask(client, "공지 1", admin["session_id"])
@@ -2921,18 +2865,18 @@ def test_admin_shop_sync_and_import_prob_endpoints(db, tmp_path):
     cat_path.write_text(json.dumps(catalog, ensure_ascii=False), encoding="utf-8")
 
     client = TestClient(
-        create_app(tmp_path / "db.sqlite", admin_key="secret-k", shop_catalog_path=cat_path, shop_prob_path=prob_path)
+        create_app(tmp_path / "db.sqlite", accounts=accounts(admin="secret-k"), shop_catalog_path=cat_path, shop_prob_path=prob_path)
     )
-    auth = {"X-Admin-Key": "secret-k"}
+    auth = {"Authorization": "Bearer secret-k"}
 
-    # Missing / wrong X-Admin-Key -> 401
+    # 로그인 전 / 틀린 토큰 -> 401
     for method, url in (
         ("get", "/api/admin/shop/status"),
         ("post", "/api/admin/shop/sync?skip_crawl=true"),
         ("post", "/api/admin/shop/import-prob"),
     ):
         assert getattr(client, method)(url).status_code == 401
-    assert client.get("/api/admin/shop/status", headers={"X-Admin-Key": "wrong"}).status_code == 401
+    assert client.get("/api/admin/shop/status", headers={"Authorization": "Bearer wrong"}).status_code == 401
 
     # Before import: 1 pending product
     st0 = client.get("/api/admin/shop/status", headers=auth)
@@ -3638,11 +3582,11 @@ def test_squad_screenshot_adaptive_fallback_triggers_on_suspect_parse(db, tmp_pa
             )
 
     monkeypatch.setattr(web_app, "_http", lambda: EscalatingHttp())
-    c = TestClient(create_app(tmp_path / "db.sqlite", backend="llm", admin_key="secret123"))
+    c = TestClient(create_app(tmp_path / "db.sqlite", backend="llm", accounts=accounts(admin="secret123")))
     fake_jpg = "data:image/jpeg;base64," + base64.b64encode(b"\xff\xd8\xff\xe0" + b"esc" * 20).decode()
     res = c.post(
         "/api/squad-maker/import-screenshot",
-        headers={"x-admin-key": "secret123"},
+        headers={"Authorization": "Bearer secret123"},
         json={"image": fake_jpg, "mode": "official"},
     )
     assert res.status_code == 200
@@ -3679,21 +3623,21 @@ def test_squad_screenshot_main_chat_attaches_team_and_paid_gate(db, tmp_path, mo
     fake_jpg = "data:image/jpeg;base64," + base64.b64encode(b"\xff\xd8\xff\xe0" + b"main" * 16).decode()
 
     # 1) 기본: ADMIN KEY 없으면 /api/meta False + 업로드 403, 틀린 키 403, 올바른 키만 200 (main_chat 첨부 포함)
-    gated = TestClient(create_app(tmp_path / "db.sqlite", backend="llm", admin_key="secret123"))
+    gated = TestClient(create_app(tmp_path / "db.sqlite", backend="llm", accounts=accounts(admin="secret123")))
     assert gated.get("/api/meta").json()["screenshot_enabled"] is False
-    assert gated.get("/api/meta", headers={"x-admin-key": "wrong"}).json()["screenshot_enabled"] is False
-    assert gated.get("/api/meta", headers={"x-admin-key": "secret123"}).json()["screenshot_enabled"] is True
+    assert gated.get("/api/meta", headers={"Authorization": "Bearer wrong"}).json()["screenshot_enabled"] is False
+    assert gated.get("/api/meta", headers={"Authorization": "Bearer secret123"}).json()["screenshot_enabled"] is True
 
     assert gated.post("/api/squad-maker/import-screenshot", json={"image": fake_jpg}).status_code == 403
     assert gated.post(
         "/api/squad-maker/import-screenshot",
-        headers={"x-admin-key": "wrong"},
+        headers={"Authorization": "Bearer wrong"},
         json={"image": fake_jpg},
     ).status_code == 403
 
     res = gated.post(
         "/api/squad-maker/import-screenshot",
-        headers={"x-admin-key": "secret123"},
+        headers={"Authorization": "Bearer secret123"},
         json={"image": fake_jpg, "mode": "official", "surface": "main_chat"},
     )
     assert res.status_code == 200
@@ -3704,7 +3648,7 @@ def test_squad_screenshot_main_chat_attaches_team_and_paid_gate(db, tmp_path, mo
 
     # 2) SCREENSHOT_PUBLIC=1 설정 시 비관리자도 /api/meta True 및 업로드 200 허용
     monkeypatch.setenv("SCREENSHOT_PUBLIC", "1")
-    pub = TestClient(create_app(tmp_path / "db.sqlite", backend="llm", admin_key="secret123"))
+    pub = TestClient(create_app(tmp_path / "db.sqlite", backend="llm", accounts=accounts(admin="secret123")))
     assert pub.get("/api/meta").json()["screenshot_enabled"] is True
     ok_res = pub.post("/api/squad-maker/import-screenshot", json={"image": fake_jpg, "surface": "main_chat"})
     assert ok_res.status_code == 200 and ok_res.json()["mention"] == "스크린샷 스쿼드"
@@ -3740,7 +3684,7 @@ def test_screenshot_pick_endpoint_and_merge_consensus(db, tmp_path, monkeypatch)
 
     monkeypatch.setattr(web_app, "_http", lambda: AmbiguousVisionHttp())
     fake_jpg = "data:image/jpeg;base64," + base64.b64encode(b"\xff\xd8\xff\xe0" + b"pick" * 16).decode()
-    client = TestClient(create_app(tmp_path / "db.sqlite", backend="llm", admin_key="secret123"))
+    client = TestClient(create_app(tmp_path / "db.sqlite", backend="llm", accounts=accounts(admin="secret123")))
 
     # 게이트: 비관리자 403, 미첨부 세션 404
     assert client.post(
@@ -3749,13 +3693,13 @@ def test_screenshot_pick_endpoint_and_merge_consensus(db, tmp_path, monkeypatch)
     ).status_code == 403
     assert client.post(
         "/api/team/screenshot-pick",
-        headers={"x-admin-key": "secret123"},
+        headers={"Authorization": "Bearer secret123"},
         json={"session_id": "missing", "slot_index": 0, "sp_id": 854998001, "grade": 10},
     ).status_code == 404
 
     imp = client.post(
         "/api/squad-maker/import-screenshot",
-        headers={"x-admin-key": "secret123"},
+        headers={"Authorization": "Bearer secret123"},
         json={"image": fake_jpg, "mode": "official", "surface": "main_chat"},
     )
     assert imp.status_code == 200
@@ -3766,7 +3710,7 @@ def test_screenshot_pick_endpoint_and_merge_consensus(db, tmp_path, monkeypatch)
 
     pick = client.post(
         "/api/team/screenshot-pick",
-        headers={"x-admin-key": "secret123"},
+        headers={"Authorization": "Bearer secret123"},
         json={"session_id": sid, "slot_index": amb["slot_index"], "sp_id": alt_spid, "grade": 10},
     )
     assert pick.status_code == 200
