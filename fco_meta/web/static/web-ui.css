@@ -549,7 +549,7 @@
   .chat-sess-scrim { position: absolute; inset: 0; background: rgba(0, 0, 0, .54); opacity: 0; transition: opacity .2s ease; }
   .chat-sess-layer.is-open .chat-sess-scrim { opacity: 1; }
   /* Linear 스타일 세션 목록 드로어 */
-  .chat-sess-drawer { position: absolute; top: 0; left: 0; bottom: 0; width: min(440px, calc(100% - 28px)); padding: 0;
+  .chat-sess-drawer { position: absolute; top: 0; left: 0; bottom: 0; width: min(max(440px, 60%), calc(100% - 28px)); padding: 0;
                       background: #14151a; border-right: 1px solid rgba(255, 255, 255, .11); box-shadow: 16px 0 44px rgba(0, 0, 0, .52);
                       display: flex; flex-direction: column; transform: translateX(-102%);
                       transition: transform .22s cubic-bezier(.22, 1, .36, 1); }
