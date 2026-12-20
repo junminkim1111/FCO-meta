@@ -73,7 +73,7 @@ grant select, insert, update, delete on public.chat_sessions to authenticated;
 | 구분 | 하루 질문 | 기능 |
 |---|---|---|
 | 비로그인 | 5개 (`TRIAL_PER_VISITOR`) | 기본 기능 |
-| 로그인한 회원 | 30개 (`BETA_PER_DAY`) | 모든 기능 (대화 기록·이미지로 스쿼드 불러오기·/labs) |
+| 로그인한 회원 | 20개 (`BETA_PER_DAY`) | 모든 기능 (대화 기록·이미지로 스쿼드 불러오기·/labs) |
 | 관리자 (`user_roles`에 `admin`) | 무제한 | 모든 기능 + `/admin` 답변 기록·`/unlimit` |
 
 관리자로 만들려면 그 계정으로 한 번 로그인한 뒤 SQL Editor에서:

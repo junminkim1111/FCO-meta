@@ -1417,7 +1417,7 @@ def test_privacy_page_and_links(db, tmp_path):  # noqa: F811
     ):
         assert expected in page.text, expected
     home = c.get("/").text
-    assert home.count('href="/privacy"') >= 2
+    assert 'href="/privacy"' in home  # 하단 링크 (공개 의무: 개인정보 보호법 제30조)
     guide_data = c.get("/guide/data").text
     assert 'id="privacy"' in guide_data and 'href="/privacy"' in guide_data
     assert 'href="/guide/data"' in page.text

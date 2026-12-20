@@ -9,7 +9,8 @@ export function formatRelativeTime(ts, now = Date.now()) {
   if (diffMin < 60) return `${diffMin}분 전`;
   const diffHr = Math.floor(diffMin / 60);
   if (diffHr < 24) return `${diffHr}시간 전`;
-  const diffDay = Math.floor(diffHr / 24);
+  const day = (t) => { const d = new Date(t); return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); };
+  const diffDay = Math.round((day(now) - day(ts)) / 86_400_000);  // 달력 날짜 차이 — sessionDateBucket 묶음과 맞춘다
   if (diffDay === 1) return "어제";
   if (diffDay < 7) return `${diffDay}일 전`;
   const d = new Date(ts);

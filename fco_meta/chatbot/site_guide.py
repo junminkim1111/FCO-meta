@@ -389,7 +389,7 @@ def _pricing_payload(*, screenshot_public: bool, sessions_public: bool, beta_ena
         "beta": {
             "closed_beta_active": beta_enabled,
             "note": (
-                "로그인하지 않으면 하루 질문 5회(팀 불러오기는 가능). 카카오·구글로 로그인하면 하루 질문 30회와 "
+                "로그인하지 않으면 하루 질문 5회(팀 불러오기는 가능). 카카오·구글로 로그인하면 하루 질문 20회와 "
                 "대화 기록 저장·이미지로 스쿼드 불러오기 등 모든 기능을 쓸 수 있음."
                 if beta_enabled
                 else "현재 로그인 없이 이용 가능."

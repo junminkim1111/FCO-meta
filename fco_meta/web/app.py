@@ -150,7 +150,7 @@ LUNA_LABEL = {"luna": "GPT-6 Luna 생각 끔", "luna_r": "GPT-6 Luna 생각 켬"
 
 TRIAL_PER_VISITOR = 5  # 로그인하지 않은 방문자의 하루 체험 질문 수
 LABS_PER_DAY = 1  # /labs 웹 조사: 관리자 말고는 한 사람(회원)이 하루에 실제로 조사한 횟수
-TRIAL_USED = "체험 질문을 다 썼어요. 로그인하면 하루 30개까지 물어볼 수 있어요."
+TRIAL_USED = "체험 질문을 다 썼어요. 로그인하면 하루 20개까지 물어볼 수 있어요."
 
 
 class RateLimit:
@@ -1165,7 +1165,7 @@ def create_app(
     card_cache_path: Path | str | None = None,
     accounts: Accounts | None = None,
 ) -> FastAPI:
-    """환경 변수 SUPABASE_URL·SUPABASE_ANON_KEY (없으면 로그인 꺼짐 — 관리자 페이지도 없음)·BETA_PER_DAY (회원의 하루 질문, 30)·
+    """환경 변수 SUPABASE_URL·SUPABASE_ANON_KEY (없으면 로그인 꺼짐 — 관리자 페이지도 없음)·BETA_PER_DAY (회원의 하루 질문, 20)·
     BETA_CLOSED (1이면 관리자 말고는 질문 거절)로 로그인, CHAT_TOTAL_PER_DAY로 서비스 전체 하루 질문 수(300).
     관리자 = Supabase user_roles에 admin이 있는 회원 (/admin 답변 기록, 질문 수 무제한)."""
     db_path = Path(db_path)
@@ -1173,7 +1173,7 @@ def create_app(
     shop_prob = Path(shop_prob_path) if shop_prob_path is not None else DEFAULT_SHOP_PROBABILITIES
     shop_lock = threading.Lock()
     limit = limit or RateLimit(total_per_day=int(os.environ.get("CHAT_TOTAL_PER_DAY", "300")))
-    beta = accounts or Accounts(os.environ.get("SUPABASE_URL", ""), os.environ.get("SUPABASE_ANON_KEY", ""), int(os.environ.get("BETA_PER_DAY", "30")),
+    beta = accounts or Accounts(os.environ.get("SUPABASE_URL", ""), os.environ.get("SUPABASE_ANON_KEY", ""), int(os.environ.get("BETA_PER_DAY", "20")),
                                 os.environ.get("BETA_CLOSED") == "1", trial_per_day=int(os.environ.get("BETA_TRIAL_PER_DAY", "200")))  # 체험 질문 하루 합계 (방문자당 TRIAL_PER_VISITOR)
     chat_log = chat_log or ChatLog()
     cost_workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix="chat-cost")
