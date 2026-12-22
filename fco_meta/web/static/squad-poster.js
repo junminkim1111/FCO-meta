@@ -1307,7 +1307,8 @@ export function openSquadPoster({snapshot, el, traitIcons, lineOf, evaluate, sea
   Promise.all([evaluate(), load("/static/poster/ink-field.png"), load("/static/fclm-logo.png"), load("/static/poster/grades.png"),
     load("/static/poster/print-grain.png"), load("/static/poster/starting-xi.webp"),
     load("/static/poster/pixel-field.webp"), load("/static/poster/pixel-characters.png"), load("/static/poster/ink-paper.webp"), document.fonts.load("700 12px Galmuri11","선수"),
-    document.fonts.load("650 28px Hahmlet", "선수"), document.fonts.load("150px PosterBlock"), document.fonts.load("italic 500 150px PosterSerif")])
+    document.fonts.load("650 28px Hahmlet", "선수"), document.fonts.load("150px PosterBlock"), document.fonts.load("italic 500 150px PosterSerif"),
+    document.fonts.load('30px "Song Myung"', "선수")])
     .then(([result, pitch, logo, grades, grain, y2k, pixelField, pixelCharacters, inkPaper]) => {
       if (!dialog.open) return;
       if (!result?.totals || !pitch || !logo || !grades || !grain || !pixelField || !pixelCharacters || !inkPaper) throw new Error();

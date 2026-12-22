@@ -3294,6 +3294,7 @@
 @font-face { font-family: Galmuri11; src: url("/static/poster/Galmuri11-Bold.woff2") format("woff2"); font-weight: 700; }
 @font-face { font-family: PosterBlock; src: url("/static/poster/anton.ttf"); font-weight: 100 900; }
 @font-face { font-family: PosterSerif; src: url("/static/poster/bodoni.ttf"); font-style: italic; font-weight: 500; }
+@font-face { font-family: "Song Myung"; src: url("/static/poster/songmyung.woff2") format("woff2"); font-weight: 400; }
 /* 스쿼드 이미지 저장: 시안 목록 → 꾸미기. 크롬은 앱 회색, 색은 미리보기 포스터만 갖는다 */
 .sm-poster { box-sizing: border-box; width: min(1180px, calc(100vw - 32px)); height: min(920px, calc(100dvh - 32px)); margin: auto; padding: 0;
   border: 1px solid var(--line-strong); border-radius: 16px; background: #16171b; color: var(--text); overflow: hidden; }
