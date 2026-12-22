@@ -851,7 +851,8 @@
   .roll { display: inline-flex; white-space: pre; } .roll > span { height: 1.2em; line-height: 1.2em; } .roll .digit { overflow: hidden; }
   .roll .digit > span { display: block; transition: transform var(--t, .9s) cubic-bezier(.15, .8, .25, 1); }
   .roll .digit > span > span { display: block; height: 1.2em; }
-  .ovr-box { position: absolute; left: 8px; top: 8px; z-index: 2; display: grid; gap: 1px; padding: 4px 8px; border-radius: 8px;
+  /* 줄 간격을 좁혀 높이를 줄인다: 쓰리톱 왼쪽 윙어 사진 위에 닿지 않게 (전 포메이션 실측) */
+  .ovr-box { position: absolute; left: 8px; top: 8px; z-index: 2; display: grid; gap: 0; padding: 3px 8px; border-radius: 8px; line-height: 1.2;
              background: rgba(16, 17, 22, .72); border: 1px solid var(--line-strong); font-size: 12px; font-variant-numeric: tabular-nums; }
   .ovr-box div { display: flex; justify-content: space-between; gap: 8px; }
   .ovr-box b { font-weight: 600; } .ovr-box strong { font-weight: 700; color: var(--text); } .ovr-box .fw b { color: #f87171; } .ovr-box .mf b { color: #4ade80; } .ovr-box .df b { color: #60a5fa; }
@@ -868,10 +869,20 @@
     @keyframes sub-in { from { opacity: 0; transform: translate(-50%, -90%) scale(.85); } }
   }
   #squad-panel .fd-head button { margin-left: auto; padding: 2px 10px; background: none; border: 1px solid var(--line); color: var(--muted); }
-  /* 스쿼드메이커로 보내기: ✕와 같은 높이·모서리로 나란히, 제목과 가운데를 맞춘다 */
-  #squad-panel .fd-head:has(.sq-to-maker) { align-items: center; }
-  #squad-panel .fd-head .sq-to-maker { height: 29px; padding: 0 11px; border-radius: 10px; color: var(--text); background: rgba(96, 165, 250, .14); border-color: transparent; }
-  #squad-panel .fd-head .sq-to-maker + button { margin-left: -4px; height: 29px; }
+  /* 스쿼드메이커로 보내기: 경기장 오른쪽 위에 OVR 박스와 같은 모양으로 맞은편에.
+     경기장이 480px보다 좁으면 투톱·윙어를 가리니(전 포메이션 실측) 경기장 아래 전체 폭 버튼으로 바꾼다 */
+  #squad-panel { container: sq-panel / inline-size; }
+  #squad-panel .sq-to-maker.on-pitch { position: absolute; right: 8px; top: 8px; z-index: 2; padding: 7px 10px; color: var(--text);
+                                       background: rgba(16, 17, 22, .72); border: 1px solid var(--line-strong); }
+  @media (hover: hover) { #squad-panel .sq-to-maker.on-pitch:hover { background: rgba(16, 17, 22, .9); border-color: rgba(255, 255, 255, .32); } }
+  #squad-panel .sq-to-maker.below { display: none; width: 100%; margin-top: 12px; padding: 10px; font-size: 13px; }
+  #squad-panel .ovr-box.outside { position: static; display: none; grid-auto-flow: column; justify-content: center; gap: 16px;
+                                  width: fit-content; margin: 12px auto 0; padding: 5px 12px; }
+  @container sq-panel (max-width: 479px) {
+    #squad-panel .sq-to-maker.on-pitch, #squad-panel .pitch .ovr-box { display: none; }
+    #squad-panel .sq-to-maker.below { display: block; }
+    #squad-panel .ovr-box.outside { display: grid; }
+  }
   .rate.feed a { padding: 2px 10px; border: 1px solid var(--line); border-radius: 8px; color: var(--text); text-decoration: none; }
   @media (hover: hover) { .rate.feed a:hover { background: var(--panel-strong); } }
   .applied { align-self: flex-start; color: var(--faint); font-size: 12px; margin-top: -4px; } /* 이 답을 낸 모델 (/model) */

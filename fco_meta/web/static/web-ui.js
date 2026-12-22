@@ -2588,7 +2588,11 @@ function showSquad(sq, { status = null, prev = null } = {}) {
     const ovrs = players.filter((p) => inLine(p.code) && p.ovr != null).map((p) => p.ovr);
     return ovrs.length ? el("div", { class: k.toLowerCase() }, el("b", { text: k }), el("strong", { text: String(Math.round(ovrs.reduce((a, b) => a + b) / ovrs.length)) })) : null;
   }).filter(Boolean);
-  if (lines.length) field.append(el("div", { class: "ovr-box", ariaLabel: "줄별 평균 OVR" }, ...lines));
+  // 경기장이 좁으면 모서리에 윙어·투톱이 붙어 가리니 경기장 위 한 줄(.outside)로 — 둘 중 하나만 CSS가 보인다
+  const ovrBox = lines.length ? el("div", { class: "ovr-box", ariaLabel: "줄별 평균 OVR" }, ...lines) : null;
+  const ovrRow = ovrBox?.cloneNode(true);
+  ovrRow?.classList.add("outside");
+  if (ovrBox) field.append(ovrBox);
   if (status) {
     const before = new Map((prev?.players || []).map((p) => [p.code, p]));
     const subs = [];
@@ -2616,11 +2620,17 @@ function showSquad(sq, { status = null, prev = null } = {}) {
     });
   }
   const recTitle = sq.mode === "manager" ? "감독모드 추천 스쿼드" : "추천 스쿼드";
-  // 11명이 다 올라오면 제목 옆에 "스쿼드메이커로 보내기": 그 자리 그대로 스쿼드메이커 캔버스에 놓고 그 화면으로
-  const toMaker = sq.players.length === 11 ? el("button", { type: "button", class: "ranker-load-btn sq-to-maker", text: "스쿼드메이커로 보내기" }) : null;
-  toMaker?.addEventListener("click", () => sendSquadToMaker(sq, toMaker));
-  panel.replaceChildren(el("div", { class: "fd-head" }, el("h2", { text: sq.recommended ? recTitle : sq.title || "추천 스쿼드" }), toMaker, close),
-                        tiles, field);
+  // 11명이 다 올라오면 "스쿼드메이커로 보내기": 그 자리 그대로 스쿼드메이커 캔버스에 놓고 그 화면으로.
+  // 넓은 경기장은 오른쪽 위(OVR 박스 맞은편), 좁으면 공격수를 가리니 경기장 아래 — 둘 중 하나만 CSS가 보인다
+  const toMaker = (where) => {
+    const btn = el("button", { type: "button", class: `ranker-load-btn sq-to-maker ${where}`, text: "스쿼드메이커로 보내기" });
+    btn.addEventListener("click", () => sendSquadToMaker(sq, btn));
+    return btn;
+  };
+  const full = sq.players.length === 11;
+  if (full) field.append(toMaker("on-pitch"));
+  panel.replaceChildren(el("div", { class: "fd-head" }, el("h2", { text: sq.recommended ? recTitle : sq.title || "추천 스쿼드" }), close),
+                        tiles, ...(ovrRow ? [ovrRow] : []), field, ...(full ? [toMaker("below")] : []));
   squadStatus(status, !sq.players.length); // 선수가 올라왔으면 로고는 내린다
 }
 // 중계 화면 선수 교체처럼: 나가는 선수(▼ 빨강)는 흐려지며 내려가고, 들어오는 선수(▲ 초록)가 그 자리로 들어온다
