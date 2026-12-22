@@ -566,115 +566,436 @@ function drawPixel(canvas, squad, images, {pixelTitle, pixelName, pixelStyle}) {
   g.restore();
 }
 
-// 아래 두 시안이 같이 쓰는 것: GK→DF→MF→FW 순서(같은 줄은 왼쪽부터), 아래쪽 수치 줄
-const LINE_ORDER = { gk: 0, df: 1, mf: 2, fw: 3 };
-const lineup = (squad, lineOf) => squad.slots.filter(s => s.player)
-  .sort((a, b) => LINE_ORDER[lineOf(a.slot)] - LINE_ORDER[lineOf(b.slot)] || pct(a.x) - pct(b.x));
+// 수묵화: 오래된 종이 위에 붓으로 그은 경기장, 붉은 해, 매화 가지. 선수는 먹색 사진으로 포메이션대로 서고
+// 강화는 낙관, 포지션은 먹 글씨, 시즌·신규특성은 먹 도장. 아래 제발(題跋)에 팀컬러·포메이션·구단가치
+const INK_SERIF = '"Song Myung", Hahmlet, serif';
+const SEAL = "#b0301f";
 const ovrOf = (p) => p.final_ovr ?? p.ovr ?? "";
-const statsOf = (squad) => {
-  const t = squad.totals || {};
-  return [["FORMATION", squad.formation], ["OVR", t.avg_ovr != null ? Math.round(t.avg_ovr) : "–"],
-    ["SALARY", `${t.total_salary ?? 0}/${t.salary_cap ?? "–"}`], ["VALUE", t.filled ? t.total_price || "–" : "–"]];
-};
+const seeded = (seed) => () => ((seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) / 4294967296);
 
-// 띠 명단: 한 줄에 포지션 칸 + 큰 이름 + 얼굴 (cosmos "STARTING LINEUP" 소프트볼 포스터 참고)
-function drawStrip(canvas, squad, images, {stripTitle, lineOf}) {
-  const g = canvas.getContext("2d"), BLUE = "#1f3fd1", NAVY = "#0c1640";
-  g.textBaseline = "alphabetic";
-  g.fillStyle = "#e6ebf2"; g.fillRect(0, 0, 1080, 1350);
-  g.drawImage(images.inkLogo, 56, 44, 122, 26);
-  g.fillStyle = NAVY; g.font = `700 24px ${SANS}`; g.textAlign = "right"; g.fillText("fclm.kr", 1024, 66);
-  g.textAlign = "center"; g.font = `800 26px ${SANS}`; g.letterSpacing = "10px"; g.fillText("STARTING", 545, 66); g.letterSpacing = "0px";
-  tornPaper(g, 40, 88, 1000, 132, 5, BLUE);
-  const title = (stripTitle.trim() || "LINEUP").toUpperCase();
-  g.font = `118px PosterBlock, ${SANS}`;
-  const k = Math.min(1, 900 / g.measureText(title).width);
-  g.save(); g.translate(540, 204); g.scale(k, 1); g.fillStyle = "#fff"; g.fillText(title, 0, 0); g.restore();
-
-  lineup(squad, lineOf).forEach((s, i) => {
-    const p = s.player, y = 240 + i * 86, photo = images.players.get(s.index) || {};
-    g.fillStyle = NAVY; g.fillRect(56, y + 6, 100, 74);
-    g.fillStyle = "#fff"; g.font = `40px PosterBlock, ${SANS}`; g.textAlign = "center"; g.fillText(s.slot, 106, y + 59, 88);
-    // 한글 굵은 글씨를 가로로 좁혀 응축체처럼 쓴다
-    g.font = `900 66px ${SANS}`;
-    const nk = Math.min(.84, 540 / g.measureText(p.name).width);
-    g.save(); g.translate(176, y + 68); g.scale(nk, 1); g.textAlign = "left";
-    g.lineJoin = "round"; g.lineWidth = 10; g.strokeStyle = "#fff"; g.strokeText(p.name, 0, 0);
-    g.fillStyle = BLUE; g.fillText(p.name, 0, 0); g.restore();
-    if (photo.season) g.drawImage(photo.season, 740, y + 30, 26 * photo.season.width / photo.season.height, 26);
-    g.fillStyle = NAVY; g.font = `40px PosterBlock, ${SANS}`; g.textAlign = "right"; g.fillText(ovrOf(p), 836, y + 60);
-    g.save(); g.beginPath(); g.rect(856, y + 6, 168, 74); g.fillStyle = "#c8d2e4"; g.fill(); g.clip();
-    if (photo.portrait) g.drawImage(photo.portrait, 870, y - 2, 140, 140);
-    g.restore();
-  });
-
-  g.fillStyle = NAVY; g.fillRect(56, 1206, 968, 3);
-  statsOf(squad).forEach(([label, v], i) => {
-    const x = 56 + i * 242;
-    g.textAlign = "left"; g.fillStyle = "#5a6588"; g.font = `700 18px ${SANS}`; g.fillText(label, x, 1250);
-    g.fillStyle = NAVY; g.font = `800 40px ${SANS}`; g.fillText(v, x, 1300, 226);
-  });
+// 사진을 먹그림으로: 잔무늬는 뭉개 농담 네 단계로 나누고, 윤곽과 경계는 먹선으로 그린다.
+// 밝은 곳은 종이색이라 뒤의 선을 가리고, 아래와 양옆은 안개처럼 사라진다
+function inkPortrait(img) {
+  const S = 200, cv = document.createElement("canvas");
+  cv.width = cv.height = S;
+  const g = cv.getContext("2d");
+  // 반 크기로 줄였다 키워 유니폼 무늬 같은 잔디테일을 지운다
+  const half = document.createElement("canvas"); half.width = half.height = S / 2;
+  half.getContext("2d").drawImage(img, 0, 0, S / 2, S / 2);
+  g.imageSmoothingQuality = "high"; g.drawImage(half, 0, 0, S, S);
+  const px = g.getImageData(0, 0, S, S), d = px.data, L = new Float32Array(S * S), A = new Float32Array(S * S);
+  for (let i = 0; i < S * S; i++) { L[i] = (.3 * d[i * 4] + .59 * d[i * 4 + 1] + .11 * d[i * 4 + 2]) / 255; A[i] = d[i * 4 + 3] / 255; }
+  const sob = (F, i) => {
+    const x = i % S, y = (i / S) | 0;
+    if (!x || !y || x === S - 1 || y === S - 1) return 0;
+    const f = (dx, dy) => F[i + dx + dy * S];
+    const gx = f(1, -1) + 2 * f(1, 0) + f(1, 1) - f(-1, -1) - 2 * f(-1, 0) - f(-1, 1);
+    const gy = f(-1, 1) + 2 * f(0, 1) + f(1, 1) - f(-1, -1) - 2 * f(0, -1) - f(1, -1);
+    return Math.hypot(gx, gy);
+  };
+  const step = (v, a, b) => Math.max(0, Math.min(1, (v - a) / (b - a)));
+  for (let i = 0; i < S * S; i++) {
+    const x = i % S, y = (i / S) | 0;
+    // 농담 네 단계 (경계는 살짝 번지게)
+    let t = .12 + .3 * step(L[i], .2, .26) + .28 * step(L[i], .42, .48) + .27 * step(L[i], .64, .7);
+    // 밝기 경계와 실루엣 윤곽은 먹선
+    t = Math.min(t, 1 - Math.min(.85, Math.max(0, sob(L, i) - .35) * 1.4), 1 - Math.min(.9, sob(A, i) * .9));
+    d[i * 4] = 36 + t * 186; d[i * 4 + 1] = 29 + t * 168; d[i * 4 + 2] = 24 + t * 118;
+    const side = Math.min(1, x / 36, (S - 1 - x) / 36), bottom = Math.min(1, (S - y) / 80);
+    d[i * 4 + 3] = 255 * A[i] * side * bottom;
+  }
+  g.putImageData(px, 0, 0);
+  return cv;
 }
 
-// 설계도 전술판: 파란 바탕에 흰 선 경기장(가로), 위아래는 잔글씨 덩어리 (cosmos "starting xi" 파란 피치 포스터 참고)
-const BP_BLUE = "#2b45f2";
-function drawBlueprint(canvas, squad, images, {bpTitle, lineOf}) {
-  const g = canvas.getContext("2d"), W = "#fff";
-  g.textBaseline = "alphabetic";
-  g.fillStyle = "#121216"; g.fillRect(0, 0, 1080, 1350);
-  g.fillStyle = BP_BLUE; g.fillRect(36, 36, 1008, 1278);
-  const players = lineup(squad, lineOf);
-  const words = players.flatMap(s => [s.slot, s.player.name, s.player.season || "", String(ovrOf(s.player)), "—"]).filter(Boolean);
-  // 단어를 돌려 가며 칸이 찰 때까지 채운다
-  const block = (top, bottom, from) => {
-    g.font = `500 15px ${SANS}`; g.textAlign = "left"; g.fillStyle = "#ffffffc4";
-    let line = "", y = top, i = from;
-    while (y <= bottom) {
-      const next = line ? line + " " + words[i % words.length] : words[i % words.length];
-      if (g.measureText(next).width > 928) { g.fillText(line, 76, y); line = ""; y += 21; continue; }
-      line = next; i++;
-    }
-  };
-  g.fillStyle = W; g.textAlign = "left"; g.font = `800 60px ${SANS}`;
-  g.fillText(bpTitle.trim() || "STARTING XI", 76, 128, 928);
-  block(172, 420, 0);
-
-  // 경기장 105×68m를 928px 폭에 맞춘다 (1m ≈ 8.84px)
-  const X = 76, Y = 452, PW = 928, PH = 601, m = PW / 105;
-  g.strokeStyle = W; g.lineWidth = 2;
-  g.strokeRect(X, Y, PW, PH);
-  g.beginPath(); g.moveTo(X + PW / 2, Y); g.lineTo(X + PW / 2, Y + PH); g.stroke();
-  g.beginPath(); g.arc(X + PW / 2, Y + PH / 2, 9.15 * m, 0, Math.PI * 2); g.stroke();
-  for (const side of [0, 1]) {
-    const edge = side ? X + PW : X, dir = side ? -1 : 1;
-    g.strokeRect(edge, Y + PH / 2 - 20.15 * m, dir * 16.5 * m, 40.3 * m);
-    g.strokeRect(edge, Y + PH / 2 - 9.15 * m, dir * 5.5 * m, 18.3 * m);
-    g.beginPath(); g.arc(edge + dir * 11 * m, Y + PH / 2, 9.15 * m, side ? Math.PI * .7 : -Math.PI * .3, side ? Math.PI * 1.3 : Math.PI * .3); g.stroke();
+// 손으로 칠한 질감 재료: 고운 입자(반복 무늬), 번진 얼룩(작은 무작위 격자를 크게 늘림), 마른 붓
+function grainTile(rnd) {
+  const cv = document.createElement("canvas"); cv.width = cv.height = 256;
+  const c = cv.getContext("2d"), px = c.createImageData(256, 256);
+  for (let i = 3; i < px.data.length; i += 4) px.data[i] = rnd() ** 2.4 * 255;
+  c.putImageData(px, 0, 0);
+  // 두 배로 늘려 알갱이를 뭉개면 화면 잡음이 아니라 종이 섬유처럼 보인다
+  const soft = document.createElement("canvas"); soft.width = soft.height = 512;
+  const sc = soft.getContext("2d"); sc.imageSmoothingQuality = "high"; sc.drawImage(cv, 0, 0, 512, 512);
+  return soft;
+}
+function blotches(rnd, w, h) {
+  const cv = document.createElement("canvas"); cv.width = w; cv.height = h;
+  const c = cv.getContext("2d"), px = c.createImageData(w, h);
+  for (let i = 3; i < px.data.length; i += 4) px.data[i] = rnd() * 255;
+  c.putImageData(px, 0, 0);
+  return cv;
+}
+// 따로 그린 먹 층에서 얼룩과 입자만큼 먹을 걷어 낸 뒤 곱하기로 얹는다: 고르지 않은 번짐과 종이 결이 생긴다
+function inkWash(g, rnd, grain, paint, blot = .55, dry = .4, bleed = 0) {
+  const cv = document.createElement("canvas"); cv.width = 1080; cv.height = 1350;
+  const c = cv.getContext("2d");
+  paint(c);
+  c.globalCompositeOperation = "destination-out"; c.imageSmoothingQuality = "high";
+  c.globalAlpha = blot; c.drawImage(blotches(rnd, 16, 20), 0, 0, 1080, 1350);
+  c.globalAlpha = blot * .6; c.drawImage(blotches(rnd, 70, 88), 0, 0, 1080, 1350);
+  c.globalAlpha = dry; c.fillStyle = c.createPattern(grain, "repeat"); c.fillRect(0, 0, 1080, 1350);
+  // bleed: 먹이 종이에 스며 획 둘레가 번진다
+  g.save(); g.globalCompositeOperation = "multiply";
+  if (bleed) { g.shadowColor = `rgba(33,26,21,${bleed})`; g.shadowBlur = 6; }
+  g.drawImage(cv, 0, 0); g.restore();
+}
+// 붓: 붓털 하나하나를 선으로 긋는다. 눌러 시작한 머리엔 먹이 뭉치고, 털마다 먹이 다하는 지점이 달라
+// 끝으로 갈수록 결이 갈라지며(비백) 긁힌 꼬리로 빠진다. wet: 먹을 머금은 정도, ink: 먹의 농도
+function brush(c, rnd, pts, w, color, wet = .7, ink = 1, head = w < 40) {
+  const path = [];
+  for (let i = 1; i < pts.length; i++) {
+    const [ax, ay] = pts[i - 1], [bx, by] = pts[i], L = Math.hypot(bx - ax, by - ay);
+    for (let d = 0; d < L; d += 2) path.push([ax + (bx - ax) * d / L, ay + (by - ay) * d / L]);
   }
-  // 기본 시안의 세로 좌표를 눕힌다: 골키퍼가 왼쪽, 공격이 오른쪽
-  for (const s of players) {
-    const cx = X + PW * (s.code === 0 ? 7 : 24 + pct(s.y) * .67) / 100;
-    const cy = Y + PH * (6 + pct(s.x) * .88) / 100;
-    // 글자 뒤를 바탕색으로 지워 경기장 선이 글자를 가로지르지 않게 한다
-    const label = (str, y, font, color, max) => {
-      g.font = font; const w = Math.min(max, g.measureText(str).width);
-      g.fillStyle = BP_BLUE; g.fillRect(cx - w / 2 - 6, y - 19, w + 12, 25);
-      g.fillStyle = color; g.fillText(str, cx, y, max);
-    };
-    g.textAlign = "center";
-    label(`${s.slot} ${ovrOf(s.player)}`, cy - 16, `700 15px ${SANS}`, "#ffffffb0", 150);
-    label(s.player.name, cy + 32, `700 21px ${SANS}`, W, 150);
-    g.fillStyle = W; g.beginPath(); g.arc(cx, cy, 8, 0, Math.PI * 2); g.fill();
-  }
-
-  statsOf(squad).forEach(([label, v], i) => {
-    const x = 76 + i * 236;
-    g.textAlign = "left"; g.fillStyle = "#ffffffa0"; g.font = `700 15px ${SANS}`; g.fillText(label, x, 1104);
-    g.fillStyle = W; g.font = `800 32px ${SANS}`; g.fillText(v, x, 1142, 220);
+  path.push(pts[pts.length - 1]);
+  const N = path.length;
+  if (N < 3) return;
+  const nrm = path.map((_, i) => {
+    const a = path[Math.max(0, i - 2)], b = path[Math.min(N - 1, i + 2)], L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+    return [-(b[1] - a[1]) / L, (b[0] - a[0]) / L];
   });
-  block(1178, 1240, 7);
-  g.drawImage(images.logo, 76, 1258, 122, 26);
-  g.fillStyle = W; g.font = `600 22px ${SANS}`; g.textAlign = "right"; g.fillText("fclm.kr", 1004, 1280);
+  // 누르는 힘: 머리에서 한 번 누르고, 가는 동안 획마다 다르게 출렁이다 끝에서 들린다
+  const swell = .15 + rnd() * .3, sph = rnd() * 6, sf = 1 + rnd() * 2.5;
+  const press = (t) => (t < .05 ? .8 + t * 6 : 1.1 - .55 * Math.max(0, (t - .55) / .45) ** 1.4) * (1 + swell * Math.sin(t * Math.PI * sf + sph));
+  c.strokeStyle = c.fillStyle = color; c.lineCap = "round"; c.lineJoin = "round";
+  const n = Math.max(6, Math.min(60, Math.round(w * .8)));
+  // 기필: 붓을 비스듬히 대므로 한쪽 털이 조금 늦게 종이에 닿아 머리가 사선으로 잘린다
+  const tilt = rnd() < .5 ? 1 : -1, entry = Math.min(N / 4, w * .35);
+  for (let h = 0; h < n; h++) {
+    const o = (h + rnd()) / n - .5, core = 1 - 2 * Math.abs(o), i0 = Math.round((.5 + tilt * o) * entry);
+    const life = Math.min(1, .62 + rnd() * .38 + core * .3 * wet);
+    const f1 = .05 + rnd() * .12, f2 = .013 + rnd() * .03, ph = rnd() * 9, wob = (rnd() - .5) * .08 * w, wf = .02 + rnd() * .05;
+    c.lineWidth = Math.max(.7, w / n * (1.3 + rnd() + core));
+    // 먹은 가운데 털에 많이 몰리고, 바깥 털은 옅고 자주 끊겨 획 가장자리가 거칠다
+    c.globalAlpha = ink * (.5 + rnd() * .35) * (.5 + .5 * core);
+    c.beginPath();
+    let down = false;
+    for (let i = i0; i < N; i++) {
+      const t = i / (N - 1);
+      if (t > life) break;
+      const dryness = Math.max(0, (t - (life - .3)) / .3) * .95 + (1 - wet) * .3 * (1 - core * .5) + (core < .2 ? .22 : 0);
+      const on = .5 + .5 * Math.sin(i * f1 + ph) * Math.sin(i * f2 + ph * 2) > dryness;
+      const off = o * w * press(t) + Math.sin(i * wf + ph) * wob * (.2 + Math.abs(o) * 1.6);
+      const x = path[i][0] + nrm[i][0] * off, y = path[i][1] + nrm[i][1] * off;
+      if (on && down) c.lineTo(x, y); else if (on) { c.moveTo(x, y); down = true; } else down = false;
+    }
+    c.stroke();
+  }
+  // 눌러 시작한 머리 (넓은 평붓은 머리가 없다)
+  if (head) {
+    const j = Math.min(N - 1, Math.round(entry * .6)), [hx, hy] = path[j], [nx, ny] = nrm[j];
+    c.globalAlpha = ink * .7;
+    c.beginPath(); c.ellipse(hx, hy, w * .6, w * .4, Math.atan2(-nx, ny) + tilt * Math.PI / 4, 0, 7); c.fill();
+  }
+  c.globalAlpha = 1;
+}
+// 2차 곡선을 점으로 나누고 조금씩 흔든다
+const curve = (rnd, x, y, cx, cy, x2, y2, steps = 14) => Array.from({length: steps + 1}, (_, i) => {
+  const t = i / steps, u = 1 - t;
+  return [u * u * x + 2 * u * t * cx + t * t * x2 + (rnd() - .5) * 2, u * u * y + 2 * u * t * cy + t * t * y2 + (rnd() - .5) * 2];
+});
+// 원호를 점으로 (반지름이 살짝 출렁인다)
+const arc = (rnd, cx, cy, r, a0, a1, steps = 60) => Array.from({length: steps + 1}, (_, i) => {
+  const a = a0 + (a1 - a0) * i / steps, rr = r * (1 + .018 * Math.sin(a * 3 + 1));
+  return [cx + Math.cos(a) * rr + (rnd() - .5) * 1.5, cy + Math.sin(a) * rr + (rnd() - .5) * 1.5];
+});
+
+// 신규특성 아이콘: 금색 바탕은 걷고 그림만 먹으로 남겨, 옅은 먹 번짐과 붓으로 그은 둥근 테두리 위에 찍는다
+function inkTrait(img, rnd) {
+  const cv = document.createElement("canvas"); cv.width = cv.height = 112;
+  const c = cv.getContext("2d");
+  const wash = c.createRadialGradient(56, 56, 8, 56, 56, 50);
+  wash.addColorStop(0, "rgba(33,26,21,.2)"); wash.addColorStop(1, "rgba(33,26,21,.05)");
+  c.fillStyle = wash; c.beginPath(); c.arc(56, 56, 47, 0, 7); c.fill();
+  const a0 = rnd() * 6.3;
+  brush(c, rnd, arc(rnd, 56, 56, 47, a0, a0 + Math.PI * 1.85, 40), 7, "#211a15", .6);
+  const glyph = document.createElement("canvas"); glyph.width = glyph.height = 112;
+  const gc = glyph.getContext("2d");
+  gc.drawImage(img, 12, 12, 88, 88);
+  const px = gc.getImageData(0, 0, 112, 112), d = px.data;
+  for (let i = 0; i < d.length; i += 4) {
+    d[i + 3] *= Math.max(0, Math.min(1, (185 - d[i + 1]) / 125));
+    d[i] = 33; d[i + 1] = 26; d[i + 2] = 21;
+  }
+  gc.putImageData(px, 0, 0);
+  c.drawImage(glyph, 0, 0);
+  // 도장처럼 군데군데 먹이 덜 묻은 자리
+  c.globalCompositeOperation = "destination-out";
+  for (let k = 0; k < 90; k++) { c.globalAlpha = .3 + rnd() * .5; c.beginPath(); c.arc(rnd() * 112, rnd() * 112, .5 + rnd() * 1.4, 0, 7); c.fill(); }
+  return cv;
+}
+
+// 시즌 배지: 먹의 농담으로 바꾸고 원래 색은 연하게만 남긴다. 밝은 글자는 종이색이 되어 먹으로 찍은 백문 도장처럼 보인다
+function inkSeason(img, rnd) {
+  const h = 48, w = Math.round(h * img.width / img.height);
+  const cv = document.createElement("canvas"); cv.width = w; cv.height = h;
+  const c = cv.getContext("2d");
+  c.drawImage(img, 0, 0, w, h);
+  const px = c.getImageData(0, 0, w, h), d = px.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const t = Math.max(0, Math.min(1, ((.3 * d[i] + .59 * d[i + 1] + .11 * d[i + 2]) / 255 - .3) / .42));
+    // 원래 색은 60%만 섞어 은은하게 비치게
+    d[i] = .4 * (33 + t * 186) + .6 * d[i]; d[i + 1] = .4 * (26 + t * 170) + .6 * d[i + 1]; d[i + 2] = .4 * (21 + t * 115) + .6 * d[i + 2];
+  }
+  c.putImageData(px, 0, 0);
+  c.globalCompositeOperation = "destination-out";
+  for (let k = 0; k < w * h / 40; k++) { c.globalAlpha = .25 + rnd() * .5; c.beginPath(); c.arc(rnd() * w, rnd() * h, .4 + rnd() * 1.1, 0, 7); c.fill(); }
+  for (let k = 0; k < (w + h) * 1.2; k++) {
+    const u = rnd() * (w + h) * 2, [x, y] = u < w ? [u, 0] : u < w + h ? [w, u - w] : u < 2 * w + h ? [u - w - h, h] : [0, u - 2 * w - h];
+    c.globalAlpha = .5 + rnd() * .5; c.beginPath(); c.arc(x, y, 1 + rnd() * 2.6, 0, 7); c.fill();
+  }
+  return cv;
+}
+
+// "에프씨엘엠"을 판본체처럼 붓으로 쓴다: 동그란 ㅇ, 곧은 가로세로 획. 좌표는 글자 한 칸(100×100) 기준
+const BRUSH_FCLM = (() => {
+  const ㅇ = (cx, cy, r) => ({o: [cx, cy, r]});
+  const ㅔ = (top, bottom) => [[[48, (top + bottom) / 2], [60, (top + bottom) / 2]], [[62, top + 8], [62, bottom - 8]], [[82, top], [82, bottom]]];
+  return [
+    [ㅇ(28, 50, 17), ...ㅔ(8, 92)],
+    [[[22, 18], [78, 18]], [[38, 18], [38, 44]], [[62, 18], [62, 44]], [[18, 44], [82, 44]], [[8, 74], [92, 74]]],
+    [[[22, 20], [8, 72]], [[20, 46], [34, 72]], [[50, 20], [36, 72]], [[48, 46], [62, 72]], [[82, 8], [82, 92]]],
+    [ㅇ(26, 28, 15), ...ㅔ(4, 56), [[22, 66], [78, 66]], [[78, 66], [78, 80]], [[22, 80], [78, 80]], [[22, 80], [22, 94]], [[22, 94], [82, 94]]],
+    [ㅇ(26, 28, 15), ...ㅔ(4, 56), [[24, 66], [24, 94]], [[24, 66], [76, 66]], [[76, 66], [76, 94]], [[24, 94], [76, 94]]],
+  ];
+})();
+function brushFclm(c, rnd, x, y, size, color) {
+  // 판본체는 굵기가 고른 곧은 획과 동그란 ㅇ이라 붓털 대신 둥근 끝 선으로 긋고, 거친 맛은 inkWash가 낸다
+  const k = size / 100;
+  c.strokeStyle = color; c.lineWidth = size * .13; c.lineCap = c.lineJoin = "round";
+  BRUSH_FCLM.forEach((glyph, i) => {
+    const ox = x + i * size * 1.02, j = () => (rnd() - .5) * size * .02;
+    c.beginPath();
+    for (const st of glyph) {
+      if (st.o) { const [cx, cy, r] = st.o; c.moveTo(ox + (cx + r) * k, y + cy * k); c.arc(ox + cx * k, y + cy * k, r * k, 0, Math.PI * 2); }
+      else st.forEach(([px, py], n) => c[n ? "lineTo" : "moveTo"](ox + px * k + j(), y + py * k + j()));
+    }
+    c.stroke();
+  });
+}
+// 알갱이·얼룩의 알파는 그대로 두고 색만 입힌다
+function tint(src, color) {
+  const cv = document.createElement("canvas"); cv.width = src.width; cv.height = src.height;
+  const c = cv.getContext("2d");
+  c.drawImage(src, 0, 0); c.globalCompositeOperation = "source-in"; c.fillStyle = color; c.fillRect(0, 0, cv.width, cv.height);
+  return cv;
+}
+
+// 경기장 (세로, 위가 공격 방향). 선수 좌표도 여기에 맞춘다
+const PX = 90, PY = 150, PW = 900, PH = 1030;
+
+function drawInk(canvas, squad, images) {
+  const g = canvas.getContext("2d"), rnd = seeded(11), INKC = "#211a15", grain = grainTile(rnd);
+  g.textBaseline = "alphabetic";
+  // 바탕: 오래된 종이 사진 (poster/ink-paper.webp)
+  g.drawImage(images.inkPaper, 0, 0, 1080, 1350);
+
+  // 붉은 해: 주홍 물감이 고르지 않게 먹은 원
+  inkWash(g, rnd, grain, (c) => {
+    const ph = rnd() * 9, rim = new Path2D();
+    for (let k = 0; k <= 72; k++) {
+      const a = k / 72 * Math.PI * 2, r = 66 * (1 + .025 * Math.sin(a * 3 + ph) + .015 * Math.sin(a * 7 + ph * 2));
+      rim[k ? "lineTo" : "moveTo"](905 + Math.cos(a) * r, 92 + Math.sin(a) * r);
+    }
+    c.shadowColor = "rgba(197,90,48,.7)"; c.shadowBlur = 14;
+    c.fillStyle = "rgba(192,83,43,.92)"; c.fill(rim);
+    c.shadowBlur = 3; c.strokeStyle = "rgba(150,48,24,.45)"; c.lineWidth = 3; c.stroke(rim);
+  }, .2, .2);
+  // 잔디: 옅은 녹먹을 넓은 평붓으로 한 칸 건너 가로로 쓸어 준다
+  inkWash(g, rnd, grain, (c) => {
+    c.beginPath(); c.rect(PX - 4, PY - 4, PW + 8, PH + 8); c.clip();
+    for (let i = 0; i < 10; i += 2) {
+      const y = PY + PH * (i + .5) / 10, l2r = rnd() < .5, a = l2r ? PX - 10 : PX + PW + 10, b = l2r ? PX + PW + 14 : PX - 14;
+      brush(c, rnd, curve(rnd, a, y + (rnd() - .5) * 10, PX + PW / 2, y + (rnd() - .5) * 14, b, y + (rnd() - .5) * 10, 30), PH / 10 * .95, "rgb(70,84,48)", .3, .42);
+    }
+  }, .3, .25);
+  // 선: 한 획씩. 끝은 살짝 삐져나오고, 획마다 먹의 양이 다르다
+  inkWash(g, rnd, grain, (c) => {
+    const line = (x1, y1, x2, y2, w, ink = 1) => {
+      if (rnd() < .5) [x1, y1, x2, y2] = [x2, y2, x1, y1];
+      const L = Math.hypot(x2 - x1, y2 - y1), ux = (x2 - x1) / L, uy = (y2 - y1) / L, s = 3 + rnd() * 9, e = 2 + rnd() * 12, bow = (rnd() - .5) * Math.min(10, L * .02);
+      brush(c, rnd, curve(rnd, x1 - ux * s, y1 - uy * s, (x1 + x2) / 2 - uy * bow, (y1 + y2) / 2 + ux * bow, x2 + ux * e, y2 + uy * e, Math.max(8, Math.round(L / 30))),
+        w, INKC, .55 + rnd() * .35, ink);
+    };
+    const dot = (x, y, r) => {
+      for (let k = 0; k < 7; k++) { c.globalAlpha = .4 + rnd() * .3; c.fillStyle = INKC; c.beginPath(); c.arc(x + (rnd() - .5) * r * .7, y + (rnd() - .5) * r * .7, r * (.5 + rnd() * .5), 0, 7); c.fill(); }
+      c.globalAlpha = 1;
+    };
+    const R = PW * 9.15 / 68, cx = PX + PW / 2;
+    line(PX, PY, PX + PW, PY, 18, 1.3); line(PX + PW, PY, PX + PW, PY + PH, 18, 1.3);
+    line(PX + PW, PY + PH, PX, PY + PH, 18, 1.3); line(PX, PY + PH, PX, PY, 18, 1.3);
+    line(PX, PY + PH / 2, PX + PW, PY + PH / 2, 15, .8);
+    // 센터서클은 한 바퀴에 조금 못 미치는 일원상
+    const a0 = rnd() * 6.3;
+    brush(c, rnd, arc(rnd, cx, PY + PH / 2, R, a0, a0 + Math.PI * 1.9, 90), 22, INKC, .7, .72);
+    dot(cx, PY + PH / 2, 9);
+    for (const [goal, dir] of [[PY, 1], [PY + PH, -1]]) {
+      const bw = PW * 40.3 / 68, bd = PH * 16.5 / 105, gw = PW * 18.3 / 68, gd = PH * 5.5 / 105, spot = goal + dir * PH * 11 / 105;
+      line(cx - bw / 2, goal, cx - bw / 2, goal + dir * bd, 13, .65); line(cx - bw / 2, goal + dir * bd, cx + bw / 2, goal + dir * bd, 13, .65);
+      line(cx + bw / 2, goal + dir * bd, cx + bw / 2, goal, 13, .65);
+      line(cx - gw / 2, goal, cx - gw / 2, goal + dir * gd, 10, .5); line(cx - gw / 2, goal + dir * gd, cx + gw / 2, goal + dir * gd, 10, .5);
+      line(cx + gw / 2, goal + dir * gd, cx + gw / 2, goal, 10, .5);
+      dot(cx, spot, 7);
+      const cut = Math.asin(Math.min(1, (bd - PH * 11 / 105) / R));
+      brush(c, rnd, dir > 0 ? arc(rnd, cx, spot, R, cut, Math.PI - cut, 30) : arc(rnd, cx, spot, R, Math.PI + cut, Math.PI * 2 - cut, 30), 10, INKC, .6, .5);
+    }
+    for (const [x, y, a] of [[PX, PY, 0], [PX + PW, PY, Math.PI / 2], [PX + PW, PY + PH, Math.PI], [PX, PY + PH, Math.PI * 1.5]])
+      brush(c, rnd, arc(rnd, x, y, 24, a, a + Math.PI / 2, 10), 8, INKC, .6, .6);
+  }, .18, .22, .3);
+  // 매화 가지: 왼쪽 위에서 굽이치며 한 획으로 이어지는 묵은 가지, 거기서 곧게 뻗는 잔가지. 끝은 봉오리, 마디마다 꽃
+  // 가지 모양은 따로 정한 난수로 고정한다 (다른 획이 바뀌어도 가지가 경기장 쪽으로 처지지 않게)
+  const blossoms = [], buds = [], rb = seeded(5);
+  inkWash(g, rb, grain, (c) => {
+    const rnd = rb, trunk = [[-30, 48]];
+    for (let k = 0, ang = .75; k < 11; k++) {
+      ang = Math.max(-.4, Math.min(.5, ang + (k % 2 ? .32 : -.3) * (.5 + rnd()) - .07));
+      const [x, y] = trunk[k], len = 30 + rnd() * 14;
+      trunk.push([x + Math.cos(ang) * len, y + Math.sin(ang) * len]);
+    }
+    // 굵기를 세 번에 나눠 이어 그어 끝으로 갈수록 가늘어진다
+    brush(c, rnd, trunk.slice(0, 6), 32, "#1c1612", .5, 1.4, true);
+    brush(c, rnd, trunk.slice(4, 10), 20, "#1c1612", .5, 1.4, false);
+    brush(c, rnd, trunk.slice(8), 11, "#1c1612", .5, 1.4, false);
+    const twig = (x, y, ang, len, w, depth) => {
+      const x2 = x + Math.cos(ang) * len, y2 = y + Math.sin(ang) * len;
+      brush(c, rnd, curve(rnd, x, y, (x + x2) / 2 + (rnd() - .5) * 6, (y + y2) / 2 + (rnd() - .5) * 6, x2, y2), w, "#1c1612", .4, 1.2, false);
+      buds.push([x2, y2]);
+      if (rnd() < .6) blossoms.push([x + (x2 - x) * (.4 + rnd() * .3), y + (y2 - y) * (.4 + rnd() * .3)]);
+      if (depth && rnd() < .7) {
+        const t = .45 + rnd() * .3;
+        twig(x + (x2 - x) * t, y + (y2 - y) * t, ang + (rnd() < .5 ? -1 : 1) * (.4 + rnd() * .3), len * .5, w * .7, depth - 1);
+      }
+    };
+    for (const k of [3, 5, 6, 8, 10]) {
+      const [x, y] = trunk[k], up = k % 2 ? -1 : 1;
+      twig(x, y, (up < 0 ? -.9 : .5) + (rnd() - .5) * .5, 50 + rnd() * 50, k < 6 ? 9 : 6, 1);
+      if (rnd() < .7) blossoms.push([x + (rnd() - .5) * 10, y + (rnd() - .5) * 10]);
+    }
+    blossoms.push(trunk[11]);
+  }, .2, .3, .25);
+  inkWash(g, rnd, grain, (c) => {
+    c.fillStyle = "#7d2219";
+    for (const [x, y] of buds) { c.beginPath(); c.arc(x, y, 3 + rnd() * 1.5, 0, 7); c.fill(); }
+  }, .25, .25);
+  inkWash(g, rnd, grain, (c) => {
+    for (const [x, y] of blossoms) {
+      for (let k = 0; k < 5; k++) {
+        const a = k * 1.2566 + x, r = 5 + rnd() * 2.5;
+        c.fillStyle = `rgba(206,112,104,${.5 + rnd() * .3})`; c.beginPath(); c.arc(x + Math.cos(a) * 6.5, y + Math.sin(a) * 6.5, r, 0, 7); c.fill();
+      }
+      c.fillStyle = "#7d2219"; for (let k = 0; k < 4; k++) { c.beginPath(); c.arc(x + (rnd() - .5) * 5, y + (rnd() - .5) * 5, 1.3, 0, 7); c.fill(); }
+    }
+  }, .25, .25);
+
+  // 먹선 위에서도 읽히게 글자 둘레를 종이색으로 감싼다
+  const words = document.createElement("canvas"); words.width = 1080; words.height = 1350;
+  const wc = words.getContext("2d");
+  const inkText = (t, x, y, max) => {
+    wc.font = g.font; wc.textAlign = g.textAlign; wc.fillStyle = g.fillStyle; wc.fillText(t, x, y, max);
+  };
+  const haloText = (t, x, y, max) => {
+    g.save(); g.lineJoin = "round"; g.lineWidth = 8; g.strokeStyle = "rgba(216,192,130,.85)";
+    g.strokeText(t, x, y, max); g.restore(); inkText(t, x, y, max);
+  };
+  const seal = (x, y, s, lines) => {
+    g.fillStyle = SEAL; g.beginPath(); g.roundRect(x, y, s, s, 4); g.fill();
+    g.strokeStyle = "#f3dcc0"; g.lineWidth = 1.5; g.strokeRect(x + 4, y + 4, s - 8, s - 8);
+    g.fillStyle = "#f6e4cc"; g.textAlign = "center"; g.font = `700 ${s * .34}px ${INK_SERIF}`;
+    lines.forEach((t, i) => g.fillText(t, x + s / 2, y + s * (lines.length === 1 ? .62 : .45 + i * .36)));
+    g.fillStyle = "rgba(219,196,136,.7)";
+    for (let k = 0; k < s * .9; k++) { g.beginPath(); g.arc(x + rnd() * s, y + rnd() * s, rnd() * 1.6, 0, 7); g.fill(); }
+  };
+  // 강화는 주문(朱文) 낙관: 종이 위에 붉은 테두리와 붉은 글자 (포지션의 백문 낙관과 짝을 이룬다)
+  // "11강"을 한 줄로 쓴 가로 낙관. x는 오른쪽 끝
+  const gradeSeal = (right, y, h, grade) => {
+    const label = `${grade}강`;
+    g.font = `700 ${h * .58}px ${INK_SERIF}`;
+    const w = g.measureText(label).width + h * .5, x = right - w;
+    g.fillStyle = "rgba(219,196,136,.88)"; g.beginPath(); g.roundRect(x, y, w, h, 5); g.fill();
+    g.save(); g.globalCompositeOperation = "multiply";
+    g.strokeStyle = SEAL; g.lineWidth = 3; g.beginPath(); g.roundRect(x + 1.5, y + 1.5, w - 3, h - 3, 5); g.stroke();
+    g.fillStyle = SEAL; g.textAlign = "center"; g.fillText(label, x + w / 2, y + h * .72);
+    g.restore();
+    g.fillStyle = "rgba(219,196,136,.75)";
+    for (let k = 0; k < w * .6; k++) { g.beginPath(); g.arc(x + rnd() * w, y + rnd() * h, rnd() * 1.4, 0, 7); g.fill(); }
+  };
+  const tc = squad.team_colors_detail?.affiliation?.current?.name || "";
+
+  // 선수: 기본 시안과 같은 좌표를 경기장에 옮기고, 겹치면 밀어낸다
+  const ps = squad.slots.filter(s => s.player).map(s => ({ s,
+    x: PX + PW * (6 + pct(s.x) * .88) / 100, y: PY + PH * (s.code === 0 ? 90 : 76 - pct(s.y) * .67) / 100 }));
+  const clampX = (v) => Math.max(PX + 50, Math.min(PX + PW - 50, v)), clampY = (v) => Math.max(PY + 70, Math.min(PY + PH - 90, v));
+  for (let pass = 0; pass < 40; pass++) for (let i = 0; i < ps.length; i++) for (const b of ps.slice(i + 1)) {
+    const a = ps[i], dx = b.x - a.x, dy = b.y - a.y, ox = 190 - Math.abs(dx), oy = 165 - Math.abs(dy);
+    if (ox <= 0 || oy <= 0) continue;
+    if (ox < oy) { const m = (Math.sign(dx) || 1) * ox / 2; a.x = clampX(a.x - m); b.x = clampX(b.x + m); }
+    else { const m = (Math.sign(dy) || 1) * oy / 2; a.y = clampY(a.y - m); b.y = clampY(b.y + m); }
+  }
+  for (const q of ps) { q.x = clampX(q.x); q.y = clampY(q.y); }
+  for (const {s, x, y} of ps) {
+    const p = s.player, photo = images.players.get(s.index) || {};
+    if (photo.portrait) {
+      g.drawImage(inkPortrait(photo.portrait), x - 68, y - 92, 136, 136);
+    }
+    // 포지션은 먹 글씨, 그 아래 옅은 먹으로 능력치
+    g.textAlign = "center";
+    g.fillStyle = INKC; g.font = `700 24px ${INK_SERIF}`; haloText(s.slot, x - 73, y - 58);
+    g.fillStyle = "#5b4a3b"; g.font = `700 19px ${INK_SERIF}`; haloText(ovrOf(p), x - 73, y - 34);
+    // 오른쪽: 강화 배지, 그 아래 신규특성
+    if (p.grade) gradeSeal(x + 90, y - 90, 32, p.grade);
+    const ts = photo.traits || [], tsz = Math.min(44, 110 / Math.max(ts.length, 1));
+    g.save(); g.globalCompositeOperation = "multiply";
+    ts.forEach((img, k) => g.drawImage(inkTrait(img, rnd), x + 64 - tsz / 2, y - 48 + k * (tsz + 1), tsz, tsz));
+    g.restore();
+    // 시즌 배지 + 이름
+    g.font = `30px ${INK_SERIF}`;
+    const icon = photo.season && inkSeason(photo.season, rnd), iw = icon ? 24 * icon.width / icon.height : 0;
+    const nw = Math.min(g.measureText(p.name).width, 196 - iw - 6);
+    let nx = x - (iw + (icon ? 6 : 0) + nw) / 2;
+    if (icon) {
+      g.save(); g.globalCompositeOperation = "multiply"; g.shadowColor = "rgba(33,26,21,.45)"; g.shadowBlur = 4;
+      g.drawImage(icon, nx, y + 48, iw, 24); g.restore(); nx += iw + 6;
+    }
+    g.fillStyle = INKC; g.textAlign = "left"; haloText(p.name, nx, y + 69, nw);
+  }
+
+  // 제발: 경기장 아래에 팀컬러 · 포메이션 · 구단가치, 맨 아래 로고와 주소
+  const total = squad.totals || {};
+  const items = [["팀컬러", tc || "–"], ["포메이션", squad.formation], ["구단가치", total.filled ? total.total_price || "–" : "–"]];
+  const parts = items.flatMap(([k, v], i) => [[k + " ", `24px ${INK_SERIF}`, "#7a3a26"], [v, `30px ${INK_SERIF}`, INKC], ...(i < 2 ? [["   ·   ", `24px ${INK_SERIF}`, "#7a6a58"]] : [])]);
+  const widths = parts.map(([t, f]) => { g.font = f; return g.measureText(t).width; });
+  const k = Math.min(1, 940 / widths.reduce((a, b) => a + b, 0));
+  wc.save(); wc.translate(540 - widths.reduce((a, b) => a + b, 0) * k / 2, 1262); wc.scale(k, 1);
+  let cx = 0; g.textAlign = "left";
+  parts.forEach(([t, f, c], i) => { g.font = f; g.fillStyle = c; inkText(t, cx, 0); cx += widths[i]; });
+  wc.restore();
+  inkWash(g, rnd, grain, (c) => brushFclm(c, rnd, 70, 1286, 34, INKC), .35, .45, .3);
+  g.fillStyle = INKC; g.font = `26px ${INK_SERIF}`; g.textAlign = "right"; inkText("fclm.kr", 950, 1316);
+  inkWash(g, rnd, grain, (c) => c.drawImage(words, 0, 0), .06, .16, .4);
+  seal(962, 1278, 48, ["FC", "LM"]);
+
+  // 낡게: 먹과 인주가 군데군데 벗겨지고, 큰 얼룩으로 바래고, 전체가 누렇게 늙고, 접힌 자국과 갈색 반점이 남는다
+  const PAPERC = "rgb(224,203,146)";
+  g.save();
+  g.globalAlpha = .3; g.fillStyle = g.createPattern(tint(grainTile(rnd), PAPERC), "repeat"); g.fillRect(0, 0, 1080, 1350);
+  g.globalAlpha = .1; g.imageSmoothingQuality = "high"; g.drawImage(tint(blotches(rnd, 12, 15), PAPERC), 0, 0, 1080, 1350);
+  g.globalAlpha = 1; g.globalCompositeOperation = "multiply";
+  g.fillStyle = "rgba(226,196,140,.22)"; g.fillRect(0, 0, 1080, 1350);
+  const age = g.createRadialGradient(540, 640, 420, 540, 675, 940);
+  age.addColorStop(0, "rgba(110,70,30,0)"); age.addColorStop(1, "rgba(110,70,30,.28)");
+  g.fillStyle = age; g.fillRect(0, 0, 1080, 1350);
+  for (let k = 0; k < 18; k++) {
+    const x = rnd() * 1080, y = rnd() * 1350, r = 5 + rnd() * 22, spot = g.createRadialGradient(x, y, 0, x, y, r);
+    spot.addColorStop(0, "rgba(120,72,30,.12)"); spot.addColorStop(1, "rgba(120,72,30,0)");
+    g.fillStyle = spot; g.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  g.globalCompositeOperation = "source-over";
+  for (const [x, y, w, h] of [[538, 0, 2, 1350], [0, 674, 1080, 2]]) {
+    g.fillStyle = "rgba(245,228,186,.18)"; g.fillRect(x, y, w, h);
+    g.fillStyle = "rgba(90,60,25,.09)"; g.fillRect(x + (w > 2 ? 0 : 2), y + (h > 2 ? 0 : 2), w > 2 ? w : 1, h > 2 ? h : 1);
+  }
+  g.restore();
 }
 
 const TEMPLATES = [
@@ -682,8 +1003,7 @@ const TEMPLATES = [
   { id: "magazine", name: "매거진", sample: "/static/poster/sample-magazine.webp", draw: drawMagazine },
   { id: "y2k", name: "Y2K 페이스 체크", sample: "/static/poster/sample-y2k.webp", draw: drawY2K },
   { id: "pixel", name: "픽셀 XI", sample: "/static/poster/sample-pixel.webp", draw: drawPixel },
-  { id: "strip", name: "띠 명단", sample: "/static/poster/sample-strip.webp", draw: drawStrip },
-  { id: "blueprint", name: "설계도", sample: "/static/poster/sample-blueprint.webp", draw: drawBlueprint },
+  { id: "ink", name: "수묵화", sample: "/static/poster/sample-ink.webp", draw: drawInk },
 ];
 const PITCH_SWATCHES = ["#80232b", "#1f5f36", "#1d3461", "#26221f"];
 const PAPER_SWATCHES = [PAPER, "#ffffff", "#d9d4c7", "#1c1a18"];
@@ -726,7 +1046,7 @@ export function openSquadPoster({snapshot, el, traitIcons, lineOf, evaluate, sea
   const title = snapshot.title || "";
   const caption = title === "스쿼드메이커" ? "" : title;
   const opts = { title, caption, y2kTitle: Y2K_TITLE, pixelName: caption, pixelTitle: PIXEL_TITLE, pixelStyle: "character",
-    run1: "Starting", run2: "XI", stripTitle: "LINEUP", bpTitle: "STARTING XI", pitch: PITCH_SWATCHES[0], paper: PAPER, lineOf };
+    run1: "Starting", run2: "XI", pitch: PITCH_SWATCHES[0], paper: PAPER, lineOf };
   let tpl = null, squad, images, renderId = 0, dialog;
   const ready = () => images?.players.size && dialog?.open;
   function redraw() { if (ready() && tpl && !makingTimer) tpl.draw(canvas, squad, images, opts); }
@@ -829,8 +1149,7 @@ export function openSquadPoster({snapshot, el, traitIcons, lineOf, evaluate, sea
       sec("팀 이름", input("pixelName", "팀 이름", "팀컬러 이름")),
     ],
     y2k: [sec("제목", input("y2kTitle", "제목", Y2K_TITLE, 14)), sec("스쿼드명", input("caption", "팀컬러 이름"))],
-    strip: [sec("제목", input("stripTitle", "제목", "LINEUP", 14))],
-    blueprint: [sec("제목", input("bpTitle", "제목", "STARTING XI", 24))],
+    ink: [],
     magazine: [
       sec("제목", el("div", {class: "sp-pair"}, sub("굵게", input("run1", "Starting")), sub("기울임", input("run2", "XI")))),
       sec("색", sub("피치", swatches("pitch", PITCH_SWATCHES, "피치 색")), sub("종이", swatches("paper", PAPER_SWATCHES, "종이 색"))),
@@ -978,8 +1297,7 @@ export function openSquadPoster({snapshot, el, traitIcons, lineOf, evaluate, sea
   }
   save.onclick = () => canvas.toBlob(blob => {
     if (!blob) { status.textContent = "PNG 저장에 실패했어요"; return; }
-    const names = { basic: opts.title, magazine: `${opts.run1} ${opts.run2}`, y2k: opts.y2kTitle.trim() || "Starting XI Y2K", pixel: opts.pixelTitle.trim() || PIXEL_TITLE,
-      strip: opts.stripTitle.trim() || "LINEUP", blueprint: opts.bpTitle.trim() || "STARTING XI" };
+    const names = { basic: opts.title, magazine: `${opts.run1} ${opts.run2}`, y2k: opts.y2kTitle.trim() || "Starting XI Y2K", pixel: opts.pixelTitle.trim() || PIXEL_TITLE, ink: "수묵화" };
     const name = names[tpl.id].trim() || "스쿼드";
     const a = el("a", {href: URL.createObjectURL(blob), download: name.replace(/[\\/:*?"<>|]/g, "_") + ".png"});
     a.click(); recordFeature("poster_download"); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
@@ -988,17 +1306,17 @@ export function openSquadPoster({snapshot, el, traitIcons, lineOf, evaluate, sea
   prepFaces();
   Promise.all([evaluate(), load("/static/poster/ink-field.png"), load("/static/fclm-logo.png"), load("/static/poster/grades.png"),
     load("/static/poster/print-grain.png"), load("/static/poster/starting-xi.webp"),
-    load("/static/poster/pixel-field.webp"), load("/static/poster/pixel-characters.png"), document.fonts.load("700 12px Galmuri11","선수"),
+    load("/static/poster/pixel-field.webp"), load("/static/poster/pixel-characters.png"), load("/static/poster/ink-paper.webp"), document.fonts.load("700 12px Galmuri11","선수"),
     document.fonts.load("650 28px Hahmlet", "선수"), document.fonts.load("150px PosterBlock"), document.fonts.load("italic 500 150px PosterSerif")])
-    .then(([result, pitch, logo, grades, grain, y2k, pixelField, pixelCharacters]) => {
+    .then(([result, pitch, logo, grades, grain, y2k, pixelField, pixelCharacters, inkPaper]) => {
       if (!dialog.open) return;
-      if (!result?.totals || !pitch || !logo || !grades || !grain || !pixelField || !pixelCharacters) throw new Error();
+      if (!result?.totals || !pitch || !logo || !grades || !grain || !pixelField || !pixelCharacters || !inkPaper) throw new Error();
       const inkLogo = document.createElement("canvas");
       inkLogo.width = logo.width; inkLogo.height = logo.height;
       const stamp = inkLogo.getContext("2d");
       stamp.drawImage(logo, 0, 0); stamp.globalCompositeOperation = "source-in";
       stamp.fillStyle = INK; stamp.fillRect(0, 0, logo.width, logo.height);
-      squad = result; images = {pitch, logo, inkLogo, grain, grades, y2k, pixelField, pixelCharacters, players: new Map()};
+      squad = result; images = {pitch, logo, inkLogo, grain, grades, y2k, pixelField, pixelCharacters, inkPaper, players: new Map()};
       return refreshPhotos();
     }).catch(() => { assetsFailed = true; renderFailed(); });
 }
