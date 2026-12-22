@@ -1226,6 +1226,21 @@ async function sendToSquadMaker(nickname, rm, btn, { circle } = {}) {
   return true;
 }
 
+// 추천 스쿼드 패널의 11명을 스쿼드메이커 캔버스로
+async function sendSquadToMaker(sq, btn) {
+  const lb = loadingButton(btn);
+  if (!lb.start()) return;
+  recordFeature("squad_send");
+  try {
+    await (await loadSquadMaker()).applyExternalView(sq);
+  } catch {
+    lb.fail("보내기 실패");
+    return;
+  }
+  lb.done("보냄", { iconOnly: true });
+  setNavView("squad-maker");
+}
+
 let coachingBusy = false;
 async function requestCoachCoaching(nickname, rm = "official", btn = null) {
   if (!nickname || inflight || coachingBusy) return false;
@@ -1596,7 +1611,7 @@ function renderSavedTurn(turn) {
 
   if (turn.modelLabel) bot.after(el("div", { class: "applied", text: turn.modelLabel }));
   if (turn.squad || (Array.isArray(turn.views) && turn.views.length)) {
-    bot.after(feedRow(turn.answerId || null, turn.squad || null, turn.views || []));
+    bot.after(feedRow(turn.squad || null, turn.views || []));
   }
   if (turn.comparison) {
     const button = el("button", { type: "button", class: "comparison-toggle" });
@@ -2255,7 +2270,7 @@ async function send(text) {
   if (answerId && !ctrl.signal.aborted && Math.random() < RATE_CHANCE) bubble.after(rateRow(answerId));
   if (answerId && !ctrl.signal.aborted && (squad || views.size)) {
     if (squad && built) views.delete(built.ref);
-    bubble.after(feedRow(squad ? answerId : null, squad ? built : null, views.values()));
+    bubble.after(feedRow(squad ? built : null, views.values()));
   }
   if (comparison && !ctrl.signal.aborted) {
     const button = el("button", { type: "button", class: "comparison-toggle" });
@@ -2358,8 +2373,8 @@ function choiceRow(choices) {
   });
   return form;
 }
-// 스쿼드 답 아래 "스쿼드메이커로 내보내기": 새 탭의 안내 페이지(/send)에서 넥슨 스쿼드메이커 내 보관함에 저장하는 법을 보여 준다
-function feedRow(id, sq, views) {
+// 스쿼드 답 아래: 그 답의 스쿼드 열기·접기 버튼
+function feedRow(sq, views) {
   const row = el("div", { class: "rate feed" });
   for (const view of [sq, ...views].filter(Boolean)) {
     const b = el("button", { type: "button", class: "squad-toggle" });
@@ -2368,7 +2383,6 @@ function feedRow(id, sq, views) {
     syncSquadButtons(b);
     row.append(b);
   }
-  if (id) row.append(el("a", { href: "/send?id=" + encodeURIComponent(id), target: "_blank", rel: "noopener", text: "스쿼드메이커로 내보내기 ↗" }));
   return row;
 }
 
@@ -2602,7 +2616,10 @@ function showSquad(sq, { status = null, prev = null } = {}) {
     });
   }
   const recTitle = sq.mode === "manager" ? "감독모드 추천 스쿼드" : "추천 스쿼드";
-  panel.replaceChildren(el("div", { class: "fd-head" }, el("h2", { text: sq.recommended ? recTitle : sq.title || "추천 스쿼드" }), close),
+  // 11명이 다 올라오면 제목 옆에 "스쿼드메이커로 보내기": 그 자리 그대로 스쿼드메이커 캔버스에 놓고 그 화면으로
+  const toMaker = sq.players.length === 11 ? el("button", { type: "button", class: "ranker-load-btn sq-to-maker", text: "스쿼드메이커로 보내기" }) : null;
+  toMaker?.addEventListener("click", () => sendSquadToMaker(sq, toMaker));
+  panel.replaceChildren(el("div", { class: "fd-head" }, el("h2", { text: sq.recommended ? recTitle : sq.title || "추천 스쿼드" }), toMaker, close),
                         tiles, field);
   squadStatus(status, !sq.players.length); // 선수가 올라왔으면 로고는 내린다
 }

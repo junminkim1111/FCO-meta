@@ -752,7 +752,7 @@ def test_model_command_picks_the_model(db, tmp_path, monkeypatch):  # noqa: F811
         assert client.post("/api/chat", json={"message": "바르샤 짜줘", "mode": gone}).status_code == 422
 
 
-def test_squad_answers_link_to_the_squad_maker(db, tmp_path, monkeypatch):  # noqa: F811
+def test_squad_answers_flag_their_squad(db, tmp_path, monkeypatch):  # noqa: F811
     import fco_meta.web.app as web_app
     from fco_meta.chatbot.llm import Turn, ToolCall, ToolResult
 
@@ -766,16 +766,12 @@ def test_squad_answers_link_to_the_squad_maker(db, tmp_path, monkeypatch):  # no
 
     monkeypatch.setattr(web_app, "_luna_chat", lambda tools, reasoning: SquadBot("luna", []))
     monkeypatch.setattr(web_app, "squad_view", lambda result: {"title": "아스널 4-2-3-1", "formation": "4-2-3-1", "players": [{"position": "st"}]})
-    monkeypatch.setattr(web_app, "squad_link", lambda placed, formation, title: f"https://fconline.nexon.com/squadmaker#fclm={title}")
     client = TestClient(create_app(tmp_path / "db.sqlite", backend="llm"))
     assert ask(client, "볼란치 추천")[1]["squad"] is False  # 스쿼드 도구를 안 쓴 답엔 버튼이 없다
     done = ask(client, "아스널 스쿼드 짜줘")[1]
     assert done["squad"] is True
-    got = client.post("/api/squad-link", json={"id": done["id"]}).json()
-    assert got["url"].startswith("https://fconline.nexon.com/squadmaker#fclm=") and got["url"].endswith(got["title"])
-    assert got["players"] == [{"position": "st"}]
-    assert "스쿼드메이커로 내보내기" in client.get("/send", params={"id": done["id"]}).text  # 안내 페이지
-    assert client.post("/api/squad-link", json={"id": "0" * 12}).status_code == 404
+    assert client.get("/send").status_code == 404  # 넥슨 스쿼드메이커 내보내기는 없앴다 (스쿼드 패널의 "스쿼드메이커로 보내기"로)
+    assert client.post("/api/squad-link", json={"id": "0" * 12}).status_code in (404, 405)
 
 
 def test_follow_up_question_carries_the_last_squad_arguments():
@@ -1122,9 +1118,8 @@ def test_login_config_and_open_apis(beta):
         assert c.get(path).status_code == 200
     assert chat(c).status_code == 200  # 손님은 체험으로
     assert c.delete("/api/team", params={"session_id": "s"}).status_code == 200
-    # 스쿼드메이커로 보내기·피드백은 누구나 (없는 답 id는 404)
+    # 피드백은 누구나
     for token in (None, PLAIN, "tok-nope", MEMBER):
-        assert c.post("/api/squad-link", json={"id": "0" * 12}, headers=bearer(token)).status_code == 404
         assert c.post("/api/feedback", json={"id": "0" * 12, "vote": "up"}, headers=bearer(token)).status_code == 200
 
 
@@ -1339,7 +1334,7 @@ def test_visit_is_logged_without_ip_or_user_agent_and_the_id_changes_daily(db, t
     visit(c)
     assert log.pending[3]["v"] != rec["v"]
     assert visit(c, path="/admin").status_code == 204 and len(log.pending) == 4  # 이 사이트의 공개 페이지만 센다
-    visit(c, path="/send", ref="https://testserver/guide")
+    visit(c, path="/changelog", ref="https://testserver/guide")
     assert log.pending[-1]["ref"] == ""  # 같은 사이트에서 온 것은 빈값
 
 
@@ -1386,7 +1381,7 @@ def test_visit_carries_the_member_id_only_when_logged_in(beta, tmp_path):
 
     log = ChatLog()
     c = beta(chat_log=log, admin="secret")
-    visit(c, **bearer(MEMBER)), visit(c, path="/guide", **bearer("tok-nope")), visit(c, path="/send", **bearer("secret"))
+    visit(c, **bearer(MEMBER)), visit(c, path="/guide", **bearer("tok-nope")), visit(c, path="/changelog", **bearer("secret"))
     assert [r.get("key") for r in log.pending] == [member_id("uid-1"), None]  # 관리자 방문은 기록하지 않는다
 
 def test_search_engine_files(client):
@@ -1412,7 +1407,6 @@ def test_search_engine_files(client):
         page = client.get(path)
         assert page.status_code == 200 and f'<link rel="canonical" href="https://fclm.kr{path}">' in page.text, path
         assert "onrender" not in page.text, path
-    assert 'name="robots" content="noindex"' in client.get("/send").text
     assert client.get("/").headers["strict-transport-security"]
 
 

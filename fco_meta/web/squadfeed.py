@@ -1,7 +1,4 @@
-"""스쿼드메이커로 내보내기: a squad answer as a squad maker link (https://fconline.nexon.com/squadmaker#fclm=…).
-The visitor opens it logged in to NEXON and presses the FCLM bookmarklet (static/index.html), which saves the squad
-to their own squad storage — this server never touches a NEXON account.
-"""
+"""A squad answer as the chat's squad panel shows it: the players placed on the squad maker's slots."""
 
 from __future__ import annotations
 
@@ -10,12 +7,10 @@ import json
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
 
 from ..chatbot.tools import PREFER_FAMILIES
 from .team import POSITION_CODE, ROLE_OF, Team
 
-MAKER_URL = "https://fconline.nexon.com/squadmaker"
 # 포메이션 → 스쿼드메이커 11자리 (자리, x, y). scripts/feed_slots.py로 만든다
 SLOTS: dict[str, list[dict[str, Any]]] = json.loads(Path(__file__).with_name("feed_slots.json").read_text(encoding="utf-8"))
 
@@ -160,26 +155,3 @@ def attached_view(team: Team) -> dict[str, Any] | None:
     return recorded_view(title, team.lineup, team.formation, " · ".join(team.colors),
                          salary=team.totals.get("salary") if all(p.get("salary") is not None for p in team.lineup) else None,
                          price=team.totals.get("price") if team.totals.get("unpriced") == 0 else None)
-
-
-def squad_link(
-    placed: list[dict[str, Any]],
-    formation: str,
-    title: str,
-    *,
-    adap: int | None = None,
-    subs: list[dict[str, Any]] | None = None,
-    team_st: dict[str, Any] | None = None,
-) -> str:
-    """The squad maker URL whose #fclm= part the bookmarklet reads: {t: title, f: formation, p: [[position, x, y, spid,
-    grade] × 11]} (optional a=adap, s=[[spid, grade]...], ts=teamSt; NEXON works out salary, value and OVR when saved)."""
-    players = [[p["position"], p["x"], p["y"], p["sp_id"], p["grade"]] for p in placed]
-    payload: dict[str, Any] = {"t": title, "f": formation, "p": players}
-    if adap is not None and adap != 5:
-        payload["a"] = int(adap)
-    if subs:
-        payload["s"] = [[s["sp_id"], s["grade"]] for s in subs if s.get("sp_id")]
-    if team_st:
-        payload["ts"] = team_st
-    data = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-    return f"{MAKER_URL}#fclm={quote(data, safe='')}"

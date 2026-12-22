@@ -236,7 +236,7 @@ const SCENES = {
     const body = t.put(bot, `<table class="m-table"><thead><tr><th>자리</th><th>선수</th><th>시즌</th><th>강화</th><th>급여</th><th>시세</th><th>사용률</th></tr></thead><tbody></tbody></table>`).querySelector("tbody");
     for (const r of ARSENAL) { t.put(body, `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`); await t.wait(170); }
     await t.wait(300);
-    t.put(bot, `<p><span class="m-pill">스쿼드메이커로 내보내기 ↗</span></p>`);
+    t.put(bot, `<p><span class="m-pill">스쿼드 열기</span></p>`);
     await t.wait(1400);
   },
 
@@ -274,26 +274,6 @@ const SCENES = {
     const bot = t.put(log, `<div class="m-bot"></div>`);
     t.put(bot, `<p>피드의 선발 11명을 기준으로, 급여를 줄일 수 있는 자리와 랭커들이 쓰는 대안을 찾았어요.</p>`);
     await t.wait(1500);
-  },
-
-  async send(t) {
-    t.stage.innerHTML = chat();
-    const log = t.q(".m-log");
-    const bot = t.put(log, `<div class="m-bot"><p><b>총 급여 315 / 315 · 총액 49억 4,420만</b></p>
-      <table class="m-table"><tbody>${ARSENAL.slice(0, 4).map((r) => `<tr>${r.slice(0, 3).map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`, null);
-    const btn = t.put(bot, `<p><span class="m-pill">스쿼드메이커로 내보내기 ↗</span></p>`);
-    await t.wait(700);
-    await t.point(btn.querySelector(".m-pill")); await t.click();
-    t.hideCursor();
-    const tab = t.put(t.stage, `<div class="m-tab2"><div class="m-h">아스널 4-2-2-2<small>총 급여 315 · 총액 49억 4,420만</small></div><div class="m-pitch"></div>
-      <div class="m-steps"><span>① 버튼을 북마크바로</span><span>② 스쿼드메이커 열기</span><span>③ 북마크 누르면 저장</span></div></div>`);
-    const pitch = tab.querySelector(".m-pitch");
-    const spots = [["앙리", 38, 14], ["라이트", 62, 14], ["사카", 15, 36], ["마르티넬리", 85, 36], ["라이스", 38, 56], ["수비멘디", 62, 56],
-                   ["콜", 12, 72], ["마갈량이스", 38, 78], ["살리바", 62, 78], ["팀버", 88, 72], ["라야", 50, 92]];
-    await t.wait(400);
-    for (const [n, x, y] of spots) { t.put(pitch, `<div class="m-pl" style="left:${x}%;top:${y}%"><i></i>${n}</div>`, "m-drop"); await t.wait(110); }
-    for (const s of tab.querySelectorAll(".m-steps span")) { await t.wait(600); s.classList.add("on"); }
-    await t.wait(1400);
   },
 
   async record(t) { // 전적검색: 구단주명 검색 → 티어 · 최근 경기 요약 · 30일 추이 · 득점 경로

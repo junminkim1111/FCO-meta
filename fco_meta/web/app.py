@@ -72,7 +72,7 @@ from ..tiers import division_name, resolve_tier_icon, tier_icon_url
 from .card_cache import LiveCardCache
 from .chatlog import ChatLog
 from .playercompare import compare_players
-from .squadfeed import FeedError, SLOTS, attached_view, panel_snapshot, recorded_view, squad_link, squad_view
+from .squadfeed import FeedError, attached_view, panel_snapshot, recorded_view, squad_view
 from .squad_maker import (
     apply_partial_lineup,
     apply_squad_edit,
@@ -82,7 +82,6 @@ from .squad_maker import (
     ensure_edit_cards_cached,
     format_attached_for_squad_maker,
     format_squad_state_for_model,
-    formation_slots,
     hydrate_card_details,
     materialize_card,
     normalize_squad_state,
@@ -92,7 +91,7 @@ from .squad_maker import (
     squad_maker_meta,
     squad_state_from_view,
 )
-from .team import MANAGER_MATCH_TYPE, POSITION_CODE, SUB, Team, TeamNotFound, fetch_feed, fetch_team
+from .team import MANAGER_MATCH_TYPE, SUB, Team, TeamNotFound, fetch_feed, fetch_team
 from ..cloud import push_shop_files
 from ..config import KST
 from ..crawler.shop import (
@@ -108,7 +107,7 @@ from ..crawler.shop import (
 log = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).parent / "static"
-GUIDE_TOPICS = ("screen", "ask", "team", "feed", "send", "record", "squad", "etc", "data")  # /guide/<주제> → static/guide-<주제>.html
+GUIDE_TOPICS = ("screen", "ask", "team", "feed", "record", "squad", "etc", "data")  # /guide/<주제> → static/guide-<주제>.html
 SPA_PAGES: dict[str, dict[str, str]] = {
     "/record": {
         "title": "전적검색 | FCLM",
@@ -124,7 +123,7 @@ SPA_PAGES: dict[str, dict[str, str]] = {
     },
     "/squad-maker": {
         "title": "스쿼드메이커 | FCLM",
-        "description": "FC온라인 11명 스쿼드를 직접 구성하고 AI 코치와 대화하며 선수 보강·급여 최적화·넥슨 스쿼드메이커 내보내기까지 한 번에 해결하세요.",
+        "description": "FC온라인 11명 스쿼드를 직접 구성하고 AI 코치와 대화하며 선수 보강·급여 최적화까지 한 번에 해결하세요.",
     },
 }
 SPA_PATHS: tuple[str, ...] = tuple(SPA_PAGES)
@@ -308,7 +307,7 @@ class Accounts:
             return dict(updated)
 
 
-VISIT_PATHS = {"/", *SPA_PATHS, "/guide", "/send", "/changelog", "/privacy", *(f"/guide/{t}" for t in GUIDE_TOPICS)}
+VISIT_PATHS = {"/", *SPA_PATHS, "/guide", "/changelog", "/privacy", *(f"/guide/{t}" for t in GUIDE_TOPICS)}
 VISIT_DEDUPE = 1800  # 초: 같은 방문자·페이지는 이만큼에 한 번만 기록
 MOBILE_UA = re.compile(r"Mobi|Android|iPhone|iPad", re.I)
 
@@ -769,10 +768,6 @@ def _panel_args(
     return args
 
 
-class FeedRequest(BaseModel):
-    id: str = Field(pattern=r"^[0-9a-f]{12}$")  # 스쿼드를 답한 질문의 기록 id
-
-
 class CardFilters(BaseModel):
     """스쿼드메이커 카드 검색 필터 (로컬 DB·실시간 데이터센터 검색 공용 쿼리 인자)."""
 
@@ -799,23 +794,6 @@ class TeamRequest(BaseModel):
     session_id: str | None = Field(default=None, max_length=64)
     mode: RankingMode = "official"
     surface: Literal["chat", "squad_maker"] = "chat"
-
-
-class SquadMakerExportSlot(BaseModel):
-    position: str = Field(default="st", min_length=1, max_length=12)
-    sp_id: int
-    grade: int = Field(default=8, ge=1, le=13)
-    x: float | None = Field(default=None, ge=0, le=100)
-    y: float | None = Field(default=None, ge=-20, le=100)
-
-
-class SquadMakerExportRequest(BaseModel):
-    title: str = Field(default="FCLM 스쿼드", min_length=1, max_length=80)
-    formation: str = Field(min_length=1, max_length=20)
-    adap: int = Field(default=5, ge=1, le=5)
-    players: list[SquadMakerExportSlot] = Field(min_length=11, max_length=11)
-    subs: list[SquadMakerExportSlot] = Field(default_factory=list, max_length=7)
-    team_tactics: dict[str, Any] | None = None
 
 
 class SquadMakerChatRequest(BaseModel):
@@ -881,7 +859,7 @@ SITE_FEATURES: dict[str, dict[str, Any]] = {
     },
     "squad-maker": {
         "label": "스쿼드메이커",
-        "summary": "11명 선발 스쿼드를 직접 구성하고, 선수 검색·강화/급여 계산·스쿼드 AI 편집·넥슨 스쿼드메이커 내보내기를 지원합니다.",
+        "summary": "11명 선발 스쿼드를 직접 구성하고, 선수 검색·강화/급여 계산·스쿼드 AI 편집을 지원합니다.",
     },
 }
 
@@ -1255,7 +1233,6 @@ def create_app(
     briefing_inflight: dict[str, threading.Event] = {}
     sessions: OrderedDict[str, _Session] = OrderedDict()
     sm_sessions: OrderedDict[str, _Session] = OrderedDict()
-    custom_exports: OrderedDict[str, dict[str, Any]] = OrderedDict()
     live_search_limit = HourlyLimit(120)
     team_limit = HourlyLimit(TEAM_PER_HOUR)
     screenshot_limit = HourlyLimit(int(os.environ.get("SCREENSHOT_PER_HOUR", "8")))
@@ -1282,7 +1259,6 @@ def create_app(
     coaches: OrderedDict[tuple[str, str], tuple[float, dict[str, Any]]] = OrderedDict()
     coach_limit = HourlyLimit(COACH_PER_HOUR)
     team_lock = _NEXON_LOCK  # 넥슨 API 클라이언트는 한 번에 하나씩 (플레이스타일 분석과 같이 쓴다)
-    squads: OrderedDict[str, tuple[str, dict[str, Any]]] = OrderedDict()  # 답 id → 그 답의 스쿼드 도구 호출 (최근 것만)
     restored = threading.Lock()  # 첫 베타 질문에서 한 번만 오늘 기록으로 키별 카운터를 채운다 (잡은 채로 둠 = 끝)
 
     CUSTOM_PROMPT_SIG_VER = "v1"
@@ -2329,13 +2305,6 @@ def create_app(
             return lambda: _luna_chat(tools, reasoning=key == "luna_r")
         return lambda: _deepseek_chat(tools, reasoning=key == "deep_r")
 
-    def save_export(answer_id: str, squad: tuple[str, dict[str, Any]] | None) -> None:
-        if squad:
-            with lock:
-                squads[answer_id] = squad
-                while len(squads) > MAX_SESSIONS:
-                    squads.popitem(last=False)
-
     def settle_cost(record: dict[str, Any], lookup_cost: Callable[[str], float | None]) -> None:
         calls = [dict(call) for call in record["cost_calls"]]
         try:
@@ -2508,7 +2477,6 @@ def create_app(
                                     "summary": (act.get("label") or "").removesuffix(" 보기"),
                                 }
                             yield _event(type="ui_action", **act)
-                        save_export(entry["id"], saved["export"])
                         yield _event(type="delta", text=answer)
                         yield _event(type="done", tool_calls=[], cached=True, id=entry["id"], squad=bool(saved["export"]))
                         return
@@ -2590,7 +2558,6 @@ def create_app(
                 entry["unverified"] = unverified
             keep.add("done", text=f"모델 {bot.last_model}" + (f" · 제공사 {p}" if (p := getattr(bot, "last_provider", None)) else ""))
             keep.answer = turn.text
-            save_export(entry["id"], squad)
             yield _event(type="done", tool_calls=[n for n, _ in turn.tool_calls], model=bot.last_model, id=entry["id"], squad=bool(squad))
 
         return StreamingResponse(_close_on_disconnect(events(), cancel), media_type="application/x-ndjson")
@@ -2974,94 +2941,6 @@ def create_app(
             "squad_state": updated_state,
         }
 
-    @app.post("/api/squad-maker/export")
-    def api_squad_maker_export(req: SquadMakerExportRequest, request: Request) -> dict[str, Any]:
-        """스쿼드메이커에서 직접 짠 11명 스쿼드를 /send?id=... 내보내기 링크로 저장."""
-        try:
-            fm, templates = formation_slots(req.formation, strict=True)
-        except ValueError:
-            fm_clean = req.formation.strip()
-            custom_ok = (
-                bool(re.fullmatch(r"\d+(?:-\d+)+", fm_clean))
-                and len(req.players) == 11
-                and all(
-                    p.position.strip().lower() in POSITION_CODE and p.x is not None and p.y is not None
-                    for p in req.players
-                )
-            )
-            if not custom_ok:
-                raise HTTPException(status_code=400, detail=f"{req.formation} 포메이션을 내보낼 수 없어요.") from None
-            fm = fm_clean
-            templates = [
-                {
-                    "index": idx,
-                    "slot": p.position.strip().upper(),
-                    "code": POSITION_CODE[p.position.strip().lower()],
-                    "x": round(float(p.x), 2),
-                    "y": round(float(p.y), 2),
-                }
-                for idx, p in enumerate(req.players)
-            ]
-        if len(req.players) != len(templates):
-            raise HTTPException(status_code=400, detail="선발 11명 구성이 올바르지 않아요.")
-        all_spids = [p.sp_id for p in req.players] + [s.sp_id for s in req.subs]
-        with lock:
-            enriched = enrich_squad_cards(conn, all_spids, live_cache=live_cache)
-        placed: list[dict[str, Any]] = []
-        total_sal = 0
-        has_all_sal = True
-        total_bp = 0
-        for tpl, item in zip(templates, req.players):
-            pos_lower = item.position.strip().lower()
-            if pos_lower in POSITION_CODE and item.x is not None and item.y is not None:
-                slot_upper = pos_lower.upper()
-                slot_code = POSITION_CODE[pos_lower]
-                slot_x = round(float(item.x), 2)
-                slot_y = round(float(item.y), 2)
-            else:
-                slot_upper = tpl["slot"]
-                slot_code = tpl["code"]
-                slot_x = tpl["x"]
-                slot_y = tpl["y"]
-            sp_i = int(item.sp_id)
-            info = enriched.get(sp_i)
-            mat = (
-                materialize_card(info, grade=item.grade, slot_pos=slot_upper, code=slot_code)
-                if info
-                else {"name": f"spid:{sp_i}", "season": "", "salary": None, "price_bp": None}
-            )
-            if mat.get("salary") is None:
-                has_all_sal = False
-            else:
-                total_sal += int(mat["salary"])
-            if mat.get("price_bp") is not None:
-                total_bp += int(mat["price_bp"])
-            placed.append({
-                "position": slot_upper.lower(),
-                "x": slot_x,
-                "y": slot_y,
-                "sp_id": sp_i,
-                "grade": int(item.grade),
-                "player": mat["name"],
-                "season": mat.get("season") or "",
-            })
-        sub_placed = [{"sp_id": int(s.sp_id), "grade": int(s.grade)} for s in req.subs]
-        url = squad_link(placed, fm, req.title, adap=req.adap, subs=sub_placed or None, team_st=req.team_tactics)
-        payload = {
-            "url": url,
-            "title": req.title,
-            "formation": fm,
-            "salary": total_sal if has_all_sal else None,
-            "price": format_bp(total_bp) if total_bp else None,
-            "players": placed,
-        }
-        export_id = uuid.uuid4().hex[:12]
-        with lock:
-            custom_exports[export_id] = payload
-            while len(custom_exports) > MAX_SESSIONS:
-                custom_exports.popitem(last=False)
-        return {"id": export_id, "send_url": f"/send?id={export_id}", "url": url}
-
     @app.post("/api/squad-maker/chat")
     def api_squad_maker_chat(req: SquadMakerChatRequest, request: Request) -> StreamingResponse:
         """스쿼드메이커 전용 AI 채팅 (짧은 답변 + 캔버스 즉시 반영)."""
@@ -3188,22 +3067,6 @@ def create_app(
 
         return StreamingResponse(_close_on_disconnect(sm_events(), cancel), media_type="application/x-ndjson")
 
-    @app.post("/api/squad-link")
-    def squad_maker_link(req: FeedRequest, request: Request) -> dict[str, Any]:
-        """스쿼드메이커로 내보내기 (/send 페이지): the answer's squad as a squad maker link for the FCLM bookmarklet,
-        with the players on their slots for the preview."""
-        if req.id in custom_exports:
-            return custom_exports[req.id]
-        with lock:
-            found = squads.get(req.id)
-        if not found:
-            raise HTTPException(status_code=404, detail="이 답의 스쿼드는 스쿼드메이커로 보낼 수 없어요.")
-        try:
-            view = squad_view(tool(*found))
-            return {"url": squad_link(view["players"], view["formation"], view["title"]), **view}
-        except FeedError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from None
-
     @app.post("/api/feedback")
     def feedback(req: Feedback, request: Request) -> dict[str, bool]:
         """👍/👎 under an answer (shown only now and then): kept as its own record, joined to the question by id."""
@@ -3231,10 +3094,6 @@ def create_app(
     @app.api_route("/privacy", methods=["GET", "HEAD"], include_in_schema=False)
     def privacy_page() -> FileResponse:
         return FileResponse(STATIC_DIR / "privacy.html")  # 개인정보 처리방침
-
-    @app.get("/send", include_in_schema=False)
-    def send_page() -> FileResponse:
-        return FileResponse(STATIC_DIR / "send.html")  # 스쿼드메이커로 내보내기 안내 (?id=답 기록 id)
 
     @app.get("/admin", include_in_schema=False)
     def admin_page(request: Request) -> FileResponse:

@@ -231,17 +231,11 @@ table.g-table { width: 100%; border-collapse: collapse; font-size: 14px; margin:
             box-shadow: 0 8px 24px rgba(0, 0, 0, .5); white-space: pre; font-size: 12px; line-height: 1.5; }
 .m-tipbox[hidden] { display: none; }
 
-/* 스쿼드메이커로 내보내기: 새 탭 */
-.m-tab2 { position: absolute; inset: 40px 16px 16px 30%; border-radius: 14px; background: #14151b; border: 1px solid var(--line-strong);
-          box-shadow: -20px 0 60px rgba(0, 0, 0, .6); padding: 14px; overflow: hidden; }
-@media (max-width: 560px) { .m-tab2 { inset: 30px 10px 10px 10px; } }
+/* 미니 경기장 */
 .m-pitch { position: relative; height: 230px; border-radius: 10px; background: #11151c; border: 1px solid rgba(255, 255, 255, .14); margin: 8px 0 10px; }
 .m-pitch::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; border-top: 1px solid rgba(255, 255, 255, .14); }
 .m-pl { position: absolute; transform: translate(-50%, -50%); text-align: center; font-size: 10px; white-space: nowrap; }
 .m-pl i { display: block; width: 18px; height: 18px; margin: 0 auto 2px; border-radius: 50%; background: var(--accent); }
-.m-steps { display: flex; gap: 6px; } .m-steps span { flex: 1; padding: 6px 8px; border-radius: 9px; border: 1px solid var(--line); color: var(--muted); font-size: 11px;
-                                                      transition: border-color .3s, color .3s; }
-.m-steps span.on { border-color: var(--accent); color: var(--text); }
 
 /* 전적검색 */
 .m-rec { height: 100%; display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
@@ -304,11 +298,10 @@ table.g-table { width: 100%; border-collapse: collapse; font-size: 14px; margin:
 @keyframes m-in { from { opacity: 0; transform: translateY(8px); } }
 @keyframes m-pop { from { opacity: 0; transform: scale(.96) translateY(4px); } }
 @keyframes m-drop { from { opacity: 0; transform: translate(-50%, -90%); } to { opacity: 1; transform: translate(-50%, -50%); } }
-.m-tab2.m-in { animation-name: m-slide; } @keyframes m-slide { from { opacity: 0; transform: translateX(40px); } }
 .m-replay { position: absolute; right: 10px; bottom: 10px; z-index: 30; display: none; }
 
 @media (prefers-reduced-motion: reduce) {
-  .m-in, .m-pop, .m-drop, .m-tab2.m-in { animation: none; }
+  .m-in, .m-pop, .m-drop { animation: none; }
   .m-dots i, .m-caret { animation: none; } .m-scroll { transition: none; }
   .m-row .t i, .m-cursor { transition: none; } .m-spark svg { clip-path: none; transition: none; }
 }

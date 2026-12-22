@@ -868,6 +868,10 @@
     @keyframes sub-in { from { opacity: 0; transform: translate(-50%, -90%) scale(.85); } }
   }
   #squad-panel .fd-head button { margin-left: auto; padding: 2px 10px; background: none; border: 1px solid var(--line); color: var(--muted); }
+  /* 스쿼드메이커로 보내기: ✕와 같은 높이·모서리로 나란히, 제목과 가운데를 맞춘다 */
+  #squad-panel .fd-head:has(.sq-to-maker) { align-items: center; }
+  #squad-panel .fd-head .sq-to-maker { height: 29px; padding: 0 11px; border-radius: 10px; color: var(--text); background: rgba(96, 165, 250, .14); border-color: transparent; }
+  #squad-panel .fd-head .sq-to-maker + button { margin-left: -4px; height: 29px; }
   .rate.feed a { padding: 2px 10px; border: 1px solid var(--line); border-radius: 8px; color: var(--text); text-decoration: none; }
   @media (hover: hover) { .rate.feed a:hover { background: var(--panel-strong); } }
   .applied { align-self: flex-start; color: var(--faint); font-size: 12px; margin-top: -4px; } /* 이 답을 낸 모델 (/model) */

@@ -813,7 +813,6 @@ export function mountSquadMakerView(container, deps) {
   const undoBtn = el("button", { type: "button", class: "sm-act sm-icon-act", ariaLabel: "되돌리기", title: "되돌리기" });
   undoBtn.innerHTML = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>`;
   const moreBtn = el("button", { type: "button", class: "sm-act sm-icon-act", text: "⋯", ariaLabel: "더보기", title: "더보기", ariaHasPopup: "menu", ariaExpanded: "false" });
-  const exportBtn = el("button", { type: "button", class: "sm-act sm-act-primary", text: "내보내기 ↗" });
 
   let topImportMode = state.mode;
   const topPopInput = el("input", { type: "text", class: "sm-pop-input", placeholder: "구단주명 또는 #피드ID", maxLength: 30, ariaLabel: "불러올 구단주명 또는 피드ID" });
@@ -3037,8 +3036,6 @@ export function mountSquadMakerView(container, deps) {
     undoBtn.disabled = undoStack.length === 0;
     refreshSquadCards();
     const filled = state.totals?.filled || 0;
-    exportBtn.disabled = filled !== 11;
-    exportBtn.title = filled === 11 ? "넥슨 스쿼드메이커로 내보내기" : `11명을 모두 배치해야 내보낼 수 있어요 (${filled}/11)`;
     toChatBtn.disabled = filled === 0;
     syncMenus();
   }
@@ -3125,54 +3122,6 @@ export function mountSquadMakerView(container, deps) {
       seasons: (id) => api(`/api/squad-maker/seasons/${id}`),
     });
   }
-
-  exportBtn.addEventListener("click", async () => {
-    if ((state.totals?.filled || 0) !== 11) return;
-    const win = window.open("about:blank", "_blank");
-    exportBtn.disabled = true;
-    exportBanner.hidden = true;
-    try {
-      const subsPayload = state.subs.filter((s) => s.player).map((s) => ({
-        position: (s.player.main_position || "st").toLowerCase(),
-        sp_id: s.player.sp_id,
-        grade: s.player.grade || 8,
-      }));
-      recordFeature("squad_export");
-      const res = await api("/api/squad-maker/export", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...betaHeaders() },
-        body: JSON.stringify({
-          title: state.title || `FCLM ${state.formation}`,
-          formation: state.formation,
-          adap: state.adap || 5,
-          players: state.slots.map((s) => ({
-            position: s.slot.toLowerCase(),
-            sp_id: s.player.sp_id,
-            grade: s.player.grade || 8,
-            x: s.x,
-            y: s.y,
-          })),
-          subs: subsPayload,
-          team_tactics: state.team_tactics,
-        }),
-      });
-      if (win && !win.closed) {
-        win.location = res.send_url;
-      } else {
-        exportBanner.hidden = false;
-        exportBanner.replaceChildren(
-          el("span", { text: "내보내기 링크가 준비됐어요: " }),
-          el("a", { href: res.send_url, target: "_blank", rel: "noopener", text: "넥슨 스쿼드메이커에서 저장 ↗" }),
-        );
-      }
-    } catch (err) {
-      if (win && !win.closed) win.close();
-      exportBanner.hidden = false;
-      exportBanner.replaceChildren(el("span", { class: "error", text: err.message || "내보내기에 실패했어요." }));
-    } finally {
-      renderSquadSide();
-    }
-  });
 
   // --- Shared @팀 / #피드 Import ---
   async function loadTeamIntoSquadMaker(rawInput, modeVal, { hintEl, onDone } = {}) {
@@ -4675,21 +4624,28 @@ export function mountSquadMakerView(container, deps) {
         },
       });
     },
-    applyExternalView(view) {
-      const nextFm = view?.formation && meta.formations?.[view.formation] ? view.formation : state.formation;
-      const tpls = meta.formations?.[nextFm] || DEFAULT_SLOTS;
-      const players = view?.players || [];
-      const slots = tpls.map((tpl, i) => ({
-        ...tpl,
-        player: players[i] ? { ...players[i], position: tpl.code, code: tpl.code, slot: tpl.slot } : null,
-      }));
+    // 메인 챗봇 추천 스쿼드 패널의 "스쿼드메이커로 보내기": 그 11명을 놓인 자리 그대로 캔버스에 (후보석은 비운다)
+    async applyExternalView(view) {
+      await ensureMeta();
+      const slots = view.players.map((p, i) => {
+        const slot = String(p.position || "").toUpperCase();
+        return { index: i, slot, code: p.code, x: p.x, y: p.y, player: { ...p, name: p.player, position: p.code, code: p.code, slot } };
+      });
+      multiSel.clear();
+      swapSource = null;
       selectedTarget = null;
       commitState({
         ...state,
-        mode: view?.mode === "manager" ? "manager" : "official",
-        formation: nextFm,
+        title: view.title || state.title,
+        mode: view.mode === "manager" ? "manager" : "official",
+        formation: calcFormationFromSlots(slots, view.formation || state.formation),
+        selected_aff: null,
+        selected_rel: null,
+        team_colors_detail: null,
         slots,
+        subs: emptySubs(),
       });
+      titleInput.value = state.title || "스쿼드메이커";
       syncModeControls(state.mode);
     },
   };
