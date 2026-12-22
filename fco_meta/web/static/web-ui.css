@@ -2182,6 +2182,7 @@
   }
   /* 범위 선택: 경기장 빈 곳을 끌면 초록 점선 상자, 놓기 전엔 상자 안 선수가 올렸을 때처럼 커진다 */
   .sm-slot.is-marquee-hit .ph { transform: scale(1.08); filter: brightness(1.12); box-shadow: 0 6px 16px rgba(0, 0, 0, .45); }
+  .chip-more { opacity: .6; } /* 여러 명 칩의 "외 N명" */
   .sm-marquee { position: absolute; z-index: 11; pointer-events: none; border: 2px dashed var(--sm-point); border-radius: 6px;
                 background: color-mix(in srgb, var(--sm-point) 12%, transparent); }
   .sm-slot.is-selected .ph, .sm-slot.is-selected .sm-empty-circle { outline: 2px solid var(--sm-point); outline-offset: 2px; border-color: var(--sm-point); }

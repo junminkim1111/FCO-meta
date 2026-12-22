@@ -1482,6 +1482,8 @@ export function mountSquadMakerView(container, deps) {
     compPopHint,
   );
 
+  // "… 외 3명"의 "외 3명"만 살짝 흐리게 (칩·끄는 이름표)
+  const withDimMore = (t) => { const m = /^(.*?)( 외 \d+명)$/.exec(t || ""); return m ? [m[1], el("span", { class: "chip-more", text: m[2] })] : [t]; };
   const smAttached = []; // 채팅 입력창에 드래그 첨부된 선수/빈 자리 (칩 최대 4개, 범위 선택 칩은 선수 여럿을 묶는다)
   const attachedChipsBox = el("span", { class: "player-chips", hidden: true }); // 메인 챗봇과 같은 칩 (입력창 안, 글 앞에 이어 붙는다)
   const renderedAttKeys = new Set();
@@ -1499,7 +1501,7 @@ export function mountSquadMakerView(container, deps) {
     const nodes = smAttached.map((item, idx) => {
       const text = item.label || item.chipText;
       const chip = el("span", { class: "player-chip", title: text },
-        el("span", { class: "player-chip-name", text }),
+        el("span", { class: "player-chip-name" }, ...withDimMore(text)),
         el("button", { type: "button", class: "player-off", ariaLabel: `${text} 떼기`, text: "✕",
           onclick: () => { smAttached.splice(idx, 1); renderAttachedChips(); chatInput.focus(); } }));
       if (!renderedAttKeys.has(item._key)) { chip.hidden = true; renderedAttKeys.add(item._key); chip._animateIn = true; }
@@ -1850,7 +1852,7 @@ export function mountSquadMakerView(container, deps) {
       ghost.className = "drag-player-ghost";
       ghost.replaceChildren(
         attachItem.slot ? el("span", { class: `pos-${lineCls}`, text: attachItem.slot }) : null,
-        attachItem.chipText || attachItem.label,
+        ...withDimMore(attachItem.chipText || attachItem.label),
       );
       ghost.hidden = false;
     }

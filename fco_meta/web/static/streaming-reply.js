@@ -89,7 +89,9 @@ export function mountStreamingChat(logEl, { onScroll } = {}) {
       for (const lbl of tags) {
         const tag = document.createElement("span");
         tag.className = "sm-me-tag";
-        tag.textContent = lbl;
+        const more = / 외 \d+명$/.exec(lbl); // "외 N명"만 살짝 흐리게
+        tag.textContent = more ? lbl.slice(0, more.index) : lbl;
+        if (more) { const dim = document.createElement("span"); dim.className = "chip-more"; dim.textContent = more[0]; tag.append(dim); }
         row.append(tag);
       }
       me.append(row);
