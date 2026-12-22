@@ -229,6 +229,7 @@ export function mountSquadMakerView(container, deps) {
   const mobile = matchMedia("(max-width: 980px)");
   const defaultTarget = { type: "starter", index: 10 }; // 직접 선택하기 전 배치 기본값
   let selectedTarget = null;
+  const multiSel = new Set(); // 경기장에서 범위로 고른 선발 자리들 (2명 이상일 때만 채운다)
   let swapSource = null; // null | { type: "starter"|"sub", index }
   let activeLeftTab = "squad"; // squad | teamcolor | vault
   let tcHighlightIndices = new Set();
@@ -446,7 +447,8 @@ export function mountSquadMakerView(container, deps) {
     }, delayMs);
   }
 
-  function commitState(next, { pushHistory = true, persist = true, evalServer = true, placement = null } = {}) {
+  function commitState(next, { pushHistory = true, persist = true, evalServer = true, placement = null, keepMulti = false } = {}) {
+    if (!keepMulti) multiSel.clear();
     if (!placement) toastStack.replaceChildren();
     lastPlacement = placement && !mobile.matches ? { ...placement, time: performance.now() } : null;
     notice.hidden = true;
@@ -578,6 +580,7 @@ export function mountSquadMakerView(container, deps) {
   function applyRemoteState(nextState, { highlightChanged = true } = {}) {
     toastStack.replaceChildren();
     pushUndo();
+    multiSel.clear();
     const prevIds = new Map(state.slots.map((s) => [s.index, s.player?.sp_id ?? null]));
     const prevGrades = new Map(state.slots.map((s) => [s.index, s.player?.grade ?? null]));
     const prevPlayers = state.slots.map((s) => s.player || null);
@@ -696,6 +699,7 @@ export function mountSquadMakerView(container, deps) {
     notice.hidden = true;
     state = recomputeClientTotals(next);
     swapSource = null;
+    multiSel.clear();
     persistState();
     syncModeControls(state.mode);
     titleInput.value = state.title || "스쿼드메이커";
@@ -1478,7 +1482,7 @@ export function mountSquadMakerView(container, deps) {
     compPopHint,
   );
 
-  const smAttached = []; // 채팅 입력창에 드래그 첨부된 선수/빈 자리 (최대 4개)
+  const smAttached = []; // 채팅 입력창에 드래그 첨부된 선수/빈 자리 (칩 최대 4개, 범위 선택 칩은 선수 여럿을 묶는다)
   const attachedChipsBox = el("span", { class: "player-chips", hidden: true }); // 메인 챗봇과 같은 칩 (입력창 안, 글 앞에 이어 붙는다)
   const renderedAttKeys = new Set();
 
@@ -1516,6 +1520,8 @@ export function mountSquadMakerView(container, deps) {
     renderAttachedChips();
   }
 
+  const shortName = (n) => (n || "?").trim().split(" ").pop(); // 칩·이름표엔 경기장처럼 성만 ("마이클 에시앙" → "에시앙")
+
   const buildAttachFromSlot = (slot, idx) => {
     const p = slot.player;
     if (!p) {
@@ -1529,7 +1535,7 @@ export function mountSquadMakerView(container, deps) {
         chipText: "빈 자리",
       };
     }
-    const cardLbl = [p.season, p.name, p.grade ? `+${p.grade}` : null].filter(Boolean).join(" ");
+    const cardLbl = [p.season, shortName(p.name), p.grade ? `+${p.grade}` : null].filter(Boolean).join(" ");
     return {
       _key: `sp:${p.sp_id}:slot:${idx}`,
       slot: slot.slot,
@@ -1562,7 +1568,7 @@ export function mountSquadMakerView(container, deps) {
         chipText: "빈 자리",
       };
     }
-    const cardLbl = [p.season, p.name, p.grade ? `+${p.grade}` : null].filter(Boolean).join(" ");
+    const cardLbl = [p.season, shortName(p.name), p.grade ? `+${p.grade}` : null].filter(Boolean).join(" ");
     return {
       _key: `sp:${p.sp_id}:sub:${idx}`,
       slot: lbl,
@@ -1584,7 +1590,7 @@ export function mountSquadMakerView(container, deps) {
   const buildAttachFromCard = (c) => {
     const gr = c.grade || previewGrade || 8;
     const pos = (c.main_position || "").toUpperCase();
-    const cardLbl = [c.season, c.name, `+${gr}`].filter(Boolean).join(" ");
+    const cardLbl = [c.season, shortName(c.name), `+${gr}`].filter(Boolean).join(" ");
     return {
       _key: `search:${c.sp_id}:${gr}`,
       slot: pos,
@@ -1883,6 +1889,7 @@ export function mountSquadMakerView(container, deps) {
     node.addEventListener("pointerdown", (ev) => {
       if (!ev.isPrimary || (ev.pointerType === "mouse" && ev.button !== 0)) return;
       if (ev.target.closest(".sm-slot-rm, .sm-gr-btn, .sm-season-btn")) return;
+      if (multiSel.has(i)) { startGroupDrag(ev); return; } // 범위로 고른 선수를 끌면 다 같이 움직인다
 
       const x0 = ev.clientX;
       const y0 = ev.clientY;
@@ -2259,7 +2266,11 @@ export function mountSquadMakerView(container, deps) {
       seasonIcon.addEventListener("click", (ev) => { ev.stopPropagation(); openSeasonPicker(loc); });
     }
     const rm = el("button", { type: "button", class: "sm-slot-rm", text: "✕", ariaLabel: removeLabel, title: "빼기" });
-    rm.addEventListener("click", (ev) => { ev.stopPropagation(); setPlayerAt(loc, () => null); });
+    rm.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (loc.type === "starter" && multiSel.has(loc.index)) removeMulti(); // 범위로 고른 선수면 같이 고른 선수 전부
+      else setPlayerAt(loc, () => null);
+    });
     pw?.append(rm);
   }
 
@@ -2312,6 +2323,7 @@ export function mountSquadMakerView(container, deps) {
   const isGkTarget = () => { const t = selectedTarget || defaultTarget; return t.type === "starter" && state.slots[t.index]?.code === 0; };
 
   function selectSlot(clicked, player) {
+    multiSel.clear();
     selectedTarget = clicked;
     renderPitch();
     renderSubs();
@@ -2378,6 +2390,326 @@ export function mountSquadMakerView(container, deps) {
     node.style.setProperty("--sm-delay", `-${elapsed}ms`);
   }
 
+  // --- 범위 선택: 경기장 빈 곳을 끌어 여러 선발을 고르고 한꺼번에 지우기·챗봇에 붙이기·강화·옮기기 ---
+  const multiList = () => [...multiSel].sort((a, b) => a - b).filter((j) => state.slots[j]?.player);
+
+  function removeMulti() {
+    const nextSlots = state.slots.map((s, j) => (multiSel.has(j) ? { ...s, player: null } : { ...s }));
+    swapSource = null;
+    commitState({ ...state, slots: nextSlots });
+  }
+
+  // 여러 명을 한 칩으로: "[RDM] WG 에시앙 +8 외 2명". 보낼 때는 선수별로 풀어 보낸다
+  function multiAttachItem() {
+    const items = multiList().map((j) => buildAttachFromSlot(state.slots[j], j));
+    if (!items.length) return null;
+    const more = items.length > 1 ? ` 외 ${items.length - 1}명` : "";
+    return { _key: `multi:${items.map((x) => x._key).join(",")}`, slot: items[0].slot, label: items[0].label + more, chipText: items[0].chipText + more, group: items };
+  }
+
+  function attachMulti() {
+    const item = multiAttachItem();
+    if (!item) return;
+    attachSmItem(item);
+    if (!chatOpen) setChatOpen(true);
+    setTimeout(() => chatInput.focus(), 40);
+  }
+
+  function setMultiGrade(g) {
+    const nextSlots = state.slots.map((s, j) => (multiSel.has(j) && s.player
+      ? { ...s, player: refreshPlayerStats(s.player, s.slot, s.code, g) } : { ...s }));
+    commitState({ ...state, slots: nextSlots }, { keepMulti: true });
+  }
+
+  function openMultiMenu(node) {
+    const anchor = node.querySelector(".pw") || node;
+    const r = anchor.getBoundingClientRect();
+    const list = multiList();
+    const grades = new Set(list.map((j) => state.slots[j].player.grade || 8));
+    const m = dynamicMenu({
+      label: `선수 ${list.length}명`, ariaLabel: `선택한 선수 ${list.length}명 메뉴`, width: 210, headH: 36, floating: true,
+      options: [
+        { value: "ask", label: "챗봇에게 물어보기" },
+        list.length === 2 ? { value: "compare", label: "선수 비교" } : null, // 두 명이면 선수 검색과 같은 비교 창
+        { value: "grade", label: "강화 단계 일괄 변경", hint: grades.size === 1 ? `+${[...grades][0]}` : "›" },
+      ].filter(Boolean),
+      onChange: (k) => {
+        if (k === "ask") attachMulti();
+        else if (k === "compare") openCompareDialog(state.slots[list[0]].player, state.slots[list[1]].player);
+        else setTimeout(() => openGradePicker(anchor, grades.size === 1 ? [...grades][0] : 8, setMultiGrade), 120);
+      },
+    });
+    m.style.left = `${Math.max(8, Math.min(r.left - 4, innerWidth - 218))}px`;
+    m.style.top = `${Math.max(8, Math.min(r.top - 4, innerHeight - 170))}px`;
+    document.body.append(m);
+  }
+
+  // 여러 명 옮기기 계획 (한 명 끌 때와 같은 규칙): 다른 선수 카드에 겹치거나, 놓인 구역 자리를 다른 선수가 쓰고 있으면 그 선수와 교체.
+  // 나머지는 놓인 구역의 자리로, 같이 옮기는 선수끼리 자리가 겹치면 가까운 빈 구역으로. GK는 옮기지도 교체되지도 않는다.
+  // movers: [{ j, to: [px, py], center?: [clientX, clientY] }] → [{ j, nx, nTop, swap, zone }]
+  function planMulti(movers) {
+    const moving = new Set(movers.map((m) => m.j));
+    const claimed = new Set();
+    const fixed = (k) => !moving.has(k) && state.slots[k].code !== 0 && !claimed.has(k);
+    const nodes = [...pitchBox.querySelectorAll(".sm-slot")];
+    const plan = movers.map((m) => {
+      const nx = pxToNexonX(Math.max(nexonXToPx(4), Math.min(nexonXToPx(96), m.to[0])));
+      const nTop = pyToNexonTop(Math.max(nexonYToPy(100), Math.min(nexonYToPy(0), m.to[1])));
+      let swap = null;
+      if (m.center) {
+        let best = Infinity;
+        nodes.forEach((n, k) => {
+          if (!fixed(k)) return;
+          const r = n.getBoundingClientRect();
+          if (!pointInRect(m.center[0], m.center[1], r, 4)) return;
+          const d = Math.hypot(m.center[0] - (r.left + r.width / 2), m.center[1] - (r.top + r.height / 2));
+          if (d < best) { best = d; swap = k; }
+        });
+        if (swap != null) claimed.add(swap);
+      }
+      return { j: m.j, nx, nTop, swap, zone: null };
+    });
+    const occ = new Set(state.slots.map((sl) => sl.slot.toLowerCase()));
+    for (const p of plan) { // 놓인 구역 자리를 다른 선수가 쓰고 있으면 그 선수와 교체
+      if (p.swap != null) continue;
+      p.zone = resolvePitchZone(p.nx, p.nTop, state.slots[p.j].slot.toLowerCase(), occ);
+      const k = state.slots.findIndex((sl, kk) => fixed(kk) && sl.slot === p.zone.slot);
+      if (k >= 0) { p.swap = k; claimed.add(k); }
+    }
+    const taken = new Set(state.slots.filter((_, k) => !plan.some((p) => p.j === k && p.swap == null)).map((sl) => sl.slot));
+    for (const p of plan) {
+      if (p.swap != null) { p.zone = null; continue; }
+      if (taken.has(p.zone.slot)) {
+        const dist = (z) => Math.hypot(p.nx - (z.left + z.width / 2), p.nTop - (z.top + z.height / 2));
+        p.zone = OUTFIELD_ZONES.filter((z) => !taken.has(z.slot)).sort((a, b) => dist(a) - dist(b))[0] || p.zone;
+      }
+      taken.add(p.zone.slot);
+    }
+    return plan;
+  }
+
+  function applyMultiPlan(plan) {
+    const nextSlots = state.slots.map((sl) => ({ ...sl, player: sl.player ? { ...sl.player } : null }));
+    const put = (k, pl) => pl && refreshPlayerStats(pl, nextSlots[k].slot, nextSlots[k].code, pl.grade);
+    const nextSel = new Set(multiSel);
+    for (const p of plan) {
+      if (p.swap != null) {
+        const a = nextSlots[p.j].player;
+        const b = nextSlots[p.swap].player;
+        nextSlots[p.j].player = put(p.j, b);
+        nextSlots[p.swap].player = put(p.swap, a);
+        nextSel.delete(p.j);
+        nextSel.add(p.swap); // 선택은 선수를 따라간다
+      } else {
+        nextSlots[p.j] = { ...nextSlots[p.j], slot: p.zone.slot, code: p.zone.code, x: Math.round(p.nx * 10) / 10, y: Math.round((100 - p.nTop) * 10) / 10 };
+        nextSlots[p.j].player = put(p.j, nextSlots[p.j].player);
+      }
+    }
+    commitState({ ...state, formation: calcFormationFromSlots(nextSlots, state.formation), slots: nextSlots }, { keepMulti: true });
+    multiSel.clear();
+    nextSel.forEach((k) => multiSel.add(k));
+    renderPitch();
+  }
+
+  const multiMovers = () => multiList().filter((j) => state.slots[j].code !== 0);
+
+  function startGroupDrag(ev) {
+    const { clientX: x0, clientY: y0, pointerId } = ev;
+    const rect = pitchBox.getBoundingClientRect();
+    const nodes = [...pitchBox.querySelectorAll(".sm-slot")];
+    const selNodes = multiList().map((j) => nodes[j]);
+    const pillOf = (n) => { const b = n.querySelector(".sm-slot-pill b"); const o = n.querySelector(".sm-slot-pill span"); return { b, o, cls: b?.className, txt: b?.textContent, ovr: o?.textContent }; };
+    const movers = multiMovers().map((j) => {
+      const r = nodes[j].getBoundingClientRect();
+      return { j, node: nodes[j], from: slotPos(state.slots[j]), style: [nodes[j].style.left, nodes[j].style.top], grab: [x0 - (r.left + r.width / 2), y0 - (r.top + r.height / 2)], pill: pillOf(nodes[j]), to: null, hl: null };
+    });
+    const ghost = ensureSmDragGhost();
+    const groupItem = multiAttachItem();
+    let active = false;
+    let overChat = false;
+    let inPitch = true;
+    let plan = null;
+    const setPill = (m, label) => {
+      if (!m.pill.b) return;
+      if (label == null) { m.pill.b.className = m.pill.cls; m.pill.b.textContent = m.pill.txt; if (m.pill.o) m.pill.o.textContent = m.pill.ovr; return; }
+      m.pill.b.className = `pos-${POS_LINE[label] || "mf"}`;
+      m.pill.b.textContent = label;
+      const pl = state.slots[m.j].player;
+      if (m.pill.o && pl && !showPrice) m.pill.o.textContent = String(slotOvrForGrade(pl, label, pl.grade));
+    };
+    const clearMarks = () => {
+      nodes.forEach((n) => n.classList.remove("is-swap-target"));
+      movers.forEach((m) => { if (m.hl) m.hl.hidden = true; });
+    };
+    const onMove = (me) => {
+      if (me.pointerId !== pointerId) return;
+      const cx = me.clientX;
+      const cy = me.clientY;
+      if (!active && Math.hypot(cx - x0, cy - y0) < 6) return;
+      if (!active) { active = true; clearTimeout(dragGhostTimer); document.body.classList.add("is-dragging-player"); }
+      overChat = pointInRect(cx, cy, (chatOpen ? chatOverlay : backToChatBtn).getBoundingClientRect(), 12);
+      inPitch = !overChat && pointInRect(cx, cy, pitchBox.getBoundingClientRect(), 10);
+      setChatDropVisual(true, overChat);
+      if (!inPitch) { // 경기장 밖·챗봇 위: 한 명 끌 때처럼 제자리로 돌아가 흐려지고, 이름표 고스트가 따라온다
+        plan = null;
+        clearMarks();
+        movers.forEach((m) => { m.node.classList.remove("is-free-dragging"); [m.node.style.left, m.node.style.top] = m.style; setPill(m, null); });
+        selNodes.forEach((n) => n.classList.add("dragging-src"));
+        if (groupItem) renderGhostAt(ghost, groupItem, cx, cy, overChat);
+        return;
+      }
+      hideDragGhostSoon(ghost, false);
+      selNodes.forEach((n) => n.classList.remove("dragging-src"));
+      const dx = ((cx - x0) / rect.width) * 100;
+      const dy = ((cy - y0) / rect.height) * 100;
+      for (const m of movers) {
+        m.to = [m.from[0] + dx, m.from[1] + dy];
+        m.node.classList.add("is-free-dragging");
+        m.node.style.left = `${Math.max(nexonXToPx(4), Math.min(nexonXToPx(96), m.to[0])).toFixed(2)}%`;
+        m.node.style.top = `${Math.max(nexonYToPy(100), Math.min(nexonYToPy(0), m.to[1])).toFixed(2)}%`;
+      }
+      plan = planMulti(movers.map((m) => ({ j: m.j, to: m.to, center: [cx - m.grab[0], cy - m.grab[1]] })));
+      clearMarks();
+      plan.forEach((p, idx) => { // 자리 칸 표시 (교체면 노란색), 교체될 선수도 노란색
+        const m = movers[idx];
+        const target = p.swap != null ? state.slots[p.swap] : null;
+        const zone = target ? (PITCH_ZONES.find((z) => z.slot === target.slot) || p.zone) : p.zone;
+        if (target) nodes[p.swap].classList.add("is-swap-target");
+        const label = target ? target.slot : zone.slot;
+        setPill(m, label);
+        if (!zone) return;
+        if (!m.hl) { m.hl = el("div", { class: "sm-zone-hl" }); pitchBox.append(m.hl); }
+        m.hl.hidden = false;
+        m.hl.classList.toggle("is-swap", !!target);
+        m.hl.style.left = `${nexonXToPx(zone.left).toFixed(2)}%`;
+        m.hl.style.top = `${nexonTopToPy(zone.top).toFixed(2)}%`;
+        m.hl.style.width = `${(zone.width * 0.88).toFixed(2)}%`;
+        m.hl.style.height = `${(zone.height * 0.67).toFixed(2)}%`;
+        m.hl.textContent = target ? `${label} 교체` : label;
+      });
+    };
+    const finish = (commit) => {
+      removeEventListener("pointermove", onMove);
+      removeEventListener("pointerup", onUp);
+      removeEventListener("pointercancel", onCancel);
+      removeEventListener("keydown", onKey);
+      if (!active) return;
+      suppressClickUntil = performance.now() + 260;
+      document.body.classList.remove("is-dragging-player");
+      setChatDropVisual(false, false);
+      clearMarks();
+      movers.forEach((m) => m.hl?.remove());
+      selNodes.forEach((n) => n.classList.remove("dragging-src"));
+      if (commit && overChat) { hideDragGhostSoon(ghost, true); attachMulti(); renderPitch(); return; }
+      if (commit && inPitch && plan?.length) { hideDragGhostSoon(ghost, false); applyMultiPlan(plan); return; }
+      hideDragGhostSoon(ghost, true);
+      renderPitch();
+    };
+    const onUp = (ue) => { if (ue.pointerId === pointerId) finish(true); };
+    const onCancel = (ce) => { if (ce.pointerId === pointerId) finish(false); };
+    const onKey = (ke) => { if (ke.key === "Escape") finish(false); };
+    addEventListener("pointermove", onMove);
+    addEventListener("pointerup", onUp);
+    addEventListener("pointercancel", onCancel);
+    addEventListener("keydown", onKey);
+  }
+
+  // 빈 곳에서 끌면 초록 점선 상자. 놓기 전엔 상자 안 선수가 살짝 커지고, 놓으면 그 선수들이 선택된다 (Ctrl/⌘: 더하기)
+  pitchBox.addEventListener("pointerdown", (ev) => {
+    if (mobile.matches || ev.pointerType !== "mouse" || ev.button !== 0 || ev.target.closest(".sm-slot")) return;
+    ev.preventDefault();
+    if (document.activeElement?.matches?.("input, textarea")) document.activeElement.blur(); // 키보드(Delete·⌘Z)가 경기장으로 오게
+    const additive = ev.ctrlKey || ev.metaKey;
+    const { clientX: x0, clientY: y0, pointerId } = ev;
+    const rect = pitchBox.getBoundingClientRect();
+    const box = el("div", { class: "sm-marquee", ariaHidden: "true" });
+    const nodes = [...pitchBox.querySelectorAll(".sm-slot")];
+    let hits = new Set();
+    let active = false;
+    const onMove = (me) => {
+      if (me.pointerId !== pointerId) return;
+      if (!active && Math.hypot(me.clientX - x0, me.clientY - y0) < 4) return;
+      if (!active) { active = true; pitchBox.append(box); }
+      const cx = Math.max(rect.left, Math.min(rect.right, me.clientX));
+      const cy = Math.max(rect.top, Math.min(rect.bottom, me.clientY));
+      const l = Math.min(x0, cx), t = Math.min(y0, cy), r = Math.max(x0, cx), b = Math.max(y0, cy);
+      Object.assign(box.style, { left: `${l - rect.left}px`, top: `${t - rect.top}px`, width: `${r - l}px`, height: `${b - t}px` });
+      hits = new Set();
+      nodes.forEach((n, j) => {
+        if (!state.slots[j]?.player) return;
+        const pr = (n.querySelector(".pw") || n).getBoundingClientRect();
+        const hit = pr.left < r && pr.right > l && pr.top < b && pr.bottom > t;
+        if (hit) hits.add(j);
+        n.classList.toggle("is-marquee-hit", hit);
+      });
+    };
+    const finish = (commit) => {
+      removeEventListener("pointermove", onMove);
+      removeEventListener("pointerup", onUp);
+      removeEventListener("pointercancel", onCancel);
+      removeEventListener("keydown", onKey);
+      box.remove();
+      nodes.forEach((n) => n.classList.remove("is-marquee-hit"));
+      if (!commit) return;
+      if (!active) { // 빈 곳 클릭: 범위 선택을 푼다
+        if (!additive && multiSel.size) { multiSel.clear(); renderPitch(); }
+        return;
+      }
+      suppressClickUntil = performance.now() + 260;
+      const next = new Set(hits);
+      if (additive) {
+        multiSel.forEach((j) => next.add(j));
+        if (selectedTarget?.type === "starter" && state.slots[selectedTarget.index]?.player) next.add(selectedTarget.index);
+      }
+      multiSel.clear();
+      if (next.size === 1) selectedTarget = { type: "starter", index: [...next][0] }; // 한 명이면 평소 선택과 같다
+      else if (next.size) { next.forEach((j) => multiSel.add(j)); selectedTarget = null; }
+      renderPitch();
+      renderSubs();
+      updateTargetBadge();
+    };
+    const onUp = (ue) => { if (ue.pointerId === pointerId) finish(true); };
+    const onCancel = (ce) => { if (ce.pointerId === pointerId) finish(false); };
+    const onKey = (ke) => { if (ke.key === "Escape") finish(false); };
+    addEventListener("pointermove", onMove);
+    addEventListener("pointerup", onUp);
+    addEventListener("pointercancel", onCancel);
+    addEventListener("keydown", onKey);
+  });
+
+  // 스쿼드 화면 키보드: Ctrl/⌘+Z 되돌리기, Delete로 고른 선수 빼기.
+  // 범위 선택 중엔 방향키로 같이 옮기기(Shift: 크게), Esc로 풀기
+  document.addEventListener("keydown", (ev) => {
+    if (!pitchBox.offsetParent || ev.defaultPrevented) return;
+    if (ev.target.closest?.("input, textarea, select, [contenteditable], [role=menu], [role=listbox], dialog")) return;
+    if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && ev.code === "KeyZ") {
+      ev.preventDefault();
+      undoLast();
+      return;
+    }
+    if (ev.key === "Delete" || ev.key === "Backspace") {
+      if (multiSel.size) { ev.preventDefault(); removeMulti(); return; }
+      const t = selectedTarget;
+      const has = t && (t.type === "sub" ? state.subs[t.index]?.player : state.slots[t.index]?.player);
+      if (has) { ev.preventDefault(); setPlayerAt(t, () => null); }
+      return;
+    }
+    if (!multiSel.size) return;
+    if (ev.key === "Escape") { multiSel.clear(); renderPitch(); return; }
+    const dir = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[ev.key];
+    if (!dir) return;
+    ev.preventDefault();
+    const step = ev.shiftKey ? 5 : 1; // 경기장 % 단위
+    const movers = multiMovers();
+    if (movers.length) applyMultiPlan(planMulti(movers.map((j) => { const [px, py] = slotPos(state.slots[j]); return { j, to: [px + dir[0] * step, py + dir[1] * step] }; })));
+  });
+
+  function slotPos(slot) {
+    return (slot.x != null && slot.y != null)
+      ? [nexonXToPx(slot.x), nexonYToPy(slot.y, slot.code === 0)]
+      : (POS[slot.code] || [50, 50]);
+  }
+
   function renderPitch() {
     zoneHighlight.hidden = true;
     zoneHighlight.classList.remove("is-swap");
@@ -2391,12 +2723,10 @@ export function mountSquadMakerView(container, deps) {
     const active = selectedTarget || (mobile.matches ? defaultTarget : null);
     state.slots.forEach((slot, i) => {
       const isGk = slot.code === 0;
-      const [px, py] = (slot.x != null && slot.y != null)
-        ? [nexonXToPx(slot.x), nexonYToPy(slot.y, isGk)]
-        : (POS[slot.code] || [50, 50]);
+      const [px, py] = slotPos(slot);
       const p = slot.player;
       const lineCls = POS_LINE[slot.slot] || "mf";
-      const isSelected = active?.type === "starter" && active.index === i;
+      const isSelected = (active?.type === "starter" && active.index === i) || multiSel.has(i);
       const isSwapSrc = swapSource?.type === "starter" && swapSource.index === i;
       const cls = [
         "pp",
@@ -2444,6 +2774,7 @@ export function mountSquadMakerView(container, deps) {
       node.addEventListener("click", () => {
         if (performance.now() < suppressClickUntil) return;
         const clicked = { type: "starter", index: i };
+        if (multiSel.has(i)) { openMultiMenu(node); return; }
         if (swapSource) {
           if (swapSource.type === "starter" && swapSource.index === i) { swapSource = null; renderSquadSide(); }
           else swapTargets(swapSource, clicked);
@@ -4134,7 +4465,7 @@ export function mountSquadMakerView(container, deps) {
     closeCompPop();
     if (!chatOpen) setChatOpen(true);
 
-    const attachedPayload = smAttached.map(({ _key, label, chipText, ...rest }) => rest);
+    const attachedPayload = smAttached.flatMap((x) => x.group || [x]).map(({ _key, label, chipText, ...rest }) => rest);
     const attachedTags = smAttached.map((item) => item.label);
     if (smAttached.length) {
       smAttached.length = 0;

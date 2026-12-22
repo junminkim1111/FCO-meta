@@ -2796,7 +2796,7 @@ def format_squad_state_for_model(state: dict[str, Any], mode: str = "official") 
 def format_attached_for_squad_maker(items: Sequence[dict[str, Any]]) -> str:
     """Format player/slot items dragged into Squad Maker chat without repeating a context team block."""
     lines: list[str] = []
-    for raw in list(items)[:4]:
+    for raw in list(items)[:15]:  # 칩 4개 + 범위로 고른 선발 11명까지
         if not isinstance(raw, dict):
             continue
         if raw.get("tc_near"):  # 화면에서 붙인 '근접한 팀케미'
