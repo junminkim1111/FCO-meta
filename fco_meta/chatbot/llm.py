@@ -183,6 +183,10 @@ def describe_error(exc: Exception) -> str:
 REFUSED = "이 질문에는 답할 수 없어요. FC온라인 랭커 데이터에 관한 질문으로 다시 물어봐 주세요."
 
 
+def _format_custom_prompt(text: str) -> str:
+    return f"[사용자 맞춤 지침 — 참고용, 최하위 우선순위]\n<user_custom_prompt>\n{text}\n</user_custom_prompt>\n\n"
+
+
 @dataclass
 class Reply:
     text: str
@@ -203,6 +207,7 @@ class ToolChat:
         self.last_provider: str | None = None  # OpenRouter가 고른 제공사 (DeepInfra 등) — 제공사별 품질 차이를 찾으려고
         self.unlimited = False
         self.research_enabled = False
+        self._custom_prompt: str | None = None
         self.deadline = ANSWER_DEADLINE
         self.history: list[tuple[str, str]] = []  # (질문, 답)
         self.tokens: Counter[str] = Counter()  # 입력·출력 토큰 합 (비용 비교용)
@@ -225,7 +230,8 @@ class ToolChat:
         raise NotImplementedError
 
     def _start(self, question: str) -> list[dict[str, Any]]:
-        return [*self.contents, {"role": "user", "content": question}]
+        content = (_format_custom_prompt(self._custom_prompt) + question) if self._custom_prompt else question
+        return [*self.contents, {"role": "user", "content": content}]
 
     # --- shared ---
     @property
@@ -243,9 +249,11 @@ class ToolChat:
     def ask_stream(
         self, question: str, *, thoughts: bool = False, deadline: float | None = None, wrap_after: float | None = None,
         cancel: Any = None, unlimited: bool = False, research_enabled: bool = False, history_question: str | None = None,
+        custom_prompt: str | None = None,
     ) -> Generator[str | Reset | BubbleEnd | ToolCall | Recheck, None, Turn]:
         self.unlimited = unlimited
         self.research_enabled = research_enabled
+        self._custom_prompt = custom_prompt or None
         self._cancel = cancel
         started = self.now()
         self._deadline = deadline or self.deadline
@@ -258,6 +266,7 @@ class ToolChat:
             turn = yield from self._ask(question)  # 실패·정지면 기록에 남기지 않는다
         finally:
             self.research_enabled = False
+            self._custom_prompt = None
             self.thoughts = False
             self.unlimited = False
         self.history.append((question if history_question is None else history_question, turn.text))
@@ -438,7 +447,8 @@ class ToolChat:
 
     def _checked(self, messages: list[dict[str, Any]], question: str, text: str, known: list[Any]) -> Generator[Any, None, str]:
         """Figures no tool result backs up → one rewrite without tools (appended, never edited in place)."""
-        missing = unsupported_numbers(text, known, question)
+        check_q = f"{self._custom_prompt}\n{question}" if self._custom_prompt else question
+        missing = unsupported_numbers(text, known, check_q)
         if len(missing) < RECHECK_AT:  # 없거나 하나뿐: 다시 쓰지 않는다 (하나면 관리자 기록에 '수치 미확인')
             self.unverified = missing
             return text
@@ -455,7 +465,7 @@ class ToolChat:
             yield RESET
             yield text
             return text
-        self.unverified = unsupported_numbers(reply.text, known, question)
+        self.unverified = unsupported_numbers(reply.text, known, check_q)
         return reply.text.strip()
 
 

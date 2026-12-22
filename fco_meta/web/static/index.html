@@ -155,6 +155,7 @@
             <ul class="login-perks">
               <li>하루 20번까지 질문할 수 있어요</li>
               <li>대화 기록이 저장돼서 다른 기기에서도 이어 볼 수 있어요</li>
+              <li>AI 맞춤 지침으로 말투와 선호 조건을 저장해 둘 수 있어요</li>
               <li>다른 사이트 스쿼드 캡처 이미지로 팀을 불러올 수 있어요</li>
             </ul>
           </details>
@@ -195,6 +196,11 @@
         </div>
       </div>
       <button type="button" id="jump" aria-label="맨 아래로" hidden>…</button>
+      <div id="chat-cp-bar" class="cp-active-bar" hidden>
+        <button type="button" id="chat-cp-pill" class="cp-active-pill" title="AI 맞춤 지침 수정하기">
+          <span class="cp-dot" aria-hidden="true"></span><span>맞춤 지침 적용 중</span>
+        </button>
+      </div>
       <div class="chat-composer">
         <div id="goo" class="goo"></div>
         <div id="msg-beam">
@@ -292,6 +298,25 @@
       <button type="button" id="acc-history"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg><span><strong>내 대화 기록</strong><small>저장한 AI 대화 보기</small></span><svg class="acc-chev" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>
       <a href="/admin" id="acc-admin" hidden><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 6v6c0 5 3.4 8.4 8 9 4.6-.6 8-4 8-9V6z"/></svg><span><strong>관리자 페이지</strong><small>이용 기록·통계 보기</small></span><svg class="acc-chev" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></a>
     </nav>
+    <div class="acc-prompt" aria-labelledby="acc-prompt-title">
+      <div class="acc-prompt-head">
+        <h4 class="acc-label" id="acc-prompt-title">AI 맞춤 지침</h4>
+        <span class="acc-prompt-count" id="acc-prompt-count">0 / 200</span>
+      </div>
+      <div class="acc-prompt-box">
+        <textarea id="acc-prompt-input" rows="3" maxlength="200" aria-labelledby="acc-prompt-title"
+          placeholder="예: 리버풀 현역 위주로 추천해 줘. 9~10강 가성비와 양발 선수를 선호하고, 핵심만 간결하게 답해 줘."></textarea>
+        <div class="acc-prompt-foot">
+          <div class="acc-prompt-scopes" role="group" aria-label="적용 범위">
+            <label class="acc-scope"><input type="checkbox" id="acc-scope-main" checked><span>메인 챗봇</span></label>
+            <label class="acc-scope"><input type="checkbox" id="acc-scope-sm" checked><span>스쿼드메이커</span></label>
+          </div>
+          <button type="button" id="acc-prompt-save" class="acc-prompt-save">확인</button>
+        </div>
+      </div>
+      <p class="acc-prompt-hint">저장 시 안전 검토를 거칩니다. 이름·연락처·계정 비밀번호 등 개인정보는 적지 마세요.</p>
+      <p class="acc-prompt-msg" id="acc-prompt-msg" role="status" aria-live="polite"></p>
+    </div>
     <button type="button" class="acc-logout" id="acc-logout"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h3M16 17l5-5-5-5M21 12H9"/></svg>로그아웃</button>
     <details class="acc-leave">
       <summary>회원 탈퇴</summary>

@@ -941,13 +941,16 @@
     dialog#account-dialog .acc-stats dd.acc-reset { font-size: 11px; white-space: normal; word-break: keep-all; }
     :is(#login-dialog, #account-dialog) .login-body { padding: 36px 20px 20px; }
     dialog#account-dialog .login-body { padding: 28px 18px 20px; } /* 아래쪽 계정 규칙보다 우선 */
+    #account-dialog .acc-prompt-foot { padding: 8px 10px; }
+    #account-dialog .acc-prompt-scopes { gap: 10px; }
+    #account-dialog .acc-scope { font-size: 12.5px; }
     #login-dialog .login-body h3 { font-size: 28px; }
   }
   /* 계정 창: 로그인 창과 같은 크기·왼쪽 그림. 오른쪽은 이름·배지 → 이용 현황(플랜·남은 질문·저장된 대화) → 메뉴 → 로그아웃, 모두 같은 왼쪽 선 */
   dialog#account-dialog { overflow-y: auto; }
-  dialog#account-dialog form { grid-template-columns: 1fr; } /* 계정 창은 그림 패널 없이 한 칸 */
-  #account-dialog .login-body { padding-inline: max(32px, calc(50% - 280px)); }
-  #account-dialog .acc-head { display: flex; align-items: center; gap: 20px; margin-bottom: 40px; }
+  dialog#account-dialog form { grid-template-columns: 1fr; height: auto; min-height: 100%; } /* 계정 창은 그림 패널 없이 한 칸 */
+  #account-dialog .login-body { justify-content: flex-start; padding: 36px max(32px, calc(50% - 280px)) 32px; }
+  #account-dialog .acc-head { display: flex; align-items: center; gap: 20px; margin-bottom: 24px; }
   #account-dialog .acc-avatar { flex: none; display: grid; place-items: center; width: 84px; height: 84px; border-radius: 50%; overflow: hidden;
                                 background: var(--panel-strong); color: var(--muted); }
   #account-dialog .acc-id { min-width: 0; }
@@ -962,7 +965,7 @@
   #account-dialog .acc-badge.kakao { color: rgba(0, 0, 0, .85); background: #FEE500; }
   #account-dialog .acc-badge.admin { color: #3ecf8e; background: rgba(62, 207, 142, .12); }
   #account-dialog .acc-label { margin: 0 0 12px; font-size: 15px; font-weight: 600; color: var(--muted); }
-  #account-dialog .acc-stats { margin: 0 0 32px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  #account-dialog .acc-stats { margin: 0 0 22px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
   #account-dialog .acc-stats > div { padding: 18px; border-radius: 16px; background: var(--panel); border: 1px solid var(--line); }
   #account-dialog .acc-stats dt { font-size: 14px; color: var(--muted); white-space: nowrap; }
   #account-dialog .acc-stats dd { margin: 8px 0 0; font: 800 30px/1.2 var(--font-display); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -979,6 +982,36 @@
   #account-dialog .acc-menu strong { font-size: 17px; font-weight: 600; }
   #account-dialog .acc-menu small { font-size: 14px; color: var(--muted); }
   #account-dialog .acc-chev { flex: none; color: var(--faint); }
+  #account-dialog .acc-prompt { margin-top: 20px; }
+  #account-dialog .acc-prompt-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+  #account-dialog .acc-prompt-head .acc-label { margin: 0; }
+  #account-dialog .acc-prompt-count { font-size: 12.5px; font-variant-numeric: tabular-nums; color: var(--faint); }
+  #account-dialog .acc-prompt-box { border-radius: 14px; background: var(--panel); border: 1px solid var(--line); transition: border-color .15s; overflow: hidden; }
+  #account-dialog .acc-prompt-box:focus-within { border-color: var(--accent); }
+  #acc-prompt-input { display: block; width: 100%; margin: 0; padding: 12px 14px 8px; border: 0; background: transparent; resize: none;
+                      font: inherit; font-size: 14px; line-height: 1.5; color: var(--text); outline: none; }
+  #acc-prompt-input::placeholder { color: var(--faint); }
+  #account-dialog .acc-prompt-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px;
+                                      padding: 8px 10px 10px 14px; border-top: 1px solid var(--line); }
+  #account-dialog .acc-prompt-scopes { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+  #account-dialog .acc-scope { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); cursor: pointer; user-select: none; white-space: nowrap; }
+  #account-dialog .acc-scope input { margin: 0; width: 15px; height: 15px; accent-color: var(--pick); cursor: pointer; }
+  #account-dialog .acc-prompt-save { flex: none; padding: 6px 14px; border: 0; border-radius: 8px; font: inherit; font-size: 13px; font-weight: 600;
+                                      background: var(--text); color: var(--on-text); cursor: pointer; transition: opacity .15s; }
+  #account-dialog .acc-prompt-save:hover:not(:disabled) { opacity: .88; }
+  #account-dialog .acc-prompt-save:disabled { opacity: .5; cursor: default; }
+  #account-dialog .acc-prompt-hint { margin: 6px 2px 0; font-size: 12px; line-height: 1.45; color: var(--faint); word-break: keep-all; }
+  #account-dialog .acc-prompt-msg { min-height: 18px; margin: 4px 2px 0; font-size: 12.5px; line-height: 1.45; color: var(--muted); word-break: keep-all; }
+  .cp-active-bar { display: flex; justify-content: flex-start; margin: 0 0 6px 4px; }
+  .cp-active-bar[hidden] { display: none; }
+  .cp-active-bar.is-sm { margin: 0 0 6px 2px; }
+  .cp-active-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px;
+                    font: inherit; font-size: 12px; line-height: 1.3; color: var(--muted); background: var(--panel);
+                    border: 1px solid var(--line); cursor: pointer; transition: color .15s, border-color .15s, background .15s; }
+  .cp-active-pill:hover { color: var(--text); border-color: var(--line-strong); background: var(--panel-strong); }
+  .cp-active-pill .cp-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--pick); flex: none; }
+  #account-dialog .acc-prompt-msg.is-ok { color: var(--pick); }
+  #account-dialog .acc-prompt-msg.is-err { color: var(--error); }
   #account-dialog .acc-logout { display: flex; align-items: center; gap: 16px; margin: 14px -12px 0; padding: 16px 12px; border: 0; border-top: 1px solid var(--line);
                                 border-radius: 0; background: none; color: var(--muted); font: inherit; font-size: 16px; text-align: left; cursor: pointer; }
   #account-dialog .acc-logout:hover { color: var(--error); }
@@ -1664,8 +1697,15 @@
   @media (hover: hover) { .tr-drop-item:hover { opacity: 1; background: var(--panel-strong); } }
   .tr-drop-name { font-weight: 600; flex: 1; }
   .tr-work { display: flex; flex-direction: column; gap: 12px; }
-  .tr-player-card { display: flex; align-items: center; gap: 12px; padding: 12px; border-radius: 12px;
+  .tr-empty { display: grid; place-items: center; min-height: 160px; padding: 20px; border: 1.5px dashed var(--faint); border-radius: 12px;
+              color: var(--muted); font-size: 13px; text-align: center; }
+  .tr-player-card { position: relative; display: flex; align-items: center; gap: 12px; padding: 12px; border-radius: 12px;
                     background: var(--panel-strong); border: 1px solid var(--line); }
+  /* 경기장 선수처럼: 올리면 살짝 커지고 밝아지며 그림자로 떠오른다 */
+  .tr-player-card { transition: transform .15s ease-out, filter .15s ease-out, box-shadow .15s ease-out; }
+  @media (hover: hover) {
+    .tr-player-card:hover { transform: scale(1.02); filter: brightness(1.1); box-shadow: 0 6px 16px rgba(0, 0, 0, .45); }
+  }
   .tr-p-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
   .tr-p-name { display: flex; align-items: center; gap: 6px; font-size: 15px; }
   .tr-ovr-pill { display: flex; align-items: baseline; gap: 5px; padding: 6px 12px; border-radius: 10px;
@@ -1689,10 +1729,12 @@
   .tr-act-btn.primary { background: rgba(57, 135, 229, .2); border-color: rgba(57, 135, 229, .55); color: #93c5fd; }
   .tr-act-btn.ghost { background: none; color: var(--muted); border-color: var(--line); }
   .tr-sec-title { margin: 4px 0 0; }
-  .tr-stat-table { display: flex; flex-direction: column; gap: 4px; }
+  /* 능력치는 칸이 아니라 구분선 한 줄씩, 줄 사이를 넉넉히 */
+  .tr-stat-table { display: flex; flex-direction: column; }
   .tr-stat-row { display: grid; grid-template-columns: minmax(0, 1fr) 46px 64px auto; gap: 8px; align-items: center;
-                 padding: 6px 10px; border-radius: 9px; background: var(--field); border: 1px solid var(--line); font-size: 13px; font-variant-numeric: tabular-nums; }
-  .tr-stat-row.boosted { border-color: rgba(57, 135, 229, .45); background: rgba(57, 135, 229, .08); }
+                 padding: 11px 6px; border-bottom: 1px solid var(--line); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .tr-stat-row:last-child { border-bottom: 0; }
+  .tr-stat-row.boosted { background: rgba(57, 135, 229, .08); }
   .tr-s-w { font-size: 11.5px; font-weight: 700; text-align: center; padding: 2px 5px; border-radius: 5px; background: var(--panel-strong); color: var(--accent); }
   .tr-s-w.zero { color: var(--faint); background: none; }
   .tr-s-val { text-align: right; }
@@ -2088,10 +2130,10 @@
     background: rgba(12, 13, 17, .86); color: #fff; border: 1px solid rgba(255, 255, 255, .25);
     opacity: 0; transform: scale(.7); transition: opacity .14s, transform .14s; pointer-events: none;
   }
-  :is(.sm-slot, .sm-sub-slot):is(:hover, :focus-within) .sm-slot-rm { opacity: 1; transform: none; pointer-events: auto; }
+  :is(.sm-slot, .sm-sub-slot, .tr-player-card):is(:hover, :focus-within) .sm-slot-rm { opacity: 1; transform: none; pointer-events: auto; }
   .sm-slot:is(:hover, :focus-within) { z-index: 4; } /* 이웃 카드 이름표가 ✕를 덮지 않게 */
   .sm-slot-rm:hover { background: var(--loss); border-color: transparent; opacity: 1; }
-  @media (hover: none) { :is(.sm-slot, .sm-sub-slot).is-selected .sm-slot-rm { opacity: 1; transform: none; pointer-events: auto; } }
+  @media (hover: none) { :is(.sm-slot, .sm-sub-slot).is-selected .sm-slot-rm, .tr-player-card .sm-slot-rm { opacity: 1; transform: none; pointer-events: auto; } }
   .sm-gr-btn { cursor: pointer; transition: transform .14s, box-shadow .14s; }
   .sm-gr-btn:hover, .sm-gr-btn:focus-visible { transform: scale(1.18); box-shadow: 0 0 0 2px var(--sm-point); outline: none; }
   .sm-season-btn { cursor: pointer; border-radius: 2px; transition: transform .14s, box-shadow .14s; }
@@ -2133,6 +2175,11 @@
   }
   .sm-empty-plus { line-height: 1; display: block; }
   @media (hover: hover) { .sm-slot:hover .sm-empty-circle { border-color: var(--accent); background: rgba(165, 180, 252, .12); transform: scale(1.06); } }
+  /* 선수가 있는 자리도 올리면 티 나게: 테두리 없이 사진이 살짝 커지고 밝아지며 그림자로 떠오른다 */
+  .sm-slot.is-filled .ph { transition: transform .15s ease-out, filter .15s ease-out, box-shadow .15s ease-out; }
+  @media (hover: hover) {
+    .sm-slot.is-filled:hover .ph { transform: scale(1.08); filter: brightness(1.12); box-shadow: 0 6px 16px rgba(0, 0, 0, .45); }
+  }
   .sm-slot.is-selected .ph, .sm-slot.is-selected .sm-empty-circle { outline: 2px solid var(--sm-point); outline-offset: 2px; border-color: var(--sm-point); }
   @media (min-width: 981px) {
     .sm-slot.is-empty { --sm-inset: 42px; }
@@ -2205,6 +2252,29 @@
   .sm-slot-pill .pos-fw { color: #f87171; } .sm-slot-pill .pos-mf { color: #4ade80; }
   .sm-slot-pill .pos-df { color: #60a5fa; } .sm-slot-pill .pos-gk { color: #facc15; }
   @media (min-width: 981px) {
+    @container (min-height: 700px) and (min-width: 620px) {
+      .sm-pitch .sm-slot.is-filled { --sm-inset: 64px; }
+      .sm-pitch .sm-slot.is-empty { --sm-inset: 45px; }
+      .sm-pitch .sm-slot .ph { width: 68px; height: 68px; }
+      .sm-pitch .sm-empty-circle { width: 58px; height: 58px; font-size: 22px; }
+    }
+    @container (min-height: 860px) and (min-width: 760px) {
+      .sm-pitch .sm-slot.is-filled { --sm-inset: 68px; }
+      .sm-pitch .sm-slot.is-empty { --sm-inset: 48px; }
+      .sm-pitch .sm-slot .ph { width: 76px; height: 76px; }
+      .sm-pitch .sm-empty-circle { width: 64px; height: 64px; font-size: 24px; }
+      .sm-pitch .sm-slot .gr { font-size: 15px; line-height: 22px; }
+      .sm-pitch .sm-slot .sal { width: 24px; height: 26px; font-size: 12px; bottom: 21px; }
+      .sm-pitch .sm-slot .tr img { width: 28px; height: 28px; }
+      .sm-pitch .sm-slot .sm-slot-ovr { font-size: 18px; }
+      .sm-pitch .sm-slot .sm-slot-pill { font-size: 12px; }
+    }
+    @container (min-height: 1000px) and (min-width: 880px) {
+      .sm-pitch .sm-slot.is-filled { --sm-inset: 74px; }
+      .sm-pitch .sm-slot.is-empty { --sm-inset: 52px; }
+      .sm-pitch .sm-slot .ph { width: 84px; height: 84px; }
+      .sm-pitch .sm-empty-circle { width: 72px; height: 72px; font-size: 25px; }
+    }
     @container (max-height: 580px) or (max-width: 520px) {
       .sm-pitch .sm-slot.is-filled { --sm-inset: 44px; }
       .sm-pitch .sm-slot.is-empty { --sm-inset: 36px; }
@@ -3034,7 +3104,7 @@
   .sm-choice-card .sm-cc-chev { right: 14px; top: 50%; margin-top: -8px; color: #6b6d76; }
   .sm-cc-body { display: flex; flex-direction: column; margin-top: 2px; padding: 0 5px 5px; }
   .sm-cc-list { display: flex; flex-direction: column; }
-  .sm-cc-opt { width: 100%; min-height: 50px; padding: 9px 4px; border-radius: 8px; background: none; color: #111216;
+  .sm-cc-opt { width: 100%; min-height: 56px; padding: 12px 4px; border-radius: 8px; background: none; color: #111216;
     display: flex; align-items: center; gap: 10px; text-align: left; border-bottom: 1px solid rgba(17, 18, 22, .085); font-weight: 400; }
   .sm-cc-opt:last-child { border-bottom: 0; }
   @media (hover: hover) { .sm-cc-opt:hover:not(:disabled) { opacity: 1; background: rgba(17, 18, 22, .04); } }

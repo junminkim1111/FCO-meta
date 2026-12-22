@@ -482,7 +482,7 @@ function traceTable(records, compact = false) {
   const head = compact ? ["시각", "질문", "모델"] : ["시각", "상태", "질문", "모델", "키", "시간", "토큰", "비용", ""];
   const saved = savedIds();
   return table(head, records.map((r) => {
-    const q = el("td", { class: "q" }, el("div", {class: "sub", text: SOURCE[r.source] || SOURCE.unknown}), el("div", { class: "text", text: r.q || "" }),
+    const q = el("td", { class: "q" }, el("div", { class: "sub", text: (SOURCE[r.source] || SOURCE.unknown) + (r.custom_prompt ? " · 맞춤 지침" : "") }), el("div", { class: "text", text: r.q || "" }),
       r.turns ? el("div", { class: "more", text: `+ 질문 ${r.turns.length - 1}개 더` }) : null,
       r.error ? el("div", { class: "sub", text: r.error }) : null,
       r.unverified ? el("div", { class: "sub", text: "확인 안 된 수치: " + r.unverified.join(", ") }) : null);
@@ -540,6 +540,7 @@ function conversations(records) {
     cost_calls: turns.flatMap((x) => x.cost_calls || []),
     cost_pending: turns.some((x) => x.cost_pending),
     error: turns.find((x) => x.error)?.error, unverified: turns.flatMap((x) => x.unverified || []).join(", ") ? turns.flatMap((x) => x.unverified || []) : undefined,
+    custom_prompt: turns.some((x) => x.custom_prompt) || undefined,
     vote: turns.some((x) => x.vote === "down") ? "down" : turns.some((x) => x.vote === "up") ? "up" : undefined,
   })).sort((a, b) => (a.t < b.t ? 1 : -1));
 }
@@ -607,7 +608,7 @@ const traceText = (t) => (t.kind === "tool" ? `${t.name} ${JSON.stringify(t.args
 
 // AI 에이전트에 붙여 넣을 글: 질문 / 답변(trace 포함). 대화면 질문마다 이어 붙인다
 function copyText(r, d) {
-  const meta = [SOURCE[r.source] || SOURCE.unknown, r.t, LABEL[r.outcome] || r.outcome, r.model, MODE[r.mode] || r.mode, r.route, sec(r.ms), r.tools?.length ? "도구 " + r.tools.join(", ") : null,
+  const meta = [SOURCE[r.source] || SOURCE.unknown, r.custom_prompt ? "맞춤 지침 적용" : null, r.t, LABEL[r.outcome] || r.outcome, r.model, MODE[r.mode] || r.mode, r.route, sec(r.ms), r.tools?.length ? "도구 " + r.tools.join(", ") : null,
                 r.vote ? "피드백 " + VOTE[r.vote] : null, r.error ? "오류 " + r.error : null].filter(Boolean).join(" · ");
   if (d?.compare) {
     const c = d.compare;
@@ -666,7 +667,7 @@ function turnBlock(r, d, n, mdBox, buttons) {
     el("p", { class: "dr-q", text: r.q }),
     el("div", { class: "chips" }, chip("챗봇", SOURCE[r.source] || SOURCE.unknown), chip("상태", LABEL[r.outcome] || r.outcome, r.outcome), chip("모델", modelOf(r)), chip("모드", MODE[r.mode] || r.mode), chip("경로", r.route),
       chip("시간", sec(r.ms)), chip("토큰", r.tokens && num(r.tokens)), chip("비용", costLabel(r)), chip("도구", r.tools?.join(", ")),
-      chip("피드백", r.vote && VOTE[r.vote]), chip("팀", r.team), chip("세션", !n && r.session)),
+      chip("피드백", r.vote && VOTE[r.vote]), chip("지침", r.custom_prompt ? "맞춤 지침 적용" : null), chip("팀", r.team), chip("세션", !n && r.session)),
     r.error ? el("p", { class: "note warn", text: "오류: " + r.error }) : null,
     r.unverified ? el("p", { class: "note warn", text: "확인 안 된 수치: " + r.unverified.join(", ") }) : null,
   ];

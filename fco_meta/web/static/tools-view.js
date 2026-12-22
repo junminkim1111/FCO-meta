@@ -283,7 +283,6 @@ export function mountToolsView(container, deps) {
     tcBonus: 0,
     deltas: {}, // statName -> 0 | 1 | 2
     searchResults: [],
-    popularCards: [],
   };
 
   const trSearchIn = el("input", {
@@ -294,7 +293,9 @@ export function mountToolsView(container, deps) {
     autocomplete: "off",
   });
   const trDropdown = el("div", { class: "tr-dropdown", hidden: true });
-  const trWorkWrap = el("div", { class: "tr-work" }, el("div", { class: "rec-loading" }, el("div", { class: "logo-loader", role: "status", ariaLabel: "불러오는 중" })));
+  // 처음엔 선수를 미리 골라두지 않고, 점선 빈 칸에 안내만 띄운다
+  const trEmpty = () => el("div", { class: "tr-empty", text: "선수를 검색해 고르면 최적의 집중훈련을 계산해요." });
+  const trWorkWrap = el("div", { class: "tr-work" }, trEmpty());
 
   trainPane.replaceChildren(
     el("div", { class: "tr-search-wrap" }, trSearchIn, trDropdown),
@@ -420,6 +421,15 @@ export function mountToolsView(container, deps) {
         el("span", { class: "pos", text: trState.pos }),
         el("strong", { text: String(calc.curOvr) }),
         heroDelta > 0 ? el("span", { class: "tr-ovr-up", text: `+${heroDelta}` }) : null));
+    // 스쿼드메이커 경기장 카드와 같은 ✕: 올리면 오른쪽 위에 떠서 선수를 비운다
+    const rm = el("button", { type: "button", class: "sm-slot-rm", text: "✕", ariaLabel: "선수 지우기", title: "지우기" });
+    rm.addEventListener("click", () => {
+      trState.card = null;
+      trState.deltas = {};
+      trSearchIn.value = "";
+      trWorkWrap.replaceChildren(trEmpty());
+    });
+    playerCard.append(rm);
 
     const posSel = glideSelect({
       ariaLabel: "포지션", value: trState.pos,
@@ -583,28 +593,12 @@ export function mountToolsView(container, deps) {
     if (!ev.target.closest(".tr-search-wrap")) trDropdown.hidden = true;
   });
 
-  async function initTraining() {
-    if (trState.popularCards.length) return;
-    try {
-      const res = await api("/api/cards/search?require_detail=true&limit=6");
-      trState.popularCards = res.cards || [];
-      if (trState.popularCards.length) {
-        if (!trState.card) selectTrainingCard(trState.popularCards[0].spid);
-      } else {
-        trWorkWrap.replaceChildren(el("p", { class: "stat", text: "DB에 집중훈련 가능한 선수 상세 데이터가 아직 없어요." }));
-      }
-    } catch (e) {
-      trWorkWrap.replaceChildren(el("p", { class: "error", text: e.message }));
-    }
-  }
-
   function setTab(next) {
     if (activeTab !== next) recordFeature(next);
     activeTab = next;
     tabSeg.set(activeTab);
     feePane.hidden = activeTab !== "fee";
     trainPane.hidden = activeTab !== "training";
-    if (activeTab === "training") initTraining();
   }
 
   setTab("fee");
@@ -612,7 +606,6 @@ export function mountToolsView(container, deps) {
   return {
     onShow() {
       recordFeature(activeTab);
-      if (activeTab === "training") initTraining();
     },
     setTab,
   };

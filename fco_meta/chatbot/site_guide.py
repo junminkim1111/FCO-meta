@@ -165,6 +165,22 @@ SITE_FEATURES: list[dict[str, Any]] = [
         "keywords": ["세션", "대화 저장", "이전 대화", "대화 기록", "이어하기", "새 대화", "유료", "관리자"],
     },
     {
+        "id": "ai_custom_prompt",
+        "name": "AI 맞춤 지침",
+        "category": "AI",
+        "where": "계정 창 (로그인 후 사이드바 내 이름) → 내 대화 기록 아래 → AI 맞춤 지침",
+        "control_panel": None,
+        "access": "login_required",
+        "access_note": "카카오·구글 로그인 시 무료 이용 가능 (저장 시 안전 검토 적용).",
+        "summary": "로그인 회원이 최대 200자까지 말투·선호 팀컬러·포메이션·강화대 등 개인 지침을 저장하고 메인 챗봇·스쿼드메이커 적용 범위를 각각 선택할 수 있음 (저장 시 안전 검토 적용).",
+        "how_to": [
+            "로그인 후 계정 창을 열어 '내 대화 기록' 아래 AI 맞춤 지침 칸에 원하는 말투나 선호 조건을 200자 이내로 입력.",
+            "하단 체크박스로 메인 챗봇·스쿼드메이커 적용 범위를 각각 고른 뒤 '확인'을 누르면 안전 검토 후 계정에 저장됨.",
+            "입력 칸을 비우고 '확인'을 누르면 저장된 지침이 삭제됨.",
+        ],
+        "keywords": ["맞춤 지침", "커스텀 프롬프트", "시스템 프롬프트", "말투", "반말", "존댓말", "개인 설정", "계정"],
+    },
+    {
         "id": "fee_calculator",
         "name": "이적시장 수수료 계산기",
         "category": "편의 기능",
@@ -322,6 +338,13 @@ def _feature_with_runtime(
         else:
             item["access"] = "admin_only"
             item["access_note"] = "현재 관리자 전용 테스트 중이라 일반 이용자는 사용할 수 없으며, 추후 유료 요금제 전용으로 제공 예정."
+    elif item["id"] == "ai_custom_prompt":
+        if beta_enabled:
+            item["access"] = "login_required"
+            item["access_note"] = "카카오·구글 로그인 시 무료 이용 가능 (저장 시 안전 검토 적용)."
+        else:
+            item["access"] = "free"
+            item["access_note"] = "로그인 기능이 켜진 환경에서 회원 전용으로 제공됩니다."
     return item
 
 

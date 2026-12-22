@@ -1608,6 +1608,18 @@ export function mountSquadMakerView(container, deps) {
       el("div", { class: "input-flow sm-input-flow" }, attachedChipsBox, chatInput), sendBtn),
   );
 
+  const smCpPill = el("button", { type: "button", class: "cp-active-pill", title: "AI 맞춤 지침 수정하기" },
+    el("span", { class: "cp-dot", ariaHidden: "true" }),
+    el("span", { text: "맞춤 지침 적용 중" }),
+  );
+  smCpPill.addEventListener("click", () => window.dispatchEvent(new CustomEvent("fclm:open-account-prompt")));
+  const smCpBar = el("div", { class: "cp-active-bar is-sm", hidden: !(window.__fclmCustomPrompt?.text && window.__fclmCustomPrompt?.squad_maker) }, smCpPill);
+  const syncSmCpBar = (ev) => {
+    const cp = ev?.detail || window.__fclmCustomPrompt;
+    smCpBar.hidden = !(cp?.text && cp?.squad_maker);
+  };
+  window.addEventListener("fclm:custom-prompt", syncSmCpBar);
+
   const chatRing = el("span", { class: "sm-chat-avatar-ring" }, headerEye);
   const chatOverlay = el("div", { class: "sm-chat-overlay", hidden: true, ariaLabel: "스쿼드메이커 AI 채팅" },
     el("div", { class: "sm-chat-head" },
@@ -1616,7 +1628,7 @@ export function mountSquadMakerView(container, deps) {
       chatCloseBtn,
     ),
     chatLogBox,
-    el("div", { class: "sm-chat-bottom" }, composerForm),
+    el("div", { class: "sm-chat-bottom" }, smCpBar, composerForm),
     resetConfirm,
   );
 

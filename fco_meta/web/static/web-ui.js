@@ -1816,6 +1816,7 @@ function reportVisit(path, ref = "") {
 }
 function syncAccountUI() {
   const user = authUser();
+  if (!user) setCustomPromptState({ text: "", main: true, squad_maker: true });
   const label = user ? user.name : "로그인";
   $("account-wrap").hidden = !beta;
   $("account-link").textContent = label;
@@ -1847,9 +1848,123 @@ function askLogin(note = "", checked = false) {
   const stop = $("login-dither").offsetWidth ? mountDither($("login-dither")) : () => {}; // 모바일은 그림 패널이 숨어 있어 안 돌린다
   dialog.addEventListener("close", stop, { once: true });
 }
-// 로그인한 뒤의 계정 창: 이름·이메일·로그인 방식, 오늘 남은 질문·저장된 대화 수, 대화 기록·관리자 페이지, 로그아웃
+// 로그인한 뒤의 계정 창: 이름·이메일·로그인 방식, 오늘 남은 질문·저장된 대화 수, 대화 기록·AI 맞춤 지침·관리자 페이지, 로그아웃
 const PROVIDER_NAME = { google: "Google", kakao: "카카오" };
-function openAccount() {
+let customPromptMax = 200;
+let promptLoadSeq = 0;
+let customPromptState = { text: "", main: true, squad_maker: true };
+function setCustomPromptState(next) {
+  customPromptState = {
+    text: next?.text || "",
+    main: next?.main !== false,
+    squad_maker: next?.squad_maker !== false,
+  };
+  window.__fclmCustomPrompt = customPromptState;
+  const bar = $("chat-cp-bar");
+  if (bar) bar.hidden = !(authUser() && customPromptState.text && customPromptState.main);
+  window.dispatchEvent(new CustomEvent("fclm:custom-prompt", { detail: customPromptState }));
+}
+function syncPromptCount() {
+  const input = $("acc-prompt-input"), count = $("acc-prompt-count");
+  if (input && count) count.textContent = `${input.value.length} / ${customPromptMax}`;
+}
+function setPromptMsg(text = "", kind = "") {
+  const elMsg = $("acc-prompt-msg");
+  if (!elMsg) return;
+  elMsg.textContent = text;
+  elMsg.className = "acc-prompt-msg" + (kind ? ` is-${kind}` : "");
+}
+async function authedFetch(url, opts = {}) {
+  let res = await fetch(url, { ...opts, headers: { ...opts.headers, ...authHeader() } });
+  if (res.status === 401) {
+    const user = await recheckAuth();
+    if (user) res = await fetch(url, { ...opts, headers: { ...opts.headers, ...authHeader() } });
+  }
+  return res;
+}
+async function loadCustomPrompt({ quiet = false } = {}) {
+  const seq = ++promptLoadSeq;
+  const input = $("acc-prompt-input"), mainCb = $("acc-scope-main"), smCb = $("acc-scope-sm"), saveBtn = $("acc-prompt-save");
+  if (!authUser()) {
+    setCustomPromptState({ text: "", main: true, squad_maker: true });
+    return;
+  }
+  if (!quiet && saveBtn) {
+    saveBtn.disabled = true;
+    setPromptMsg("불러오는 중…");
+  }
+  try {
+    const res = await authedFetch("/api/account/custom-prompt");
+    if (seq !== promptLoadSeq) return;
+    if (res.status === 401) {
+      setCustomPromptState({ text: "", main: true, squad_maker: true });
+      if (!quiet) {
+        if ($("account-dialog").open) $("account-dialog").close();
+        askLogin("로그인이 만료됐어요. 다시 로그인해 주세요.");
+      }
+      return;
+    }
+    if (!res.ok) throw new Error("load failed");
+    const d = await res.json();
+    if (seq !== promptLoadSeq) return;
+    if (typeof d.max_length === "number" && d.max_length > 0) {
+      customPromptMax = d.max_length;
+      if (input) input.maxLength = customPromptMax;
+    }
+    const next = { text: d.text || "", main: d.main !== false, squad_maker: d.squad_maker !== false };
+    setCustomPromptState(next);
+    if (input) input.value = next.text;
+    if (mainCb) mainCb.checked = next.main;
+    if (smCb) smCb.checked = next.squad_maker;
+    syncPromptCount();
+    if (!quiet) setPromptMsg("");
+  } catch {
+    if (!quiet && seq === promptLoadSeq) setPromptMsg("맞춤 지침을 불러오지 못했어요.", "err");
+  } finally {
+    if (!quiet && seq === promptLoadSeq && saveBtn) saveBtn.disabled = false;
+  }
+}
+async function saveCustomPrompt() {
+  const input = $("acc-prompt-input"), mainCb = $("acc-scope-main"), smCb = $("acc-scope-sm"), saveBtn = $("acc-prompt-save");
+  if (!input || !mainCb || !smCb || !saveBtn) return;
+  const text = input.value.replace(/\r\n?/g, "\n").trim();
+  const main = mainCb.checked, squad_maker = smCb.checked;
+  saveBtn.disabled = true;
+  const isScopeOnly = !!text && text === customPromptState.text;
+  setPromptMsg(text && !isScopeOnly ? "안전성 검토 중…" : "저장 중…");
+  try {
+    const res = await authedFetch("/api/account/custom-prompt", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, main, squad_maker }),
+    });
+    if (res.status === 401) {
+      setCustomPromptState({ text: "", main: true, squad_maker: true });
+      if ($("account-dialog").open) $("account-dialog").close();
+      askLogin("로그인이 만료됐어요. 다시 로그인해 주세요.");
+      return;
+    }
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setPromptMsg(d.detail || "저장하지 못했어요. 잠시 후 다시 시도해 주세요.", "err");
+      return;
+    }
+    const next = { text: d.text || "", main: d.main !== false, squad_maker: d.squad_maker !== false };
+    setCustomPromptState(next);
+    input.value = next.text;
+    mainCb.checked = next.main;
+    smCb.checked = next.squad_maker;
+    syncPromptCount();
+    if (!input.value) setPromptMsg("맞춤 지침을 비웠어요.", "ok");
+    else if (!mainCb.checked && !smCb.checked) setPromptMsg("저장했어요. (적용 범위가 모두 꺼져 있어 지금은 사용되지 않아요)", "ok");
+    else setPromptMsg("저장했어요. 다음 질문부터 바로 적용돼요.", "ok");
+  } catch {
+    setPromptMsg("네트워크 오류로 저장하지 못했어요.", "err");
+  } finally {
+    saveBtn.disabled = false;
+  }
+}
+function openAccount({ focusPrompt = false } = {}) {
   const dialog = $("account-dialog"), user = authUser();
   if (!user) return askLogin();
   $("acc-name").textContent = user.name;
@@ -1877,7 +1992,14 @@ function openAccount() {
     $("acc-admin-badge").hidden = !d.admin;
     $("acc-admin").hidden = !d.admin;
   }).catch(() => {});
+  loadCustomPrompt();
   if (!dialog.open) dialog.showModal();
+  if (focusPrompt) {
+    requestAnimationFrame(() => {
+      dialog.querySelector(".acc-prompt")?.scrollIntoView({ behavior: "smooth", block: "center" });
+      $("acc-prompt-input")?.focus({ preventScroll: true });
+    });
+  }
 }
 // 하루 질문 수는 한국 시간 자정에 다시 채워진다 → "6시간 뒤 초기화" / "40분 뒤 초기화"
 function untilKstMidnight() {
@@ -1887,6 +2009,12 @@ function untilKstMidnight() {
 $("acc-close").addEventListener("click", () => $("account-dialog").close());
 $("account-dialog").addEventListener("click", (ev) => { if (ev.target === ev.currentTarget) ev.currentTarget.close(); }); // 바깥(배경) 누르면 닫기
 $("acc-logout").addEventListener("click", () => logout());
+$("acc-prompt-input")?.addEventListener("input", () => { syncPromptCount(); setPromptMsg(""); });
+$("acc-scope-main")?.addEventListener("change", () => setPromptMsg(""));
+$("acc-scope-sm")?.addEventListener("change", () => setPromptMsg(""));
+$("acc-prompt-save")?.addEventListener("click", () => saveCustomPrompt());
+$("chat-cp-pill")?.addEventListener("click", () => openAccount({ focusPrompt: true }));
+window.addEventListener("fclm:open-account-prompt", () => openAccount({ focusPrompt: true }));
 $("acc-history").addEventListener("click", () => {
   $("account-dialog").close();
   setNavView("home");
@@ -1903,6 +2031,7 @@ const authReady = initAuth().then((b) => {
   syncAccountUI();
   reportVisit(location.pathname, document.referrer);
   if (b.loginError) askLogin(b.loginError, true); // 로그인 실패 안내 (예전 로그인은 그대로)
+  if (beta && authUser()) loadCustomPrompt({ quiet: true });
   if (beta && !authUser()) { // 로그인 전용 기능의 입구를 보여 준다 (누르면 로그인 창)
     refreshScreenshotMenus();
     $("chat-sess-bar").hidden = false;

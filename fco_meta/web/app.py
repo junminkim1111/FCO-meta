@@ -53,7 +53,15 @@ from ..analytics import (
 )
 from ..analytics.rankers import SQUAD_VALUE_BAND_MAP
 from ..chatbot.llm import BUBBLE_END, LUNA_MODEL, RESET, Cancelled, Recheck, ResearchStep, Thought, ToolCall, ToolResult, describe_error
-from ..chatbot.router import REFUSAL, Route, classify, jev_ready
+from ..chatbot.router import (
+    CUSTOM_PROMPT_MAX_LEN,
+    REFUSAL,
+    Route,
+    classify,
+    jev_ready,
+    normalize_custom_prompt,
+    review_custom_prompt,
+)
 from ..chatbot.rules import RuleBot
 from ..chatbot.tools import MODE_TOOLS, MODES, SQUAD_MAKER_LINEUP_TOOLS, ToolError, Toolbox, _parse_squad_value_range, normalize_formation
 from ..market.money import format_bp
@@ -227,6 +235,7 @@ class Accounts:
         self.per_day, self.closed, self.trial_per_day = per_day, closed, trial_per_day
         self.client, self.now = client, now
         self.cache: OrderedDict[str, tuple[float, tuple[str, frozenset[str]] | None]] = OrderedDict()
+        self.meta_cache: dict[str, dict[str, Any]] = {}
         self.lock = threading.Lock()
 
     @property
@@ -242,13 +251,18 @@ class Accounts:
                 return hit[1]
         headers = {"apikey": self.anon_key, "Authorization": f"Bearer {token}"}
         client = self.client or _http()
+        meta: dict[str, Any] = {}
         try:
             res = client.get(f"{self.url}/auth/v1/user", headers=headers, timeout=5)
             found = None
             if res.status_code == 200:
+                body = res.json()
+                raw_meta = body.get("user_metadata")
+                if isinstance(raw_meta, dict):
+                    meta = dict(raw_meta)
                 rows = client.get(f"{self.url}/rest/v1/user_roles", params={"select": "role"}, headers=headers, timeout=5)
                 rows.raise_for_status()
-                found = (res.json()["id"], frozenset(r["role"] for r in rows.json()))
+                found = (body["id"], frozenset(r["role"] for r in rows.json()))
             elif res.status_code not in (401, 403):
                 res.raise_for_status()
         except Exception:  # Supabase가 안 되면 이번 요청만 손님으로 (캐시하지 않는다)
@@ -256,9 +270,42 @@ class Accounts:
             return None
         with self.lock:
             self.cache[tid] = (self.now() + self.TTL, found)
+            if found is not None:
+                self.meta_cache[tid] = meta
+            else:
+                self.meta_cache.pop(tid, None)
             while len(self.cache) > 2000:
-                self.cache.popitem(last=False)
+                old_tid, _ = self.cache.popitem(last=False)
+                self.meta_cache.pop(old_tid, None)
         return found
+
+    def metadata(self, token: str | None) -> dict[str, Any]:
+        if not token or self.user(token) is None:
+            return {}
+        tid = hashlib.sha256(token.encode()).hexdigest()
+        with self.lock:
+            return dict(self.meta_cache.get(tid) or {})
+
+    def update_metadata(self, token: str, patch: dict[str, Any]) -> dict[str, Any]:
+        acct = self.user(token)
+        if acct is None:
+            raise ValueError("unauthorized")
+        tid = hashlib.sha256(token.encode()).hexdigest()
+        headers = {"apikey": self.anon_key, "Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+        client = self.client or _http()
+        res = client.put(f"{self.url}/auth/v1/user", headers=headers, json={"data": patch}, timeout=5)
+        res.raise_for_status()
+        body = res.json() if getattr(res, "content", b"") else {}
+        with self.lock:
+            if isinstance(body, dict) and isinstance(body.get("user_metadata"), dict):
+                updated = dict(body["user_metadata"])
+            else:
+                updated = {**(self.meta_cache.get(tid) or {}), **patch}
+            self.meta_cache[tid] = updated
+            for k, (_, val) in self.cache.items():
+                if val is not None and val[0] == acct[0]:
+                    self.meta_cache[k] = dict(updated)
+            return dict(updated)
 
 
 VISIT_PATHS = {"/", *SPA_PATHS, "/guide", "/send", "/changelog", "/privacy", *(f"/guide/{t}" for t in GUIDE_TOPICS)}
@@ -1128,6 +1175,12 @@ class RestoreTurn(BaseModel):
     a: str = Field(min_length=1, max_length=8000)
 
 
+class CustomPromptRequest(BaseModel):
+    text: str = Field(default="", max_length=300)
+    main: bool = True
+    squad_maker: bool = True
+
+
 class ChatRequest(BaseModel):
     visible_squad: str | None = Field(default=None, max_length=64)
     view_context: ViewContext | None = None
@@ -1232,10 +1285,52 @@ def create_app(
     squads: OrderedDict[str, tuple[str, dict[str, Any]]] = OrderedDict()  # 답 id → 그 답의 스쿼드 도구 호출 (최근 것만)
     restored = threading.Lock()  # 첫 베타 질문에서 한 번만 오늘 기록으로 키별 카운터를 채운다 (잡은 채로 둠 = 끝)
 
+    CUSTOM_PROMPT_SIG_VER = "v1"
+    prompt_secret = (
+        os.environ.get("PROMPT_SIGN_SECRET")
+        or os.environ.get("VISIT_SALT")
+        or os.environ.get("ADMIN_KEY")
+        or os.environ.get("HF_TOKEN")
+        or os.environ.get("OPENROUTER_API_KEY")
+        or uuid.uuid4().hex
+    )
+    custom_prompt_limit = HourlyLimit(20)
+
+    def _bearer_token(request: Request) -> str | None:
+        auth = request.headers.get("authorization", "")
+        return auth[7:].strip() if auth[:7].lower() == "bearer " else None
+
     def account(request: Request) -> tuple[str, frozenset[str]] | None:
         """(Supabase user id, roles) of a logged-in request, else None."""
-        auth = request.headers.get("authorization", "")
-        return beta.user(auth[7:].strip()) if auth[:7].lower() == "bearer " else None
+        tok = _bearer_token(request)
+        return beta.user(tok) if tok else None
+
+    def _sign_custom_prompt(uid: str, text: str, main: bool, squad_maker: bool) -> str:
+        msg = f"{CUSTOM_PROMPT_SIG_VER}\n{uid}\n{int(main)}\n{int(squad_maker)}\n{text}".encode("utf-8")
+        return hmac.new(prompt_secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()[:32]
+
+    def _read_custom_prompt(request: Request) -> dict[str, Any]:
+        default = {"text": "", "main": True, "squad_maker": True}
+        tok = _bearer_token(request)
+        acct = beta.user(tok) if tok else None
+        if not (tok and acct):
+            return default
+        raw = beta.metadata(tok).get("fclm_custom_prompt")
+        if not isinstance(raw, dict) or raw.get("v") != CUSTOM_PROMPT_SIG_VER:
+            return default
+        text = normalize_custom_prompt(str(raw.get("text") or ""))
+        main = bool(raw.get("main", True))
+        squad_maker = bool(raw.get("squad_maker", True))
+        sig = str(raw.get("sig") or "")
+        if text and len(text) <= CUSTOM_PROMPT_MAX_LEN and hmac.compare_digest(sig, _sign_custom_prompt(acct[0], text, main, squad_maker)):
+            return {"text": text, "main": main, "squad_maker": squad_maker}
+        return default
+
+    def _active_custom_prompt(request: Request, scope: Literal["main", "squad_maker"]) -> str | None:
+        if account(request) is None:
+            return None
+        cp = _read_custom_prompt(request)
+        return cp["text"] if cp["text"] and cp[scope] else None
 
     def from_admin(request: Request) -> bool:
         """관리자 계정(user_roles에 admin)으로 로그인한 요청인지."""
@@ -1432,6 +1527,52 @@ def create_app(
         restore_counts()
         admin = kid == "admin"
         return {"admin": admin, "plan": "admin" if admin else "free", "per_day": beta.per_day, "questions_left": None if admin else max(0, beta.per_day - limit.used(kid))}
+
+    @app.get("/api/account/custom-prompt")
+    def get_custom_prompt(request: Request) -> dict[str, Any]:
+        if account(request) is None:
+            raise HTTPException(status_code=401, detail="로그인이 필요해요.")
+        return {**_read_custom_prompt(request), "max_length": CUSTOM_PROMPT_MAX_LEN}
+
+    @app.put("/api/account/custom-prompt")
+    def put_custom_prompt(req: CustomPromptRequest, request: Request) -> dict[str, Any]:
+        tok = _bearer_token(request)
+        acct = beta.user(tok) if tok else None
+        if not (tok and acct):
+            raise HTTPException(status_code=401, detail="로그인이 필요해요.")
+        uid = acct[0]
+        kid = member_id(request) or uid
+        text = normalize_custom_prompt(req.text)
+        if len(text) > CUSTOM_PROMPT_MAX_LEN:
+            raise HTTPException(status_code=400, detail=f"맞춤 지침은 {CUSTOM_PROMPT_MAX_LEN}자 이하로 입력해 주세요.")
+        if text:
+            existing = _read_custom_prompt(request)
+            if existing["text"] != text:
+                if not custom_prompt_limit.check(kid):
+                    raise HTTPException(status_code=429, detail="저장 요청이 너무 잦아요. 잠시 후 다시 시도해 주세요.")
+                require_jev = backend == "llm" and beta.enabled and os.environ.get("ALLOW_UNREVIEWED_CUSTOM_PROMPT") != "1"
+                try:
+                    rev = review_custom_prompt(_http(), text, require_jev=require_jev)
+                except Exception as exc:
+                    log.warning("custom prompt safety review failed: %s", exc)
+                    raise HTTPException(status_code=503, detail="지침 안전 검토가 잠시 지연되고 있어요. 잠시 후 다시 저장해 주세요.") from None
+                if not rev.safe:
+                    raise HTTPException(status_code=400, detail=rev.reason)
+            payload: dict[str, Any] | None = {
+                "v": CUSTOM_PROMPT_SIG_VER,
+                "text": text,
+                "main": req.main,
+                "squad_maker": req.squad_maker,
+                "sig": _sign_custom_prompt(uid, text, req.main, req.squad_maker),
+            }
+        else:
+            payload = None
+        try:
+            beta.update_metadata(tok, {"fclm_custom_prompt": payload})
+        except Exception as exc:
+            log.warning("failed updating custom prompt metadata: %s", exc)
+            raise HTTPException(status_code=502, detail="설정을 저장하지 못했어요. 잠시 후 다시 시도해 주세요.") from None
+        return {"ok": True, "text": text, "main": req.main, "squad_maker": req.squad_maker, "max_length": CUSTOM_PROMPT_MAX_LEN}
 
     @app.get("/api/beta")
     def beta_status() -> dict[str, Any]:
@@ -2275,6 +2416,7 @@ def create_app(
         session_id = req.session_id or uuid.uuid4().hex
         session = session_for(session_id)
         can_restore = _sessions_enabled_for(request)
+        custom_prompt = _active_custom_prompt(request, "main")
         research_enabled = research_available and session.labs and (is_admin or labs_count(ident) < LABS_PER_DAY)
 
         cancel = threading.Event()  # 연결이 끊기면 _close_on_disconnect가 켠다 → 모델 요청·도구가 다음 줄에서 멈춘다
@@ -2318,8 +2460,10 @@ def create_app(
                 ask, team = session.take(req.message, req.visible_squad, view_context=vc_dict, selected_players=sp_list)
                 if team:
                     entry["team"] = team.mark + team.nickname
+                if custom_prompt:
+                    entry["custom_prompt"] = True
                 first = not session.history  # 대화의 첫 질문만 캐시한다
-                cacheable = not research_enabled and first and req.mode == "auto" and not session.attached and not session.views and not session.unlimited and not vc_dict and not sp_list
+                cacheable = not research_enabled and first and req.mode == "auto" and not session.attached and not session.views and not session.unlimited and not vc_dict and not sp_list and not custom_prompt
                 route_view = " | ".join(part for part in (vc_dict.get("summary") if vc_dict else None, _selected_players_summary(sp_list)) if part) or None
                 route = _jev_route(req.message, session.last, session.attached, route_view)
                 if route and route.blocked:  # 범위 밖·프롬프트 공격 → LLM 없이 거절 문구
@@ -2400,6 +2544,8 @@ def create_app(
                 options["thoughts"] = True  # 관리자 페이지에 남기려고 /trace를 안 켜도 생각을 받는다
                 if research_enabled:
                     options["research_enabled"] = True
+                if custom_prompt:
+                    options["custom_prompt"] = custom_prompt
                 options["cancel"] = cancel
                 keep.add("route", text=why)
                 bot = session.bot(key, make_bot(key, session, visitor=who))
@@ -2935,11 +3081,14 @@ def create_app(
 
         session_id = req.session_id or uuid.uuid4().hex
         session = session_for(session_id, sm_sessions)
+        custom_prompt = _active_custom_prompt(request, "squad_maker")
         cancel = threading.Event()
 
         def sm_events():
             started = time.monotonic()
             entry: dict[str, Any] = {"id": uuid.uuid4().hex[:12], "q": req.message, "session": "sm:" + session_id[:8], "outcome": "cancelled", **log_context}
+            if custom_prompt:
+                entry["custom_prompt"] = True
             keep = _TraceLog()
             try:
                 yield _event(type="start", session_id=session_id)
@@ -2978,7 +3127,8 @@ def create_app(
                     bot.toolbox = sm_tools
                     tokens_before = sum(sum(used.values()) for used in getattr(bot, "billed", {}).values())
                     stream = bot.ask_stream(
-                        ask, thoughts=True, deadline=LONG_DEADLINE, wrap_after=WRAP_UP_AFTER, cancel=cancel, history_question=hist_q
+                        ask, thoughts=True, deadline=LONG_DEADLINE, wrap_after=WRAP_UP_AFTER, cancel=cancel, history_question=hist_q,
+                        custom_prompt=custom_prompt,
                     )
                     try:
                         turn = yield from _relay(stream, False, keep, session, squad_maker_tools=sm_tools)

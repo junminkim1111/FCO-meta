@@ -146,6 +146,12 @@
             <td>이용자가 직접 삭제하거나 회원 탈퇴 시까지</td>
           </tr>
           <tr>
+            <td>AI 맞춤 지침 저장 (회원)</td>
+            <td>메인 챗봇·스쿼드메이커 말투·선호 조건 개인화 및 저장 전 안전 검토</td>
+            <td>이용자가 입력한 AI 맞춤 지침(최대 200자), 적용 범위 설정, 위변조 검증 서명값(Supabase 계정 <code>user_metadata</code> 저장)</td>
+            <td>이용자가 지침을 비우거나 회원 탈퇴 시까지</td>
+          </tr>
+          <tr>
             <td>AI 챗봇 및 스쿼드 스크린샷 복구 이용</td>
             <td>FC온라인 데이터 기반 AI 질의응답, 스쿼드 진단·편집, 업로드 이미지 내 FC온라인 선수·포메이션 인식</td>
             <td>이용자가 입력한 질문 텍스트, 첨부한 구단주명·스쿼드 피드 ID·화면 정보, 업로드한 스쿼드 스크린샷 이미지</td>
@@ -203,7 +209,7 @@
           <tr>
             <td>사이오닉에이아이 주식회사<br>(OpenGateway, <a href="mailto:privacy@sionic.ai">privacy@sionic.ai</a>)</td>
             <td>생성형 AI 모델 호출 중계(API 게이트웨이)</td>
-            <td>이용자가 챗봇에 입력한 질문 텍스트 및 대화 맥락<br><span class="pv-note">요청·응답 본문은 중계만 수행하며 수탁사 정책상 저장 및 모델 학습에 미사용</span></td>
+            <td>이용자가 챗봇에 입력한 질문 텍스트, 대화 맥락 및 AI 맞춤 지침(설정 시)<br><span class="pv-note">요청·응답 본문은 중계만 수행하며 수탁사 정책상 저장 및 모델 학습에 미사용</span></td>
             <td>API 응답 완료 즉시 (과금·장애 대응용 메타데이터 제외)</td>
           </tr>
         </tbody>
@@ -231,16 +237,16 @@
             <td>Supabase, Inc.<br>(<a href="mailto:privacy@supabase.com">privacy@supabase.com</a>)</td>
             <td>미국 등<br><span class="pv-note">(데이터베이스 리전: 대한민국 서울 / ap-northeast-2)</span></td>
             <td>로그인 및 대화 세션 저장·동기화 시 네트워크를 통한 암호화 전송</td>
-            <td>소셜 로그인 계정 정보(UID, 닉네임, 이메일, 프로필 사진), 권한 정보, 저장된 대화 세션 데이터</td>
-            <td>소셜 로그인 인증 처리, 회원 권한 관리, 대화 세션 클라우드 저장 및 기기 간 동기화</td>
+            <td>소셜 로그인 계정 정보(UID, 닉네임, 이메일, 프로필 사진), 권한 정보, 저장된 대화 세션 데이터, AI 맞춤 지침(설정 시)</td>
+            <td>소셜 로그인 인증 처리, 회원 권한 관리, 대화 세션 클라우드 저장 및 기기 간 동기화, AI 맞춤 지침 저장</td>
             <td>회원 탈퇴 또는 이용자의 세션 삭제 시까지</td>
           </tr>
           <tr>
             <td>OpenRouter, Inc.<br>(<a href="mailto:privacy@openrouter.ai">privacy@openrouter.ai</a>)<br><span class="pv-note">호출 모델 제공사: OpenAI, Anthropic, DeepSeek, TypeSafe</span></td>
             <td>미국 등<br><span class="pv-note">(모델 제공사 인프라 소재국)</span></td>
-            <td>AI 챗봇 질문, 질문 분류, <code>/labs</code> 웹 조사, 스쿼드 스크린샷 복구 요청 시 네트워크를 통한 암호화 전송</td>
-            <td>이용자가 입력한 챗봇 질문·대화 맥락, 업로드한 스쿼드 스크린샷 이미지</td>
-            <td>AI 질의응답 생성, 질문 범위 분류, 스쿼드 스크린샷 선수 인식</td>
+            <td>AI 챗봇 질문, 질문 분류, AI 맞춤 지침 안전 검토, <code>/labs</code> 웹 조사, 스쿼드 스크린샷 복구 요청 시 네트워크를 통한 암호화 전송</td>
+            <td>이용자가 입력한 챗봇 질문·대화 맥락, AI 맞춤 지침(설정 시), 업로드한 스쿼드 스크린샷 이미지</td>
+            <td>AI 질의응답 생성, 질문 범위·지침 안전 분류, 스쿼드 스크린샷 선수 인식</td>
             <td>응답 생성 완료 시까지<br><span class="pv-note">(API 정책상 서비스 제공사의 모델 학습 미사용 기준 적용)</span></td>
           </tr>
           <tr>
