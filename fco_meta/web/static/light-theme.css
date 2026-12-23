@@ -9,6 +9,12 @@
   header h1 img { height: 22px; }
   .guide-link { padding-inline: 8px; }
 }
+/* 359px 이하(320·340·350 등): 로고와 오른쪽 두 버튼(로그인·처음이라면?)이 겹치지 않게 조금 더 줄인다 */
+@media (max-width: 359px) {
+  header h1 img { height: 18px; }
+  .guide-link, .mobile-acc { padding-inline: 7px; }
+  .mobile-acc { max-width: 72px; }
+}
 
 :root[data-theme="light"] {
   color-scheme: light;

@@ -179,6 +179,12 @@ function formatManFloor(bp) {
   const jo = Math.floor(man / 1e8), eok = Math.floor((man % 1e8) / 1e4), rest = man % 1e4;
   return [jo && `${jo}조`, eok && `${eok.toLocaleString()}억`, rest && `${rest.toLocaleString()}만`].filter(Boolean).join(" ");
 }
+// 휴대폰 경기장용 짧은 가격: 소수 한 자리까지, 아래는 버린다 (8억 8,500만 → 8.8억, 1조 2,345억 → 1.2조, 1억 미만은 그대로)
+function formatShortFloor(bp) {
+  if (!(bp >= 1e8)) return formatManFloor(bp);
+  const [v, unit] = bp >= 1e12 ? [Math.floor(bp / 1e11) / 10, "조"] : [Math.floor(bp / 1e7) / 10, "억"];
+  return `${v.toLocaleString()}${unit}`;
+}
 
 function slotOvrForGrade(player, slotName, grade) {
   const g = Math.max(1, Math.min(13, Number(grade || player.grade || 8)));
@@ -2755,7 +2761,8 @@ export function mountSquadMakerView(container, deps) {
         const pillVal = showPrice ? formatManFloor(p.price_bp) : dispOvr;
         badge = el("span", { class: "sm-slot-pill" },
           el("b", { class: `pos-${lineCls}`, text: slot.slot }),
-          pillVal != null ? el("span", { text: String(pillVal) }) : null,
+          pillVal != null ? el("span", { class: showPrice ? "sm-pill-long" : "", text: String(pillVal) }) : null,
+          showPrice && pillVal !== "–" ? el("span", { class: "sm-pill-short", text: formatShortFloor(p.price_bp) }) : null,
         );
         const pw = photo(p, { showSalary: true });
         if (showPrice && dispOvr != null) pw.append(el("span", { class: "sm-slot-ovr", text: String(dispOvr) }));

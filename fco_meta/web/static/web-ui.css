@@ -678,6 +678,7 @@
     #chat #chat-examples { display: none !important; } /* 예시 질문은 입력창 회색 글씨로 (첫 화면·.leaving 규칙보다 우선) */
   }
   #chat:has(#log:empty) #chat-title { gap: 8px; margin: 0; justify-content: center; text-align: center; }
+  @media (max-width: 359px) { #chat.has-sessions:has(#log:empty) #chat-title { padding-inline: 36px; } } /* 긴 인사말이 오른쪽 위 세션 버튼 밑으로 들어가지 않게 */
   #chat:has(#log:empty) #chat-title .eyt { --eyt-render-size: clamp(54px, 10vw, 72px); }
   #chat:has(#log:empty) #chat-sub { display: none; }
   #chat { --intro-size: clamp(20px, 4.8vw, 32px); }
@@ -839,6 +840,7 @@
     #squad-panel .pitch { margin-block: auto; }
   }
   #squad-panel .tile .val { white-space: normal; word-break: keep-all; } /* 좁은 화면: 한 줄에 안 들어가면 띄어쓰기에서 줄을 바꾼다 ('188억 / 8,300만') */
+  @container sq-panel (max-width: 440px) { #squad-panel .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } } /* 좁은 칸에서 '4-2-2- / 2'처럼 갈리지 않게 2×2로 */
   /* 금액·급여 숫자 굴리기: 자리마다 0~9 두 바퀴를 세로로 쌓고 위로 밀어 올려 그 숫자에 멈춘다 */
   .roll { display: inline-flex; white-space: pre; } .roll > span { height: 1.2em; line-height: 1.2em; } .roll .digit { overflow: hidden; }
   .roll .digit > span { display: block; transition: transform var(--t, .9s) cubic-bezier(.15, .8, .25, 1); }
@@ -1526,6 +1528,9 @@
 
   /* ══ Unified Single-Panel Views (전적검색 · 편의 기능 · 효율) ═════════════════════ */
   .nav-view { display: flex; flex-direction: column; gap: 16px; }
+  /* section마다 흐림 효과(backdrop-filter)로 쌓임 맥락이 생겨, 안쪽 드롭다운의 z-index가 칸 밖에서는 안 먹는다.
+     열려 있는 동안만 칸을 올려 휴대폰에서 아래 채팅 칸에 목록이 덮여 잘리지 않게 한다 (홈의 #dist-stage와 같은 5) */
+  .nav-view:has(:is(.tr-dropdown, .glide-select__menu, .sv-popover):not([hidden]), .dm.is-open) { z-index: 5; }
   @media (min-width: 861px) {
     .nav-view:not([hidden]) { min-height: calc(100vh - var(--head-h) - 48px); }
   }
@@ -1702,7 +1707,7 @@
   .tr-drop-item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px; border-radius: 8px;
                   background: none; color: var(--text); font-size: 13px; text-align: left; }
   @media (hover: hover) { .tr-drop-item:hover { opacity: 1; background: var(--panel-strong); } }
-  .tr-drop-name { font-weight: 600; flex: 1; }
+  .tr-drop-name { font-weight: 600; flex: 1; word-break: keep-all; } /* 좁은 폭에서 "호날 / 두"처럼 갈리지 않게 */
   .tr-work { display: flex; flex-direction: column; gap: 12px; }
   .tr-empty { display: grid; place-items: center; min-height: 160px; padding: 20px; border: 1.5px dashed var(--faint); border-radius: 12px;
               color: var(--muted); font-size: 13px; text-align: center; }
@@ -1770,7 +1775,7 @@
   .eff-filter-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
   .eff-selects { display: flex; gap: 6px; flex-wrap: wrap; }
   /* 선수·상품 줄: 스쿼드메이커 검색 목록처럼 상자 없이 얇은 선으로 나누고, 올리면 옅은 바탕 */
-  .eff-list-box { display: flex; flex-direction: column; }
+  .eff-list-box { display: flex; flex-direction: column; container-type: inline-size; }
   .eff-rank-row { display: grid; grid-template-columns: 24px 60px minmax(0, 1fr) auto; gap: 14px; align-items: center;
                   width: 100%; padding: 12px 8px; text-align: left; border-radius: 8px; background: none;
                   color: var(--text); border: 0; font-variant-numeric: tabular-nums; transition: background-color .15s; }
@@ -1780,16 +1785,32 @@
   .eff-rank-row .ph { border-radius: 0; border: 0; background: none; align-items: flex-end; }
   .eff-rank-row .ph img { object-fit: contain; object-position: bottom; }
   .eff-rank-row .gr { right: 0; bottom: 0; font-size: 11.5px; line-height: 16px; }
-  @media (max-width: 520px) {
+  /* 목록 폭 기준: 휴대폰뿐 아니라 채팅 칸 옆에서 왼쪽 칸이 좁아진 태블릿·작은 PC(861~1100px)도 이름을 줄바꿈한다 */
+  @container (max-width: 520px) {
     .eff-rank-row { grid-template-columns: 18px 44px minmax(0, 1fr) auto; gap: 10px; padding: 12px 4px; }
     .eff-rank-row .pw, .eff-rank-row .ph { width: 44px; height: 44px; }
     .eff-rank-row .eff-r-name { font-size: 14px; flex-wrap: wrap; row-gap: 2px; white-space: normal; } .eff-rank-row .eff-r-sub { font-size: 12px; white-space: normal; }
-    .eff-r-metrics { min-width: 0; }
+    /* 이름은 시즌 배지 옆 한 줄을 다 쓰고(배지만 한 줄 차지하지 않게), 포지션·OVR은 늘 다음 줄 */
+    .eff-rank-row .eff-r-name > strong { flex: 1 1 0; word-break: keep-all; overflow-wrap: anywhere; }
+    .eff-rank-row .eff-r-name > .stat { flex-basis: 100%; }
+    .eff-rank-row .eff-r-sub { word-break: keep-all; } /* '14만'이 '14 / 만'으로 갈리지 않게 */
+    .eff-rank-row .eff-r-metrics { min-width: 0; }
+  }
+  /* 320px 휴대폰처럼 더 좁으면 수익·배수 칸을 이름 아래 줄로 내려 이름 칸 폭을 확보한다 */
+  @container (max-width: 340px) {
+    .eff-rank-row { grid-template-columns: 18px 44px minmax(0, 1fr); row-gap: 6px; }
+    .eff-rank-row > :is(.rk-num, .pw) { grid-row: span 2; }
+    .eff-rank-row .eff-r-metrics { grid-column: 3; flex-direction: row; align-items: center; justify-content: space-between; }
+  }
+  @media (max-width: 520px) {
     .shop-row summary { grid-template-columns: 18px minmax(0, 1fr) auto; gap: 10px; padding: 14px 4px; }
     .shop-row .shop-thumb { width: 44px; height: 44px; }
   }
   .eff-r-info { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
   .eff-r-name { display: flex; align-items: center; gap: 6px; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* flex 칸에서는 위 말줄임표가 안 먹으니 글자마다 준다. 좁으면 포지션·OVR이 먼저 줄어든다 */
+  .eff-r-name > :is(strong, .stat) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .eff-r-name > .stat { flex: 0 100 auto; } .eff-r-name > img { flex: none; }
   .eff-r-sub { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .eff-r-metrics { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; min-width: 96px; }
   .eff-ev { font-size: 14px; font-weight: 700; }
@@ -2152,8 +2173,10 @@
   @media (min-width: 981px) {
     .sm-left { height: calc(100vh - var(--head-h) - 48px); min-height: 540px; }
     .sm-left > .sm-subview { flex: 1 1 0; min-height: 0; overflow-y: auto; }
-    .sm-left > .sm-squad-view { overflow: visible; }
-    .sm-pitch-wrap { flex: 1 1 0; min-height: 0; container-type: size; }
+    .sm-left > .sm-squad-view { overflow: visible; min-height: auto; }
+    /* 낮은 노트북 화면: 경기장이 이보다 작아지면 선수 카드끼리 겹치므로 최소 높이를 두고, 대신 왼쪽 칸이 늘어나 페이지가 스크롤된다 */
+    .sm-left:has(> .sm-squad-view:not([hidden])) { height: auto; min-height: max(540px, calc(100vh - var(--head-h) - 48px)); }
+    .sm-pitch-wrap { flex: 1 1 0; min-height: 465px; container-type: size; }
     .sm-pitch-wrap > .sm-pitch { width: min(100cqw, 100cqh * 68 / 76); min-width: 0; max-width: none; }
   }
   @media (min-width: 981px) and (max-width: 1480px) { .sm-pitch-wrap { padding-right: 140px; } }
@@ -2264,6 +2287,8 @@
   .sm-slot-pill .pos-fw { color: #f87171; } .sm-slot-pill .pos-mf { color: #4ade80; }
   .sm-slot-pill .pos-df { color: #60a5fa; } .sm-slot-pill .pos-gk { color: #facc15; }
   @media (min-width: 981px) {
+    /* 데스크톱 라벨 12px. 아래 작은 경기장 규칙이 이기도록 여기(앞)에 둔다 */
+    .sm-pitch .sm-slot .sal, .sm-pitch .sm-slot .sm-slot-pill { font-size: 12px; }
     @container (min-height: 700px) and (min-width: 620px) {
       .sm-pitch .sm-slot.is-filled { --sm-inset: 64px; }
       .sm-pitch .sm-slot.is-empty { --sm-inset: 45px; }
@@ -2319,6 +2344,12 @@
     .sm-pitch .sm-slot .sm-slot-pill { font-size: 11px; padding: 0 4px; }
     .sm-pitch .sm-slot .ph { width: 34px; height: 34px; } .sm-pitch .sm-slot .nm { font-size: 12px; } .sm-pitch .sm-slot .nm img { height: 13px; }
   }
+  /* 모바일 화면, 그리고 너비가 모자라 경기장이 최소 크기보다 작은 PC: 가격을 짧게 (8억 8,500만 → 8.8억) */
+  .sm-pill-short { display: none; }
+  @media (max-width: 980px) { .sm-pill-long { display: none; } .sm-pill-short { display: inline; } }
+  @media (min-width: 981px) { @container (max-width: 415px) { .sm-pill-long { display: none; } .sm-pill-short { display: inline; } } }
+  @media (max-width: 480px) { .sm-pitch .sm-slot .sm-slot-pill { font-size: 10px; padding: 0 3px; } } /* 휴대폰: 라벨 조금 작게 */
+  @media (max-width: 359px) { .sm-pitch .sm-slot .sm-slot-pill { font-size: 9px; padding: 0 2px; gap: 2px; } } /* 320px 폰: 옆 라벨과 닿지 않게 */
 
 
   /* 후보 7인 벤치 */
@@ -2442,6 +2473,14 @@
   .sm-vault-info span { font-size: 16px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .sm-vault-acts { display: flex; align-items: center; gap: var(--sm-s2); flex: none; }
   .sm-vault-acts .sm-ins-btn { padding: 14px 26px; font-size: 17px; border-radius: 13px; }
+  /* 좁은 목록(휴대폰 등): 버튼을 아래 줄로 내려 스쿼드 정보가 세로로 쪼개지지 않게 */
+  .sm-vault-list { container-type: inline-size; }
+  @container (max-width: 440px) {
+    .sm-vault-row { flex-wrap: wrap; padding: 16px; }
+    .sm-vault-info { flex: 1 1 100%; }
+    .sm-vault-acts { flex: 1 1 100%; }
+    .sm-vault-acts .sm-ins-btn { flex: 1; padding: 11px 12px; font-size: 15px; }
+  }
 
   /* 선수 상세 모달 */
   dialog.sm-detail-dialog {
@@ -2595,7 +2634,7 @@
   .sm-dt-stars { font-size: 20px; letter-spacing: 2px; color: #facc15; }
   @media (max-width: 720px) {
     .sm-dt-grid { grid-template-columns: 1fr; overflow-y: auto; }
-    .sm-dt-left, .sm-dt-right { overflow: visible; }
+    .sm-dt-left, .sm-dt-right { overflow: visible; min-height: auto; } /* 쌓인 칸이 창 높이에 눌려 서로 겹치지 않게 */
     .sm-dt-left { border-right: 0; }
     .sm-dt-left .sm-cmp-sum { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   }
@@ -2603,7 +2642,7 @@
   .sm-cmp-prof { display: grid; justify-items: start; gap: 3px; min-width: 0; }
   .sm-cmp-prof.r { justify-items: end; text-align: right; }
   .sm-cmp-prof.r .sm-modal-title { flex-direction: row-reverse; }
-  .sm-cmp-meta { font-size: 14.5px; color: var(--muted); }
+  .sm-cmp-meta { font-size: 14.5px; color: var(--muted); word-break: keep-all; }
   .sm-cmp-sels { display: flex; gap: 6px; margin-top: 6px; }
   .sm-cmp-sel { height: 36px; font-size: 15px; }
   .sm-cmp-faces { display: flex; align-items: flex-end; gap: 4px; }
@@ -3278,7 +3317,6 @@
 
   /* 데스크톱 스쿼드메이커: 라벨 12, 보조 정보 13, 소제목 14 */
   @media (min-width: 981px) {
-    .sm-pitch .sm-slot .sal, .sm-pitch .sm-slot .sm-slot-pill,
     .sm-sub-name, .sm-sub-meta, .sm-sub-lbl, .sm-card-pos,
     .sm-pop-hint, .sm-tc-next, .sm-tc-alt, .sm-tc-near-main small, .sm-tc-card-top span,
     .sm-tc-card-eff,
