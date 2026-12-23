@@ -35,7 +35,10 @@ from .tools import MODE_TOOLS, Toolbox, for_model, question_mode, tools_for
 log = logging.getLogger(__name__)
 
 MAX_HISTORY_TURNS = 10  # 이전 질문·답은 최근 이만큼만 모델에 다시 보낸다 (긴 대화의 토큰과 흐려지는 맥락을 막는다)
-MAX_TOOL_ROUNDS = 10  # 이만큼 도구를 부른 뒤에는 도구를 끄고 지금까지의 결과로 답하게 한다
+MAX_TOOL_ROUNDS = 15  # 이만큼 도구를 부른 뒤에는 도구를 끄고 지금까지의 결과로 답하게 한다
+NOTICE_AT_ROUNDS = 10  # 도구 요청이 이만큼 쌓이면 도구 결과에 남은 횟수를 붙인다 (모델이 한도를 모르고 도구를 또 부르다 DSML을 쓰지 않게)
+NOTICE_AT_CALLS = 22  # 호출 수로도 같은 안내 (MAX_TOOL_CALLS 앞)
+DSML = "｜DSML｜"  # DeepSeek 내부 도구 호출 표식 (U+FF5C). 본문에 나오면 도구 호출이 글자로 샌 것
 MAX_TOOL_CALLS = 30  # 한 질문에서 실행하는 도구 호출 상한 (한 번에 여러 개를 부르면 ROUNDS로는 못 막는다. 2026-11-22 운영 최대 23번)
 MAX_EVIDENCE = 4  # Turn.evidence 줄 수
 _SEQUENTIAL_TOOLS = frozenset({"escalate", "edit_squad_maker", "show_team_import", "control_panel"})
@@ -443,6 +446,15 @@ class ToolChat:
                 yield text
                 return Turn(text, calls, "STOP", evidence[:MAX_EVIDENCE])
             capped = not self.unlimited and len(calls) >= MAX_TOOL_CALLS
+            if not self.unlimited and not capped and out and (round_no + 1 >= NOTICE_AT_ROUNDS or len(calls) >= NOTICE_AT_CALLS):
+                rounds_left, calls_left = max(MAX_TOOL_ROUNDS - (round_no + 1), 0), max(MAX_TOOL_CALLS - len(calls), 0)
+                tail = (
+                    f"남은 도구 요청 {rounds_left}번, 남은 도구 호출 {calls_left}개. 이 안에서 조사를 끝내고 답하세요."
+                    if rounds_left and calls_left
+                    else "도구를 더 부를 수 없으니 지금까지 받은 결과로 답하세요."
+                )
+                call_id, text, is_error = out[-1]
+                out[-1] = (call_id, f"{text}\n\n[안내] {tail}", is_error)
             messages += self._tool_results(out)  # 병렬 호출 결과는 한 번에
 
     def _checked(self, messages: list[dict[str, Any]], question: str, text: str, known: list[Any]) -> Generator[Any, None, str]:
@@ -598,7 +610,8 @@ class OpenAIChat(ToolChat):
                             call["function"]["arguments"] += fn.get("arguments") or ""
                         if piece := delta.get("content"):
                             text += piece
-                            yield piece  # 도구를 부르기 전에 쓴 글이면 _ask가 RESET으로 지운다
+                            if DSML not in text:  # 표식이 나온 뒤로는 화면에 보내지 않는다
+                                yield piece  # 도구를 부르기 전에 쓴 글이면 _ask가 RESET으로 지운다
         except httpx.TimeoutException:
             raise AnswerTimeout(f"{self.model} 응답 없음 (상한 {self._deadline:.0f}초)") from None
         finally:
@@ -613,6 +626,8 @@ class OpenAIChat(ToolChat):
             self.tokens.update(reasoning=thought)
         if cached := (usage.get("prompt_tokens_details") or {}).get("cached_tokens"):  # 입력 중 캐시에서 읽은 부분
             self.tokens.update(cached=cached)
+        if DSML in text:  # 집계는 끝났다(기록은 남는다) → 호출부가 혼잡 안내로 처리한다
+            raise RuntimeError(f"{self.model}: 도구 호출을 본문 글자(DSML)로 보냄")
         tool_calls = [calls[i] for i in sorted(calls)]
         uses = []
         for call in tool_calls:

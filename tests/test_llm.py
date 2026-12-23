@@ -698,3 +698,60 @@ def test_parallel_tool_calls_when_thread_safe_and_sequential_fallback(toolbox): 
     )
     turn_plain = ClaudeChat(FakeClient([asked_plain, message(text("완료"))]), toolbox).ask("포메랑 수미 확인")
     assert [n for n, _ in turn_plain.tool_calls] == ["list_formations", "resolve_terms"]
+
+
+def _player_call(i):
+    return {"id": f"c{i}", "type": "function", "function": {"name": "recommend_players", "arguments": f'{{"team_color": "아스널", "role": "DM", "top_n": {i + 1}}}'}}
+
+
+def _last_tool_texts(request):
+    return [m["content"] for m in request["messages"] if m["role"] == "tool"]
+
+
+def test_remaining_tool_budget_is_told_from_the_10th_request(toolbox):  # noqa: F811
+    from fco_meta.chatbot.llm import MAX_TOOL_ROUNDS, NOTICE_AT_ROUNDS, OpenAIChat
+
+    replies = [completion(tool_calls=[_player_call(i)], finish="tool_calls") for i in range(MAX_TOOL_ROUNDS)]
+    http = FakeHttp([*replies, completion("답")])
+    chat = OpenAIChat(http, toolbox, model="m", base_url="https://example.test", api_key="k")
+    _drain(chat.ask_stream("계속"))
+    # requests[n]은 도구 요청 n번의 결과까지 담는다
+    assert all("[안내]" not in _last_tool_texts(http.requests[n])[-1] for n in range(1, NOTICE_AT_ROUNDS))
+    assert "남은 도구 요청 5번" in _last_tool_texts(http.requests[NOTICE_AT_ROUNDS])[-1]
+    assert "남은 도구 요청 1번" in _last_tool_texts(http.requests[MAX_TOOL_ROUNDS - 1])[-1]
+    assert "도구를 더 부를 수 없" in _last_tool_texts(http.requests[MAX_TOOL_ROUNDS])[-1]
+    assert http.requests[MAX_TOOL_ROUNDS]["tool_choice"] == "none"
+
+
+def test_remaining_tool_budget_is_told_when_calls_reach_22_first(toolbox):  # noqa: F811
+    from fco_meta.chatbot.llm import NOTICE_AT_CALLS, OpenAIChat
+
+    http = FakeHttp([completion(tool_calls=[_player_call(i) for i in range(NOTICE_AT_CALLS)], finish="tool_calls"), completion("답")])
+    chat = OpenAIChat(http, toolbox, model="m", base_url="https://example.test", api_key="k")
+    _drain(chat.ask_stream("많이"))
+    texts = _last_tool_texts(http.requests[1])
+    assert "남은 도구 호출 8개" in texts[-1] and all("[안내]" not in t for t in texts[:-1])
+
+
+def test_unlimited_turn_gets_no_tool_budget_notice(toolbox):  # noqa: F811
+    from fco_meta.chatbot.llm import MAX_TOOL_ROUNDS, OpenAIChat
+
+    replies = [completion(tool_calls=[_player_call(i)], finish="tool_calls") for i in range(MAX_TOOL_ROUNDS + 2)]
+    http = FakeHttp([*replies, completion("답")])
+    chat = OpenAIChat(http, toolbox, model="m", base_url="https://example.test", api_key="k")
+    _drain(chat.ask_stream("계속", unlimited=True))
+    assert all("[안내]" not in t for r in http.requests for t in _last_tool_texts(r))
+
+
+def test_dsml_in_the_answer_is_not_shown_and_raises(toolbox):  # noqa: F811
+    from fco_meta.chatbot.llm import OpenAIChat
+
+    http = FakeHttp([completion("<｜DSML｜ calls><｜DSML｜ invoke name=\"recommend_squad\">")])
+    chat = OpenAIChat(http, toolbox, model="m", base_url="https://example.test", api_key="k")
+    shown = []
+    gen = chat.ask_stream("스쿼드")
+    with pytest.raises(RuntimeError, match="DSML"):
+        for ev in gen:
+            shown.append(ev)
+    assert not any(isinstance(s, str) and "DSML" in s for s in shown)
+    assert chat.tokens["output"] == 10  # 집계는 남는다
