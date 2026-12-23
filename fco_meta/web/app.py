@@ -2622,15 +2622,15 @@ def create_app(
     poster_http = httpx.Client(timeout=8)
     poster_cache: OrderedDict[str, bytes | None] = OrderedDict()  # url → PNG (None = 넥슨에 없음)
     poster_lock = threading.Lock()
-    POSTER_CACHE_MAX = 600  # ponytail: 약 30KB × 600 = 18MB 고정 상한, 서버 메모리가 빠듯하면 줄인다
+    POSTER_CACHE_MAX = 600  # ponytail: 사진 약 30KB × 600 + 카드 틀(약 150KB, 시즌 160여 개) ≈ 최대 40MB 고정 상한, 서버 메모리가 빠듯하면 줄인다
 
     @app.get("/api/squad-maker/poster-image/{kind}/{key}")  # 예전 주소 (캐시된 옛 스크립트용)
     @app.get("/api/squad-maker/poster-image/{kind}/{key}.png")  # 아래 데코레이터가 먼저 등록돼야 .png가 key에 섞이지 않는다
     def squad_poster_image(kind: str, key: str) -> Response:
         # Fixed CDN paths keep the exported canvas same-origin.
         common = "https://fco.dn.nexoncdn.co.kr/live/externalAssets/common"
-        if kind == "season" and re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", key):
-            url = f"https://ssl.nexon.com/s2/game/fc/online/obt/externalAssets/new/season/{key}.png"
+        if kind in ("season", "card") and re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", key):  # card: 시즌별 카드 틀 (카드 시안)
+            url = f"https://ssl.nexon.com/s2/game/fc/online/obt/externalAssets/new/{kind}/{key}.png"
         elif kind in ("playersAction", "players", "traits") and re.fullmatch(r"[0-9]{1,10}", key):
             prefix = "trait_icon_" if kind == "traits" else "p"
             url = f"{common}/{kind}/{prefix}{key}.png"

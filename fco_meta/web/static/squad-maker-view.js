@@ -3121,7 +3121,7 @@ export function mountSquadMakerView(container, deps) {
     }
     exportBanner.hidden = true;
     openSquadPoster({
-      snapshot, el, traitIcons: TRAIT_ICON, lineOf: (slot) => POS_LINE[slot] || "mf",
+      snapshot, el, traitIcons: TRAIT_ICON, lineOf: (slot) => POS_LINE[slot] || "mf", formatPrice: formatManFloor, formatValue: formatSquadBp,
       evaluate: () => api("/api/squad-maker/evaluate", {
         method: "POST", headers: { "Content-Type": "application/json", ...betaHeaders() },
         body: JSON.stringify({ ...snapshot, adap: 5 }),

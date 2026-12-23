@@ -3428,6 +3428,24 @@ def test_poster_image_proxy_caches_and_serves_png_urls(client, monkeypatch):
     assert calls == ["p1.png", "p2.png"]
 
 
+def test_poster_image_proxy_serves_season_card_frames(client, monkeypatch):
+    # 카드 시안: 시즌 코드로 넥슨 카드 틀(new/card/)을 받는다
+    urls = []
+    png = b"\x89PNG\r\n\x1a\n" + b"x" * 10
+    real_get = httpx.Client.get
+
+    def fake_get(self, url, **kw):
+        if not str(url).startswith("https://"):
+            return real_get(self, url, **kw)
+        urls.append(url)
+        return httpx.Response(200, content=png, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx.Client, "get", fake_get)
+    assert client.get("/api/squad-maker/poster-image/card/26up.png").content == png
+    assert client.get("/api/squad-maker/poster-image/card/a.b.png").status_code == 404
+    assert urls == ["https://ssl.nexon.com/s2/game/fc/online/obt/externalAssets/new/card/26up.png"]
+
+
 def _enable_unfiltered_snapshot(db):
     as_of = db.conn.execute("SELECT MAX(data_as_of) FROM ranker_snapshot WHERE mode = '1vs1'").fetchone()[0]
     db.conn.execute(
