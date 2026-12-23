@@ -192,28 +192,9 @@ function renderMetaBriefing() {
     if (!data) list.append(el("p", { class: "stat", text: "불러오는 중…" }));
     else if (!data.lines?.length) list.append(el("p", { class: "stat", text: "아직 브리핑이 없어요." }));
     for (const item of data?.lines || []) {
-      const go = el("span", { class: "mb-go", text: "→" });
-      go.setAttribute("aria-hidden", "true");
-      const row = el("button", { type: "button", class: "mb-row" },
+      const row = el("div", { class: "mb-row" },
         el("span", { class: "mb-tag", text: item.tag || "메타" }),
-        el("span", { class: "mb-text", text: item.text || "" }),
-        go);
-      row.addEventListener("click", () => {
-        const act = item.action || {};
-        recordFeature("meta_briefing_click");
-        if ((act.type === "formation" || act.type === "team_color") && act.value) {
-          showSquad(null);
-          showComparison(null);
-          setMetaTab(false);
-          showDistribution(rm, act.type === "formation" ? "formation" : "team", null, null, act.value);
-        } else if (act.type === "chat" && act.prompt) {
-          if (NARROW.matches) document.querySelector(".side")?.scrollIntoView({ behavior: "smooth", block: "start" });
-          const m = $("msg"); // 바로 보내지 않고 입력창에 적어 둔다 (고쳐서 보내게)
-          m.value = act.prompt;
-          m.dispatchEvent(new Event("input"));
-          m.focus({ preventScroll: NARROW.matches });
-        }
-      });
+        el("span", { class: "mb-text", text: item.text || "" }));
       list.append(row);
     }
     return el("div", { class: "mb-group" }, el("h3", { class: "mb-title", text: label }), list);
@@ -2899,13 +2880,9 @@ authReady.then(() => fetch("/api/meta", { headers: { ...adminHeader(), ...authHe
         }
         mainSessions.replaceAll([...merged.values()]);
       }
-      const lastId = mainSessions.getActiveId();
-      const saved = lastId ? mainSessions.get(lastId) : null;
-      if (saved && saved.turns?.length && !$("log").childElementCount && !inflight) {
-        loadSavedSession(saved.id);
-      } else {
-        renderSessionList();
-      }
+      // 새로고침하면 새 대화로 시작한다. 지난 대화는 세션 목록에서 연다.
+      mainSessions.setActiveId(null);
+      renderSessionList();
     }
   })
   .catch(() => {});
@@ -3898,11 +3875,6 @@ else syncNavUrl("home", { push: false });
 window.addEventListener("popstate", () => {
   const target = navFromPath();
   if (target !== activeNav) setNavView(target, { push: false });
-});
-document.querySelector('header h1 a[href="/"]')?.addEventListener("click", (ev) => {
-  if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button !== 0) return;
-  ev.preventDefault();
-  setNavView("home");
 });
 // 첫 화면: 분포·상세 데이터와 글꼴이 다 오면 스켈레톤을 걷고 한 번에 보여 준다 (늦어도 8초 뒤에는 걷는다)
 const firstPaint = Promise.race([Promise.allSettled([loadChart("official"), document.fonts.ready]), new Promise((r) => setTimeout(r, 8000))])
