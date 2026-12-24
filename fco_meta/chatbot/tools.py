@@ -1481,7 +1481,7 @@ _KNOBS = {
                "'신특 있는'처럼 특성을 정하지 않았으면 traits ['아무'] — 하나라도 달린 카드 (특성을 다 나열하지 말 것)",
                "items": {"type": "object", "required": ["traits"], "properties": {
                    "roles": {"type": "array", "items": {"type": "string"}}, "traits": {"type": "array", "items": {"type": "string"}}}}},
-    "spend": {"type": "boolean", "description": "예산(max_total_price)을 주면 비슷한 금액대 랭커들이 총액을 자리마다 나누는 비율에 느슨하게 맞춰, 8강에서 시작해 덜 쓴 자리부터 강화를 올린다 "
+    "spend": {"type": "boolean", "description": "예산(max_total_price, 안 주면 기본 스쿼드 총액)을 비슷한 금액대 랭커들이 자리마다 나누는 비율에 느슨하게 맞춰, 8강에서 시작해 덜 쓴 자리부터 강화를 올린다 "
               "(기본 true, 아끼라고 하면 false). 결과의 lowered·upgraded에 랭커가 주로 쓰는 강화와 달라진 카드"},
 }  # fmt: skip
 _HARD_SQUAD_ARGS = {k: _KNOBS[k] for k in ("exclude", "owned", "min_grade", "min_salary", "min_total_salary", "trait_rules")}
@@ -2912,13 +2912,21 @@ class Toolbox:
         if min_total_salary is None and not slots and "salary" in sq.limits:  # 말하지 않아도 급여를 (상한 − 5) 이상은 채운다
             knobs["min_total_salary"] = max(0, sq.limits["salary"] - SALARY_FILL_GAP)
         budget = "price" in sq.limits
-        moved, base = None, None  # 예산 없이 invest: 기본 스쿼드 총액을 예산으로 삼아 돈을 투자 자리로 옮긴다
-        if knobs.get("invest") and not budget:
-            base, _ = _choose_floored(_pin_includes(sq.slot_options, sq.must), sq.limits, sq.reqs, requested_floor)
-            base = self._raise_salary(sq, base, knobs)
-            if _fits(base, sq.limits, sq.reqs, requested_floor) and all(c["price"] is not None for c in base):
-                moved = sq.limits["price"] = sum(c["price"] or 0 for c in base)
-                budget = True
+        moved, base = None, None  # 예산이 없으면 기본 스쿼드 총액을 예산으로 삼아 투자 자리로 옮기거나 랭커들의 자리별 비율대로 나눈다
+        if not budget and (knobs.get("invest") or (spend is not False and not slots)):
+            whole = sq  # 선수 교체(exclude)로 총액이 달라지면 말하지 않은 자리까지 다시 나뉜다 → 총액은 빼기 전 스쿼드로 잰다
+            if knobs.get("exclude") and not knobs.get("invest") and not sq.picked:
+                keep = {k: v for k, v in knobs.items() if k != "exclude"}
+                whole = self._squad_setup(team_color, formation, strict, None, max_total_salary, None, chemistry, include, knobs=keep, pick=True)
+                whole = sq if isinstance(whole, dict) else whole
+            base, _ = _choose_floored(_pin_includes(whole.slot_options, whole.must), whole.limits, whole.reqs, requested_floor)
+            base = self._raise_salary(whole, base, knobs)
+            if _fits(base, whole.limits, whole.reqs, requested_floor) and all(c["price"] is not None for c in base):
+                sq.limits["price"] = sum(c["price"] or 0 for c in base)
+                if knobs.get("invest") or self._spend_targets(sq):
+                    moved, budget = sq.limits["price"], True
+                else:  # 비율이 아직 수집되지 않았다
+                    del sq.limits["price"]
         if budget:  # 누구를·어느 시즌 카드를 쓸지는 (자리 몫에 맞는 카드 중) 랭커 사용률이, 강화는 예산이 정한다
             sq.slot_options = self._budget_grades(sq.slot_options, knobs)
             for role, options in dict(sq.slot_options).items():
@@ -2936,10 +2944,14 @@ class Toolbox:
         if not loose:  # 랭커 사용 수 하한 안에서 맞췄으면 강화 올리기도 그 카드들 안에서
             sq.slot_options = _card_floor(sq.slot_options)
         if budget and spend is not False:  # 예산이 남으면 그대로 두지 않는다
-            chosen = self._use_leftover(sq, chosen, knobs)
+            chosen = self._use_leftover(sq, chosen, knobs, top=moved is None)  # 금액을 말하지 않았으면 구하기 어려운 12·13강은 쓰지 않는다
         invested = None
         if knobs.get("invest") and budget and spend is not False:  # 짠 뒤에 투자 자리를 한도 안의 더 좋은 카드로 고정하고 나머지를 다시
             sq, chosen, invested = self._invest(sq, base if moved is not None else chosen, knobs)  # 예산 없으면 진짜 기본 스쿼드에서
+        split = moved is not None and not knobs.get("invest")
+        if split:  # 사용자가 말한 예산이 아니니 결과에 예산·남은 금액을 싣지 않는다
+            del sq.limits["price"]
+            budget = False
         out = self._squad_result(sq, chosen)
         if problems := self._squad_problems(sq, chosen, out, knobs if min_total_salary is not None else {**knobs, "min_total_salary": 0}):
             out["problems"] = problems
@@ -2959,8 +2971,11 @@ class Toolbox:
                    for (role, _), c in zip(sq.slot_options, chosen) if c and c.get("top_grade_rankers")]:  # fmt: skip
             out["top_grades"] = {"cards": top, "note": "11강까지 올리고도 예산이 남아, 랭커 스쿼드에 실제로 있는 12·13강으로 올림."
                                                         " 매물이 적을 수 있다고 한 줄로 알릴 것"}
-        if budget:
+        if budget or split:
             out.update(self._grade_changes(sq, chosen))
+        if split:
+            out["split_from_base"] = ("사용자가 금액을 말하지 않아, 랭커가 많이 쓰는 카드로 짠 스쿼드의 총액을 랭커들이 자리마다 나누는 비율에 느슨하게 맞춤"
+                                      " (강화도 거기에 맞춘 추천 강화). 답에 예산·남은 금액을 쓰지 말 것")  # fmt: skip
         if gaps := self._salary_vs_rankers(sq, chosen):
             out["salary_vs_rankers"] = gaps
         if loose and (rare := [f"{c['entry']['name']} {(c['card']['season'] or '').split(' (')[0]}" for c in chosen
@@ -3223,13 +3238,14 @@ class Toolbox:
         """Whether a card at this price takes too much of the budget for its slot (never in a slot the user invests in)."""
         return role in sq.targets and role not in knobs.get("invest", ()) and price > sq.targets[role] * sq.slack
 
-    def _use_leftover(self, sq: _Squad, chosen: list[dict[str, Any] | None], knobs: dict[str, Any]) -> list[dict[str, Any] | None]:
-        """Leftover budget → higher grades, then better cards, then 12·13강: within the rankers' shares first, then without."""
+    def _use_leftover(self, sq: _Squad, chosen: list[dict[str, Any] | None], knobs: dict[str, Any], *, top: bool = True) -> list[dict[str, Any] | None]:
+        """Leftover budget → higher grades, then better cards, then 12·13강 (top): within the rankers' shares first, then without."""
         for slack in (sq.slack, float("inf")) if sq.targets else (sq.slack,):
             now = replace(sq, slack=slack)
             chosen = self._spend(now, chosen, knobs)
             chosen = self._better_cards(now, chosen, knobs)  # 다 11강인데도 남으면 더 좋은 카드로
-            chosen = self._top_grades(now, chosen, knobs)  # 그래도 남으면 12·13강
+            if top:
+                chosen = self._top_grades(now, chosen, knobs)  # 그래도 남으면 12·13강
         return chosen
 
     def _spend(self, sq: _Squad, chosen: list[dict[str, Any] | None], knobs: dict[str, Any]) -> list[dict[str, Any] | None]:

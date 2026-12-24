@@ -1233,7 +1233,43 @@ def test_recommend_squad_uses_the_shares_only_with_a_budget_to_spend(toolbox, mo
     args = {"team_color": "아스널", "formation": "4-2-3-1"}
     for extra in ({"max_total_price": 11_000_000_000}, {"max_total_price": 11_000_000_000, "spend": False}, {}):
         run(toolbox, "recommend_squad", {**args, **extra})
-    assert seen[0] and all(v == pytest.approx(1_000_000_000) for v in seen[0].values()) and seen[1:] == [{}, {}]
+    assert seen[0] and all(v == pytest.approx(1_000_000_000) for v in seen[0].values()) and seen[1:] == [{}, {}]  # 시세를 모르는 카드가 있으면 기준 총액도 없다
+
+
+def test_without_a_budget_the_usual_total_is_split_by_the_shares(toolbox, monkeypatch):  # noqa: F811
+    """금액을 말하지 않으면 볼란치 두 장에 37%가 쏠리던 문제. 총액은 비슷하게 두고 자리별로만 나눈다."""
+    from fco_meta.chatbot import tools
+    from fco_meta.market.roles import ROLES
+
+    conn, eok = toolbox.conn, 100_000_000
+    conn.execute("DELETE FROM card_price")
+    for (sp,) in conn.execute("SELECT DISTINCT sp_id FROM usage_stats").fetchall():
+        conn.executemany("INSERT INTO card_price (spid, grade, price, fetched_at) VALUES (?, ?, ?, 'x')", [(sp, g, g * eok) for g in range(1, 14)])
+    seen, original = [], Toolbox._share_options
+    monkeypatch.setattr(Toolbox, "_share_options", lambda self, sq, knobs: seen.append((sq.limits.get("price"), sq.targets)) or original(self, sq, knobs))
+    args = {"team_color": "아스널", "formation": "4-2-3-1"}
+
+    usual = run(toolbox, "recommend_squad", args)
+    assert seen.pop() == (None, {}) and "split_from_base" not in usual  # 비율이 아직 수집되지 않았으면 전과 같다
+
+    monkeypatch.setattr(tools, "spend_shares", lambda conn, total, mode: dict.fromkeys(ROLES, 0.1))
+    tb = Toolbox(conn)  # 앞 결과가 캐시되지 않은 새 도구
+    r = run(tb, "recommend_squad", args)
+    total, targets = seen.pop()
+    assert total == usual["total_price_bp"] == pytest.approx(11 * next(iter(targets.values()))) and r["total_price_bp"] <= total
+    assert "쓰지 말 것" in r["split_from_base"] and r["budget"]["max_total_price"] is None and r["leftover"]["price"] is None  # 말하지 않은 예산은 싣지 않는다
+    assert "not_raised" not in r["budget"]
+    top = []
+    monkeypatch.setattr(Toolbox, "_top_grades", lambda self, sq, chosen, knobs: top.append(1) or chosen)
+    run(Toolbox(conn), "recommend_squad", args)
+    assert not top and seen.pop()[1]  # 구하기 어려운 12·13강은 금액을 말했을 때만
+    run(Toolbox(conn), "recommend_squad", {**args, "max_total_price": "55억"})
+    assert top and seen.pop()[1]
+
+    again = run(tb, "recommend_squad", {**args, "exclude": ["볼란치L"]})
+    assert seen.pop()[0] == total and "볼란치L" not in [p["player"] for p in again["lineup"]]  # 한 명을 빼도 나머지 자리의 몫은 그대로
+    for extra in ({"spend": False}, {"slots": ["DM", "DM"]}):  # 아끼라고 했거나 몇 자리만 짤 때는 나누지 않는다
+        assert "split_from_base" not in run(tb, "recommend_squad", {**args, **extra}) and seen.pop() == (None, {})
 
 
 def test_leftover_goes_to_slots_below_the_ranker_share_first(toolbox):  # noqa: F811
