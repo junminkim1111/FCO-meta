@@ -9,12 +9,18 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from ..market.roles import ROLES
+from ..market.storage import ensure_market_schema
 from ..pipeline.store import PipelineStore
 from ..storage import unfiltered_coverage
 
 ALL_FORMATIONS = "*"  # 팀컬러 전체 (표본이 적을 때 폴백)
 ALL_RANKERS = 0  # team_color_id 0 = 팀컬러 무관 전체 랭커 (필터 없이 수집한 상위 N위 범위만)
 MIN_SAMPLE = 10
+# 랭커가 총액을 자리마다 나누는 비율(spend_share)의 금액대 시작값: 자주 말하는 예산(10·20·50·100·300·1000억)이 구간 가운데쯤 오게
+SPEND_BANDS = (0, 1_500_000_000, 3_500_000_000, 7_000_000_000, 17_000_000_000, 55_000_000_000)
+SPEND_MIN_SQUADS = 30  # 이보다 적은 칸은 전체 금액대 평균을 쓴다
+# 비슷한 자리는 묶어서 센다: LW·RW는 쓰는 포메이션이 적어, 따로 세면 금액대마다 몇십 명에게 맞춰진다. 없는 역할은 그대로 한 묶음
+SPEND_GROUP = {**dict.fromkeys(("RB", "LB", "RWB", "LWB"), "FB"), **dict.fromkeys(("RW", "LW", "RM", "LM", "RAM", "LAM"), "WING"), "CF": "ST"}
 
 SCHEMA = """
 -- 집계 단위 = 스냅샷 × 팀컬러 × 포메이션('*' = 전체) × strict
@@ -61,6 +67,17 @@ CREATE INDEX IF NOT EXISTS idx_usage_popular
 CREATE INDEX IF NOT EXISTS idx_usage_pid
     ON usage_stats (pid, mode, team_color_id, formation, data_as_of)
     WHERE strict = 0;
+
+-- 랭커 스쿼드에서 그 자리 카드 한 장이 총액에서 차지하는 비중 (모드마다 최신 스냅샷 것만)
+CREATE TABLE IF NOT EXISTS spend_share (
+    mode        TEXT NOT NULL,
+    min_total   INTEGER NOT NULL,   -- 금액대 시작 (BP, SPEND_BANDS)
+    role_group  TEXT NOT NULL,      -- SPEND_GROUP
+    share       REAL NOT NULL,      -- 0~1
+    squads      INTEGER NOT NULL,   -- 이 칸의 스쿼드 수 (SPEND_MIN_SQUADS보다 적으면 share는 전체 금액대 평균)
+    data_as_of  TEXT NOT NULL,
+    PRIMARY KEY (mode, min_total, role_group)
+);
 """
 
 # 팀컬러 조건: 0이면 필터 없는 수집이 덮은 순위(1..:covered) 전체, 아니면 소속(ranker_team_color)
@@ -222,6 +239,61 @@ class UsageStore:
             for strict in (False, True):
                 done.append(((as_of, mode, tc, formation, strict), self.build(as_of, mode, tc, formation, strict)))
         return done
+
+    def build_spend_shares(self) -> int:
+        """(Re)compute spend_share from each mode's latest snapshot, over squads whose 11 starters all have a price.
+        A mode with too few such squads keeps its earlier rows. Returns the rows written. Run it after the price refresh."""
+        ensure_market_schema(self.conn)
+        written = 0
+        for mode, as_of in self.conn.execute("SELECT mode, MAX(data_as_of) FROM ranker_squad GROUP BY mode").fetchall():
+            squads: dict[int, list[tuple[str, int | None]]] = defaultdict(list)
+            for rank, position, price in self.conn.execute(
+                "SELECT q.rank, p.sp_position, l.price FROM ranker_squad q"
+                " JOIN match_player p ON p.match_id = q.match_id AND p.ouid = q.ouid AND p.starter = 1"
+                " LEFT JOIN card_price_latest l ON l.spid = p.sp_id AND l.grade = MAX(COALESCE(p.sp_grade, 1), 1)"
+                " WHERE q.data_as_of = ? AND q.mode = ? AND q.match_order = 0 AND q.accepted = 1",
+                (as_of, mode),
+            ):
+                role = _POSITION_ROLE.get(position)
+                squads[rank].append((SPEND_GROUP.get(role, role), price))
+            cells: dict[tuple[int | None, str], list[float]] = defaultdict(list)  # (금액대, 묶음), 금액대 None = 전체
+            for cards in squads.values():
+                if len(cards) != 11 or not all(group and price for group, price in cards):
+                    continue
+                total = sum(price for _, price in cards)
+                band = max(b for b in SPEND_BANDS if b <= total)
+                for group in {g for g, _ in cards}:
+                    prices = [p for g, p in cards if g == group]
+                    share = sum(prices) / len(prices) / total
+                    cells[(band, group)].append(share)
+                    cells[(None, group)].append(share)
+            groups = [g for (band, g), shares in cells.items() if band is None and len(shares) >= SPEND_MIN_SQUADS]
+            if not groups:
+                continue
+            rows = []
+            for band in SPEND_BANDS:
+                for group in groups:
+                    own = cells.get((band, group), [])
+                    used = own if len(own) >= SPEND_MIN_SQUADS else cells[(None, group)]
+                    rows.append((mode, band, group, sum(used) / len(used), len(own), as_of))
+            self.conn.execute("DELETE FROM spend_share WHERE mode = ?", (mode,))
+            self.conn.executemany("INSERT INTO spend_share VALUES (?, ?, ?, ?, ?, ?)", rows)
+            written += len(rows)
+        self.conn.commit()
+        return written
+
+
+def spend_shares(conn: sqlite3.Connection, total: int, mode: str = "1vs1") -> dict[str, float]:
+    """role → the share of a squad worth `total` that rankers put into one card there ({} before it is collected)."""
+    try:
+        shares = dict(conn.execute(
+            "SELECT role_group, share FROM spend_share WHERE mode = :mode AND min_total ="
+            " (SELECT MAX(min_total) FROM spend_share WHERE mode = :mode AND min_total <= :total)",
+            {"mode": mode, "total": total},
+        ).fetchall())  # fmt: skip
+    except sqlite3.OperationalError:  # 이 표가 생기기 전에 만든 DB를 읽기 전용으로 연 경우
+        return {}
+    return {role: shares[g] for role in ROLES if (g := SPEND_GROUP.get(role, role)) in shares}
 
 
 @dataclass(frozen=True)

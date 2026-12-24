@@ -755,3 +755,15 @@ def test_dsml_in_the_answer_is_not_shown_and_raises(toolbox):  # noqa: F811
             shown.append(ev)
     assert not any(isinstance(s, str) and "DSML" in s for s in shown)
     assert chat.tokens["output"] == 10  # 집계는 남는다
+
+
+def test_definitions_are_sent_once_per_question():
+    from fco_meta.chatbot.llm import _new_definitions
+
+    defined = set()
+    first = {"rows": [1], "definitions": {"usage_rate": "비율", "sort": "가격순"}}
+    assert _new_definitions(first, defined) == first
+    assert _new_definitions({"rows": [2], "definitions": {"usage_rate": "비율"}}, defined) == {"rows": [2]}  # 이미 보낸 설명
+    # 뜻이 다르거나 새로 생긴 설명은 다시 보낸다
+    assert _new_definitions({"definitions": {"usage_rate": "다른 뜻", "sort": "가격순"}}, defined) == {"definitions": {"usage_rate": "다른 뜻"}}
+    assert first["definitions"] == {"usage_rate": "비율", "sort": "가격순"}  # 화면·수치 검사가 쓰는 원본은 그대로

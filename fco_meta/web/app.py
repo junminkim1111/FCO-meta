@@ -63,7 +63,7 @@ from ..chatbot.router import (
     review_custom_prompt,
 )
 from ..chatbot.rules import RuleBot
-from ..chatbot.tools import MODE_TOOLS, MODES, SQUAD_MAKER_LINEUP_TOOLS, ToolError, Toolbox, _parse_squad_value_range, normalize_formation
+from ..chatbot.tools import MODE_TOOLS, MODES, SQUAD_MAKER_LINEUP_TOOLS, ToolError, Toolbox, _parse_squad_value_range, normalize_formation, runs_without_db
 from ..market.money import format_bp
 from ..pipeline.formation import DEFAULT_TABLE_PATH
 from ..pipeline.ranker_stats import ensure_ranker_stats_schema
@@ -83,13 +83,16 @@ from .squad_maker import (
     format_attached_for_squad_maker,
     format_squad_state_for_model,
     hydrate_card_details,
+    keep_other_starters,
     materialize_card,
     normalize_squad_state,
+    price_note,
     search_datacenter_live,
     search_squad_maker_cards,
     squad_maker_card_detail,
     squad_maker_meta,
     squad_state_from_view,
+    swap_context,
 )
 from .team import MANAGER_MATCH_TYPE, SUB, Team, TeamNotFound, fetch_feed, fetch_team
 from ..cloud import push_shop_files
@@ -3279,7 +3282,7 @@ class _LockedTools:
     def run(self, name: str, tool_input: dict[str, Any]) -> tuple[str, bool]:
         if name == "get_player_detail":
             return self.toolbox.run(name, tool_input, detail_db_lock=self._db_lock)
-        if name in ("search_players", "get_card_reviews") or tool_input.get("category") == "훈련코치·특성":  # 데이터센터 HTTP 조회만 사용한다.
+        if runs_without_db(name, tool_input):
             return self.toolbox.run(name, tool_input)
         with self._db_lock():
             return self.toolbox.run(name, tool_input)
@@ -3762,6 +3765,7 @@ class _SquadMakerTools(_LockedTools):
         self.turn_updates: list[dict[str, Any]] = []
         self.turn_imports: list[dict[str, Any]] = []  # show_team_import가 띄울 가져오기 카드
         self.turn_choices: list[dict[str, Any]] = []  # show_choice_card가 띄울 선택 카드
+        self.offered: set[int] = set()  # 이번 질문에서 추천한 카드 (모델은 sp_id를 못 보고 이름으로 배치한다)
 
     _db_lock = _SessionTools._db_lock
 
@@ -3850,6 +3854,8 @@ class _SquadMakerTools(_LockedTools):
                 tool_input,
                 live_cache=self.live_cache,
                 db_lock=self.lock,
+                slots=self.state["slots"],
+                offered=self.offered,
             )
             with self._db_lock():
                 new_state, chips, err = apply_squad_edit(
@@ -3857,13 +3863,16 @@ class _SquadMakerTools(_LockedTools):
                     self.state,
                     tool_input,
                     live_cache=self.live_cache,
+                    offered=self.offered,
                 )
             if err:
                 return json.dumps({"error": err}, ensure_ascii=False), True
+            note = price_note(self.state, new_state)
             self.state = new_state
             self.turn_updates.append({"squad": self.state, "summary": chips})
             return json.dumps({
                 "ok": True,
+                **({"price_note": note} if note else {}),
                 "changes": chips,
                 "formation": self.state["formation"],
                 "totals": self.state["totals"],
@@ -3871,15 +3880,25 @@ class _SquadMakerTools(_LockedTools):
 
         if self.state.get("mode") == "manager" and name in MODE_TOOLS and "mode" not in tool_input:
             tool_input = {**tool_input, "mode": "manager"}
+        if name == "recommend_players":
+            tool_input = dict(tool_input)
+            slot, change = tool_input.pop("replace_slot", None), tool_input.pop("price_change", None)
+            if swap := swap_context(self.state, slot, change):
+                tool_input["swap"] = swap
         if name in SQUAD_MAKER_LINEUP_TOOLS:
             tool_input = dict(tool_input)
             apply_to_canvas = tool_input.pop("apply_to_canvas", False) is True
+            args = keep_other_starters(self.state, tool_input) if name == "recommend_squad" else tool_input
             if not apply_to_canvas:
-                return super().run(name, tool_input)
-        content, is_error = super().run(name, tool_input)
+                return super().run(name, args)
+            content, is_error = super().run(name, args)
+        else:
+            content, is_error = super().run(name, tool_input)
         if is_error:
             return content, is_error
 
+        if name == "recommend_players":
+            self.offered.update(c["sp_id"] for p in json.loads(content)["players"] for c in p["cards"])
         if name in ("recommend_squad", "check_squad"):
             result = json.loads(content)
             lineup = result.get("lineup")

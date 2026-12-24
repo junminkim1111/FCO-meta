@@ -198,6 +198,16 @@ class Reply:
     message: dict[str, Any]  # 이 응답을 다음 요청에 그대로 붙일 assistant 메시지
 
 
+def _new_definitions(result: Any, defined: set[tuple[str, str]]) -> Any:
+    """The result without the definitions the model already got this question (every later request resends them all)."""
+    if not isinstance(result, dict) or not isinstance(result.get("definitions"), dict):
+        return result
+    new = {k: v for k, v in result["definitions"].items() if (k, str(v)) not in defined}
+    defined.update((k, str(v)) for k, v in new.items())
+    rest = {k: v for k, v in result.items() if k != "definitions"}
+    return {**rest, "definitions": new} if new else rest
+
+
 class ToolChat:
     """Provider-neutral turn loop. Earlier turns are resent as question and answer text only (no tool results)."""
 
@@ -297,6 +307,7 @@ class ToolChat:
         pending_squad = False
         nudged = False  # 검사 없이 답한 스쿼드를 이미 돌려보냈는가
         capped = False  # 도구 호출 상한에 닿으면 다음 번은 도구 없이 답만
+        defined: set[tuple[str, str]] = set()  # 이번 질문에서 모델에 이미 보낸 용어 설명 (definitions)
         for round_no in count():
             self._check_cancel()
             if self._wrap_at is not None and self.now() >= self._wrap_at:
@@ -367,7 +378,8 @@ class ToolChat:
                 nonlocal pending_squad
                 pending_squad = unchecked_squad(pending_squad, name, result, is_error)
                 fmt_started = time.perf_counter()
-                formatted = json.dumps(result.get("error") if is_error else for_model(name, result), ensure_ascii=False)
+                shown = result.get("error") if is_error else _new_definitions(for_model(name, result), defined)
+                formatted = json.dumps(shown, ensure_ascii=False)
                 preview = formatted if len(formatted) <= TRACE_PREVIEW else formatted[:TRACE_PREVIEW] + "…"
                 ev = ToolResult(
                     name, not is_error, preview, result,

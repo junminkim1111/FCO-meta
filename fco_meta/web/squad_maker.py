@@ -9,7 +9,7 @@ import re
 import sqlite3
 import statistics
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from contextlib import nullcontext
 from copy import deepcopy
 from functools import lru_cache
@@ -19,11 +19,12 @@ from typing import Any
 from ..analytics.query import card_name as _card_name
 from ..analytics.training import OVR_INCREASE_VALUE, POSITION_ALIASES
 from ..chatbot import player_search
-from ..chatbot.tools import NEW_TRAITS, PREFER_FAMILIES, SALARY_CAP, _name_hit, _typo_close, normalize_formation
+from ..chatbot.tools import NEW_TRAITS, PREFER_FAMILIES, SALARY_CAP, _name_exact, _name_hit, _typo_close, normalize_formation, swap_range
 from ..crawler import teamcolor_info
 from ..crawler.teamcolors import season_matches
 from ..market.money import format_bp, parse_bp
 from ..market.parser import ParseError, parse_player_list
+from ..market.roles import resolve_roles
 from .card_cache import (
     LINE_POSITIONS,
     LiveCardCache,
@@ -519,6 +520,8 @@ def _expand_season_keys(season_q: str) -> set[str]:
         keys.add("evo25fsl")
     elif raw in ("e25hr", "ehr", "evo25hr"):
         keys.add("evo25hr")
+    elif "제한" in raw:  # ICON TM(제한)은 ICON TM과 다른 카드
+        keys.update({"icontm(제한)", "icontmb"})
     elif raw in ("tm", "icontm", "모먼트", "더모먼트"):
         keys.update({"icontm", "tm"})
     elif raw in ("아이콘", "icon"):
@@ -2164,7 +2167,7 @@ def apply_partial_lineup(
             or _pick_default_grade(card_info)
         )
         tpl = work["slots"][target_idx]
-        _clear_duplicate_pid(work["slots"], work["subs"], int(card_info["pid"]), keep_starter_idx=target_idx)
+        removed = _clear_duplicate_pid(work["slots"], work["subs"], int(card_info["pid"]), keep_starter_idx=target_idx)
         prev = tpl.get("player")
         mat = materialize_card(card_info, grade=int(grade), slot_pos=tpl["slot"], code=tpl["code"])
         tpl["player"] = mat
@@ -2175,13 +2178,14 @@ def apply_partial_lineup(
             if prev
             else f"{tpl['slot']} ← {ss}{mat['name']} +{mat['grade']}"
         )
+        chips += removed
 
     if not chips:
         return work, []
     return _recompute_work(conn, work), chips
 
 
-def _resolve_slot_index(slots: list[dict[str, Any]], slot_ref: Any, *, prefer_empty: bool = False) -> int | None:
+def _resolve_slot_index(slots: Sequence[dict[str, Any]], slot_ref: Any, *, prefer_empty: bool = False) -> int | None:
     if slot_ref is None:
         return None
     if isinstance(slot_ref, int):
@@ -2218,8 +2222,64 @@ def _resolve_slot_index(slots: list[dict[str, Any]], slot_ref: Any, *, prefer_em
     return None
 
 
+def _slot_name(slots: Sequence[dict[str, Any]], slot_ref: Any) -> str | None:
+    idx = _resolve_slot_index(slots, slot_ref)
+    return None if idx is None else slots[idx]["slot"]
+
+
 def s_has_player(slot_obj: dict[str, Any]) -> bool:
     return bool(slot_obj.get("player"))
+
+
+def keep_other_starters(state: dict[str, Any], tool_input: dict[str, Any]) -> dict[str, Any]:
+    """recommend_squad(slots=…) arguments that also exclude the canvas starters of other roles: taking one of them
+    for these slots would leave a hole where he plays. Players the user asked to include stay allowed."""
+    slots = tool_input.get("slots")
+    roles = resolve_roles(slots if isinstance(slots, str) else ",".join(map(str, slots or ())))
+    if not roles:
+        return tool_input
+    asked = "".join(json.dumps(tool_input.get("include") or "", ensure_ascii=False).split())
+    names = [s["player"]["name"] for s in state.get("slots") or [] if s.get("player") and ROLE_OF.get(s["code"]) not in roles]
+    exclude = tool_input.get("exclude") or []
+    exclude = exclude.split(",") if isinstance(exclude, str) else list(exclude)
+    return {**tool_input, "exclude": exclude + [n for n in names if "".join(n.split()) not in asked]}
+
+
+def swap_context(state: dict[str, Any], slot_ref: Any, change: str | None) -> dict[str, Any] | None:
+    """The canvas card that `recommend_players` should replace, for its price range. None for an empty slot or a squad without prices."""
+    slots = state.get("slots") or []
+    idx = _resolve_slot_index(slots, slot_ref)
+    out = slots[idx].get("player") if idx is not None else None
+    total = (state.get("totals") or {}).get("starter_price_bp")
+    if not out or not total:
+        return None
+    change = change if change in ("upgrade", "cheaper") else "similar"
+    return {
+        "role": ROLE_OF[slots[idx]["code"]], "player": out["name"], "sp_id": int(out["sp_id"]), "price": out.get("price_bp") or 0,
+        "total": total, "change": change,
+        # 업그레이드는 같은 선수의 다른 시즌 카드도 답이 된다
+        "exclude": {int(s["player"]["pid"]) for i, s in enumerate(slots) if s.get("player") and not (change == "upgrade" and i == idx)},
+    }
+
+
+def price_note(before: dict[str, Any], after: dict[str, Any]) -> str | None:
+    """What the model must tell the user when a new starter costs far from the one it replaced (outside `swap_range`)."""
+    total = (before.get("totals") or {}).get("starter_price_bp")
+    if not total or before["formation"] != after["formation"]:
+        return None
+    had = {s["player"]["sp_id"] for s in (*before["slots"], *(before.get("subs") or [])) if s.get("player")}
+    moved = []
+    for old_slot, slot in zip(before["slots"], after["slots"]):
+        old, new = old_slot.get("player"), slot.get("player")
+        if not old or not new or new["sp_id"] in had or not (was := old.get("price_bp")) or not (now := new.get("price_bp")):
+            continue
+        low, high = swap_range(ROLE_OF[slot["code"]], was, total)
+        if not low <= now <= high and abs(now - was) >= total / 100:  # 총액의 1%도 안 되는 차이는 넘긴다
+            moved.append(f"{slot['slot']} {format_bp(was)} → {format_bp(now)}")
+    if not moved:
+        return None
+    return (f"카드 값이 크게 달라짐: {', '.join(moved)}. 답에 이 자리의 값이 얼마에서 얼마로 바뀌었는지 꼭 쓰고, "
+            "비슷한 값의 카드가 없거나 쓰는 랭커가 적어서 고른 것이면 그 이유도 쓸 것")
 
 
 def _find_card_for_edit(
@@ -2228,8 +2288,12 @@ def _find_card_for_edit(
     sp_id: int | None = None,
     player_name: str | None = None,
     season: str | None = None,
+    slot: str | None = None,
+    offered: Collection[int] = (),
     live_cache: LiveCardCache | None = None,
 ) -> tuple[dict[str, Any] | None, str | None]:
+    """The card meant by a name and season. When several players match ("마르티네스"): one of the cards just `offered`
+    to the user first, then the closest name, then the best in `slot` (a goalkeeper must not land at LCB)."""
     if sp_id is not None:
         cards = enrich_cards(conn, [int(sp_id)], live_cache=live_cache)
         if int(sp_id) in cards:
@@ -2317,15 +2381,23 @@ def _find_card_for_edit(
     if rows:
         low_name = name_q.lower()
         rank_compact = re.sub(r"\s+", "", low_name)
+        pos = POSITION_ALIASES.get(slot or "", slot or "")
+        several = pos and len({r[0] % 1_000_000 for r in rows}) > 1
+        cards = enrich_cards(conn, [r[0] for r in rows], live_cache=live_cache) if several else {}
 
-        def _rank(r: tuple[int, str, int | None, str | None, str | None, int | None, int | None]) -> tuple[int, int, int, int]:
+        def _slot_ovr(sp: int, ovr: int) -> int:
+            positions = (cards.get(sp) or {}).get("positions")
+            return positions.get(pos, 0) if positions else ovr  # 상세 미수집 카드는 자리를 몰라 대표 OVR로
+
+        def _rank(r: tuple[int, str, int | None, str | None, str | None, int | None, int | None]) -> tuple[bool, int, int, int, int, int]:
             nm = r[1].lower()
             nm_compact = re.sub(r"\s+", "", nm)
             tier = (
                 0 if (nm == low_name or nm_compact == rank_compact)
-                else (1 if (nm.startswith(low_name) or nm_compact.startswith(rank_compact)) else 2)
+                else 1 if _name_exact(low_name, nm)  # "콜" = 애슐리 콜이지 폴 스콜스가 아니다
+                else (2 if (nm.startswith(low_name) or nm_compact.startswith(rank_compact)) else 3)
             )
-            return (tier, -(r[5] or 0), -(r[6] or 0), -r[0])
+            return (r[0] not in offered, tier, -_slot_ovr(r[0], r[5] or 0), -(r[5] or 0), -(r[6] or 0), -r[0])
 
         best_sp = min(rows, key=_rank)[0]
         return enrich_cards(conn, [best_sp], live_cache=live_cache).get(best_sp), None
@@ -2352,6 +2424,8 @@ def ensure_edit_cards_cached(
     *,
     live_cache: LiveCardCache | None,
     db_lock: Any = None,
+    slots: Sequence[dict[str, Any]] = (),
+    offered: Collection[int] = (),
 ) -> None:
     """Resolve and hydrate any non-ranker cards referenced by an AI `edit_squad_maker` call outside `db_lock`."""
     if live_cache is None or not isinstance(tool_input, dict):
@@ -2380,6 +2454,8 @@ def ensure_edit_cards_cached(
                 sp_id=sp_raw,
                 player_name=player_name,
                 season=season,
+                slot=_slot_name(slots, item.get("slot")),
+                offered=offered,
                 live_cache=live_cache,
             )
         if card_info is None and find_err and "여러 개" in find_err:
@@ -2415,13 +2491,25 @@ def ensure_edit_cards_cached(
             )
 
 
-def _clear_duplicate_pid(slots: list[dict[str, Any]], subs: list[dict[str, Any]], pid: int, *, keep_starter_idx: int | None = None, keep_sub_idx: int | None = None) -> None:
+def _clear_duplicate_pid(slots: list[dict[str, Any]], subs: list[dict[str, Any]], pid: int, *, keep_starter_idx: int | None = None, keep_sub_idx: int | None = None) -> list[str]:
+    """같은 선수가 두 자리에 있을 수 없어 다른 자리의 그 선수를 비운다. 비운 자리를 변경 내역용 문구로 돌려준다."""
+    removed = []
     for i, s in enumerate(slots):
         if i != keep_starter_idx and s.get("player") and int(s["player"].get("pid") or -1) == pid:
+            removed.append(f"{s['slot']} {s['player']['name']} 빠짐(같은 선수)")
             s["player"] = None
     for i, s in enumerate(subs):
         if i != keep_sub_idx and s.get("player") and int(s["player"].get("pid") or -1) == pid:
+            removed.append(f"후보{i + 1} {s['player']['name']} 빠짐(같은 선수)")
             s["player"] = None
+    return removed
+
+
+def _bench_only_error(card: dict[str, Any] | None) -> str | None:
+    """선발로 못 쓰는 카드(ICON TM(제한))면 모델에게 돌려줄 안내문."""
+    if card is None or str(int(card["sp_id"]) // 1_000_000) not in player_search.BENCH_ONLY_SEASONS:
+        return None
+    return f"{card['name']} ICON TM(제한) 카드는 선발로 쓸 수 없고 후보로만 쓸 수 있어요. 선발에는 다른 시즌 카드를 지정하거나, 후보 자리에 넣어 주세요."
 
 
 def _place_card_on_slots(
@@ -2441,7 +2529,7 @@ def _place_card_on_slots(
             target_idx = next((i for i, s in enumerate(slots) if not s.get("player")), 0)
 
     tpl = slots[target_idx]
-    _clear_duplicate_pid(slots, subs, int(card_info["pid"]), keep_starter_idx=target_idx)
+    removed = _clear_duplicate_pid(slots, subs, int(card_info["pid"]), keep_starter_idx=target_idx)
 
     mat = materialize_card(card_info, grade=grade, slot_pos=tpl["slot"], code=tpl["code"])
     prev = slots[target_idx].get("player")
@@ -2451,7 +2539,7 @@ def _place_card_on_slots(
         desc = f"{tpl['slot']} {prev['name']} → {ss}{mat['name']} +{mat['grade']}"
     else:
         desc = f"{tpl['slot']} ← {ss}{mat['name']} +{mat['grade']}"
-    return target_idx, mat, desc
+    return target_idx, mat, " · ".join([desc, *removed])
 
 
 def _recompute_work(conn: sqlite3.Connection, work: dict[str, Any]) -> dict[str, Any]:
@@ -2475,6 +2563,7 @@ def apply_squad_edit(
     tool_input: dict[str, Any],
     *,
     live_cache: LiveCardCache | None = None,
+    offered: Collection[int] = (),
 ) -> tuple[dict[str, Any], list[str], str | None]:
     """Apply an explicit Squad Maker edit action and return `(new_state, summary_chips, error)`."""
     work = normalize_squad_state(conn, deepcopy(state), live_cache=live_cache)
@@ -2536,8 +2625,11 @@ def apply_squad_edit(
             sp_id=tool_input.get("sp_id"),
             player_name=tool_input.get("player_name") or tool_input.get("player"),
             season=tool_input.get("season"),
+            slot=_slot_name(work["slots"], tool_input.get("slot")),
+            offered=offered,
             live_cache=live_cache,
         )
+        err = err or _bench_only_error(card_info)
         if err or not card_info:
             return work, [], err or "선수를 찾지 못했어요."
         grade = tool_input.get("grade")
@@ -2556,6 +2648,7 @@ def apply_squad_edit(
             sp_id=tool_input.get("sp_id"),
             player_name=tool_input.get("player_name") or tool_input.get("player"),
             season=tool_input.get("season"),
+            offered=offered,
             live_cache=live_cache,
         )
         if err or not card_info:
@@ -2564,13 +2657,13 @@ def apply_squad_edit(
         if sub_idx is None:
             sub_idx = next((i for i, s in enumerate(work["subs"]) if not s.get("player")), 0)
         sub_idx = max(0, min(BENCH_COUNT - 1, int(sub_idx)))
-        _clear_duplicate_pid(work["slots"], work["subs"], int(card_info["pid"]), keep_sub_idx=sub_idx)
+        removed = _clear_duplicate_pid(work["slots"], work["subs"], int(card_info["pid"]), keep_sub_idx=sub_idx)
         grade = tool_input.get("grade")
         pos = (card_info.get("main_position") or "ST").upper()
         mat = materialize_card(card_info, grade=int(grade) if grade is not None else None, slot_pos=pos, code=POSITION_CODE.get(pos.lower(), 25))
         work["subs"][sub_idx]["player"] = mat
         ss = f"{mat['season']} " if mat.get("season") else ""
-        return _recompute_work(conn, work), [f"후보{sub_idx + 1} ← {ss}{mat['name']} +{mat['grade']}"], None
+        return _recompute_work(conn, work), [f"후보{sub_idx + 1} ← {ss}{mat['name']} +{mat['grade']}", *removed], None
 
     if action == "remove_sub":
         sub_idx = tool_input.get("sub_index")
@@ -2592,6 +2685,8 @@ def apply_squad_edit(
         sub_i = int(sub_idx)
         pa = work["slots"][idx_a].get("player")
         pb = work["subs"][sub_i].get("player")
+        if err := _bench_only_error(pb):
+            return work, [], err
         spids = [int(p["sp_id"]) for p in (pa, pb) if p and p.get("sp_id") is not None]
         enriched = enrich_cards(conn, spids, live_cache=live_cache)
         work["slots"][idx_a]["player"] = (
@@ -2721,8 +2816,11 @@ def apply_squad_edit(
                     sp_id=ch.get("sp_id"),
                     player_name=ch.get("player_name") or ch.get("player"),
                     season=ch.get("season"),
+                    slot=_slot_name(work["slots"], ch.get("slot")),
+                    offered=offered,
                     live_cache=live_cache,
                 )
+                err = err or _bench_only_error(card_info)
                 if err or not card_info:
                     errors.append(err or "선수를 찾지 못했어요.")
                     continue
@@ -2746,7 +2844,7 @@ def apply_squad_edit(
                     chips.append(f"{work['slots'][idx]['slot']} +{g}강")
         if not chips and errors:
             return work, [], errors[0]
-        return _recompute_work(conn, work), chips, None
+        return _recompute_work(conn, work), chips + [f"반영 안 됨: {e}" for e in errors], None
 
     return work, [], f"지원하지 않는 스쿼드 편집 작업이에요: {action}"
 

@@ -1012,7 +1012,7 @@ export function mountSquadMakerView(container, deps) {
         el("span", { class: "dots", ariaHidden: "true" }), el("span", { class: "yr", text: h.years || "" }))))
       : el("p", { class: "stat", text: "클럽 경력 정보가 없어요." });
   };
-  const priceText = (prices, g) => { const bp = prices?.[g] ?? prices?.[String(g)]; return bp ? `${formatBpClient(bp)} BP` : "시세 없음"; };
+  const priceText = (prices, g) => { const bp = prices?.[g] ?? prices?.[String(g)]; return bp ? `${formatBpClient(bp).replace(/ BP$/, "")} BP` : "시세 없음"; }; // 1만 미만은 이미 BP가 붙어 온다
 
   // 검색 목록에서 누른 카드 상세 (공식 선수 정보 창처럼): 왼쪽 프로필·강화/팀컬러·요약 6개·탭(특징·클럽 경력),
   // 오른쪽 세부 능력치. 적응도는 5 고정, 강화·팀컬러는 이 창 안에서만 바꾼다. "배치"로 지금 고른 자리에 넣는다

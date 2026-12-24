@@ -11,7 +11,7 @@ Steps
 4. 상위 N명 스쿼드 수집 (오늘 남은 호출 예산 안에서, 순위 순)
 5. 새 카드가 있으면 선수·시즌 메타데이터 갱신
 6. 이 스냅샷의 usage_stats 재계산
-7. 많이 쓰이는 선수(기본 150명)의 강화별 시세 갱신 — 데이터센터 선수 검색, 선수당 2초
+7. 많이 쓰이는 선수(기본 150명)의 강화별 시세 갱신 — 데이터센터 선수 검색, 선수당 2초. 이어서 랭커의 자리별 투자 비율(spend_share)
 """
 
 from __future__ import annotations
@@ -289,6 +289,10 @@ def run_daily(
                 report.prices = refresh_used_prices(datacenter, db, limit=price_players, max_requests=price_requests)
             except Exception as exc:  # 시세 실패가 수집 결과를 막지 않게
                 log.warning("price refresh failed: %s", exc)
+        try:
+            usage.build_spend_shares()  # 시세를 받은 뒤에: 랭커가 총액을 자리마다 나누는 비율
+        except Exception as exc:
+            log.warning("spend shares failed: %s", exc)
 
         # 8. 쓰인 카드의 상세·능력치 (데이터센터, 한 번 받으면 30일 유지)
         if detail_cards > 0:

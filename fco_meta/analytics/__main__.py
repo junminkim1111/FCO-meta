@@ -42,8 +42,10 @@ def main(argv: list[str] | None = None) -> int:
     storage = Storage(args.db)
     try:
         if args.command == "build":
-            for (as_of, mode, tc, formation, strict), n in UsageStore(storage.conn).build_all():
+            usage = UsageStore(storage.conn)
+            for (as_of, mode, tc, formation, strict), n in usage.build_all():
                 print(f"{as_of} {mode} tc={tc} {formation}{' strict' if strict else ''}: {n} rows")
+            print(f"spend_share: {usage.build_spend_shares()} rows")
             return 0
         return _top(storage, args)
     finally:

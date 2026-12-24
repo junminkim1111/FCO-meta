@@ -30,6 +30,12 @@ NUMBERS = {
 RANGES = {"salary": "n4Salary", "ovr": "n4Ovr", "birth_year": "n4BirthYear",
           "height": "n4Height", "weight": "n4Weight", "rating": "n4AvgPoint",
           "price": "n8PlayerGrade1"}
+# 다른 도구·캔버스의 역할·자리 이름 → 데이터센터 포지션. 데이터센터의 CDM은 LDM·RDM까지 한 묶음.
+# RAM·LAM은 랭커들이 윙어 카드를 쓰는 자리라 (RAM 카드의 86%가 LW·RW·LM, CAM은 8%) CAM이 아니라 윙으로 찾는다
+_WINGS = ("RW", "LW", "RM", "LM")
+ROLE_ALIASES = {"DM": ("CDM",), "RDM": ("CDM",), "LDM": ("CDM",), "AM": ("CAM",), "RAM": _WINGS, "LAM": _WINGS,
+                "RCM": ("CM",), "LCM": ("CM",), "RCB": ("CB",), "LCB": ("CB",), "RS": ("ST",), "LS": ("ST",), "RF": ("CF",), "LF": ("CF",)}
+BENCH_ONLY_SEASONS = {"110"}  # ICON TM(제한): 지금은 후보로만 쓸 수 있다. 선발이 풀리면 비우면 된다
 TEXT = {"type": "string"}
 INTEGER = {"type": "integer"}
 STRINGS = {"type": "array", "items": TEXT}
@@ -50,6 +56,8 @@ PROPERTIES = {
                  "description": "능력치 범위. 예: [{\"name\":\"속력\",\"min\":130}]"},
     "sort": {**TEXT, "description": "급여, OVR, 가격, 평점 또는 능력치 이름"},
     "ascending": {"type": "boolean", "description": "sort 오름차순 (기본 내림차순)"},
+    "bench": {"type": "boolean", "description": "후보(벤치)용 검색이면 true. 생략하면 선발로 못 쓰는 ICON TM(제한) 카드는 빠짐"},
+    "limit": {**INTEGER, "minimum": 1, "description": "결과 최대 개수 (기본 전부, 최대 200)"},
 }
 for key in RANGES:
     for bound in ("min", "max"):
@@ -61,8 +69,8 @@ for key in RANGES:
 
 def _key(value, field=None):
     key = "".join(str(value).split()).casefold()
-    if field == "strSeason":
-        return re.sub(r"[-_]", "", key)
+    if field == "strSeason":  # 우리 DB·결과 이미지의 26TOTS·26TOTY·26TOTN = 검색 폼의 26TS·26TY·26TN
+        return re.sub(r"tot([syn])$", r"t\1", re.sub(r"[-_]", "", key))
     return key
 
 
@@ -148,7 +156,10 @@ def _search_html(args):
         if key in args:
             form[field] = option(field, args[key], key)
     for key, field in MULTIPLE.items():
-        values = [option(field, v, key) for v in items(key)]
+        values = items(key)
+        if key == "roles":
+            values = list(dict.fromkeys(p for v in values for p in ROLE_ALIASES.get(str(v).upper(), (v,))))
+        values = [option(field, v, key) for v in values]
         if values:
             form[field] = "," + ",".join(values) + ","
     for key, (field, lo, hi) in NUMBERS.items():
@@ -181,6 +192,8 @@ def _search_html(args):
                 value = (bp + (999 if bound == "min" else 0)) // 1000
             elif type(value) not in ((int, float) if key == "rating" else (int,)):
                 raise ValueError(f"{key}: 숫자를 입력하세요")
+            elif not slider_bounds[key][0] <= value <= slider_bounds[key][1]:
+                raise ValueError(f"{bound}_{key}: {slider_bounds[key][0]}~{slider_bounds[key][1]} 사이")
             form[field + bound.title()] = value
         if form[field + "Min"] > form[field + "Max"]:
             raise ValueError(f"{key}: 최솟값이 최댓값보다 큽니다.")
@@ -201,12 +214,15 @@ def _search_html(args):
         if form[f"n1Ability{i}Min"] > form[f"n1Ability{i}Max"]:
             raise ValueError("능력치 최솟값이 최댓값보다 큽니다.")
     if "sort" in args:
-        sort = {"급여": "salary", "ovr": "overallrating", "가격": "n8playergrade1",
-                "평점": "n4AvgAssessmentPoint"}.get(_key(args["sort"]))
+        sort = {"급여": "salary", "ovr": "overallrating", "가격": "n8playergrade1", "평점": "n4AvgAssessmentPoint",
+                "salary": "salary", "price": "n8playergrade1", "rating": "n4AvgAssessmentPoint"}.get(_key(args["sort"]))
         if not sort:
             sort = option("strSkill1", args["sort"], "sort")
             form["strSkill1"] = sort
         form["strOrderby"] = " " + sort + (" " if args.get("ascending") else " descending")
+        if sort == "n8playergrade1" and args.get("ascending") and not form["n8PlayerGrade1Min"]:
+            # 시세 0은 거래가 없는 카드(SH·HRT 등)라 '가장 싼 카드'로 앞에 오지 않게 뺀다 (단위 1,000 BP)
+            form["n8PlayerGrade1Min"], form["n8PlayerGrade1Max"] = 1, form["n8PlayerGrade1Max"] or slider_bounds["price"][1]
 
     response = httpx.post(URL + "/PlayerList", data=form, timeout=15)
     response.raise_for_status()
@@ -214,6 +230,13 @@ def _search_html(args):
 
 
 def search_players(**args):
+    limit = args.pop("limit", None)
+    if limit is not None and (type(limit) is not int or limit < 1):
+        raise ValueError("limit: 1 이상 정수")
+    if args.pop("bench", False) is not True and not args.get("seasons"):
+        # 받은 뒤 거르면 200장 상한을 못 쓰는 카드가 차지하므로 나머지 시즌만 요청한다
+        _, choices, _ = _form(int(time.time() // 86400))
+        args["seasons"] = sorted(set(choices.get("strSeason", {}).values()) - BENCH_ONLY_SEASONS)
     tree = HTMLParser(_search_html(args))
     players = []
     for row in tree.css('div[id^="area_playerunit_"]'):
@@ -222,19 +245,21 @@ def search_players(**args):
         if not season or not name:
             raise ValueError("데이터센터 선수 카드 형식이 변경되었습니다.")
         card = {"season": PurePosixPath(season.attributes["src"]).stem, "name": name.text(strip=True)}
+        if ovr := row.css_first(".info_middle .position span[class^=skillData]"):  # 대표 포지션 OVR (grade 기준, 생략 시 1강)
+            card["ovr"] = int(ovr.text(strip=True)) if ovr.text(strip=True).isdecimal() else None
         card.update(price_bp=None, price=None)
         if "grade" in args:
             card["grade"] = args["grade"]
             price = row.css_first(f".td_ar_bp .span_bp{card['grade']}")
             if price:
                 amount = (price.attributes.get("title") or price.attributes.get("alt") or "").replace(",", "")
-                if amount.isdecimal():
+                if amount.isdecimal() and int(amount):  # 0 = 거래 없는 카드 (공짜가 아님) → null
                     card["price_bp"] = int(amount)
                     card["price"] = format_bp(card["price_bp"])
         players.append(card)
     if not players and not tree.css_first(".tr.empty"):
         raise ValueError("데이터센터 검색 결과를 읽을 수 없습니다.")
-    return {"players": players, "possibly_truncated": len(players) >= 200}
+    return {"players": players[:limit], "possibly_truncated": len(players) >= 200}
 
 def season_cards(name, season):
     html = _search_html({"name": name, "seasons": [season]})

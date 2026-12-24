@@ -21,7 +21,7 @@ def parse_bp(text: str) -> int:
 
 
 def format_bp(value: int | None) -> str:
-    """150000000 → "1억 5,000만"."""
+    """150000000 → "1억 5,000만", 7240 → "7,240 BP" (만 단위가 없으면 맨숫자라 단위를 붙인다. 화면의 formatBpClient와 같다)."""
     if value is None:
         return "-"
     parts = []
@@ -30,6 +30,8 @@ def format_bp(value: int | None) -> str:
         if value >= size:
             parts.append(f"{value // size:,}{unit}")
             value %= size
-    if value or not parts:
+    if not parts:
+        return f"{value:,} BP"
+    if value:
         parts.append(f"{value:,}")
     return " ".join(parts)

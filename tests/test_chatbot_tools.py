@@ -1142,7 +1142,7 @@ def test_leftover_after_11_swaps_to_better_cards_then_ranker_owned_top_grades_in
     toolbox._price = lambda sp, g: {"grade": g, "price_bp": prices[(sp, g)]} if (sp, g) in prices else None
     toolbox._ovr = lambda sp, role, g: ovr[sp] + g
     st_now, st_better, rb, gk = opt(1, 1, 11, 10, 0.5), opt(2, 2, 11, 50, 0.5, salary=20), opt(3, 3, 11, 10, 0.4), opt(4, 4, 11, 10, 0.4)
-    sq = SimpleNamespace(slot_options=[("ST", [st_now, st_better]), ("RB", [rb]), ("GK", [gk])], limits={"price": 125, "salary": 315}, reqs={})
+    sq = SimpleNamespace(slot_options=[("ST", [st_now, st_better]), ("RB", [rb]), ("GK", [gk])], limits={"price": 125, "salary": 315}, reqs={}, targets={})
     assert toolbox._better_cards(sq, [st_now, rb, gk], {"min_total_salary": 72})[0] is st_now
     st_better["score"] = 0.4
     assert toolbox._better_cards(sq, [st_now, rb, gk], {})[0] is st_now
@@ -1159,11 +1159,120 @@ def test_leftover_after_11_swaps_to_better_cards_then_ranker_owned_top_grades_in
     assert [c["card"]["most_used_grade"] for c in toolbox._top_grades(sq, [st_better, rb, gk], {})] == [11, 11, 11]
     lower = {**st_now, "card": {"sp_id": 1, "most_used_grade": 10}}
     prices[(1, 11)] = 1000  # 11강이 너무 비싸 못 올린 카드가 있을 때
-    tight = SimpleNamespace(slot_options=sq.slot_options, limits={"price": 31}, reqs={})  # 남은 돈 1 (예산의 10% 미만): 카드를 바꾸지 않는다
+    tight = SimpleNamespace(slot_options=sq.slot_options, limits={"price": 31}, reqs={}, targets={})  # 남은 돈 1 (예산의 10% 미만): 카드를 바꾸지 않는다
     assert toolbox._better_cards(tight, [lower, rb, gk], {})[0] is lower
-    roomy = SimpleNamespace(slot_options=sq.slot_options, limits={"price": 125, "salary": 315}, reqs={})  # 많이 남으면 다른 자리는 더 좋게
+    roomy = SimpleNamespace(slot_options=sq.slot_options, limits={"price": 125, "salary": 315}, reqs={}, targets={})  # 많이 남으면 다른 자리는 더 좋게
     assert toolbox._better_cards(roomy, [lower, rb, gk], {})[0]["entry"]["pid"] == 2
     assert toolbox._not_raised(tight, [lower, rb, gk], {})[0]["card"] == "p1  10강"
+
+
+def _squad_state(targets, slot_options, price, **kw):
+    from fco_meta.chatbot.tools import _Squad
+
+    base = {"tc": None, "tc_name": "", "fits": None, "season_rule": False, "usage_id": 0, "chem": None, "derived": None, "include_clubs": None,
+            "must": [], "formation": None, "source": "", "layout": {}, "layout_squads": None, "slots": None, "strict": False, "first": None}  # fmt: skip
+    return _Squad(**{**base, "reqs": {}, "limits": {"price": price, "salary": 315}, "slot_options": slot_options, "targets": targets, **kw})
+
+
+def _squad_option(pid, prices, usage=0.5, grade=8, **kw):
+    return {"entry": {"pid": pid, "name": f"p{pid}", "usage_rate": usage}, "card": {"sp_id": pid, "most_used_grade": grade, "rankers": 10, "season": "S"},
+            "price": prices[grade], "salary": 20, "tags": set(), **kw}  # fmt: skip
+
+
+def test_spend_shares_pool_alike_positions_and_thin_value_bands(db):  # noqa: F811
+    from fco_meta.analytics import UsageStore
+    from fco_meta.analytics.usage import spend_shares
+
+    conn, as_of = db.conn, "2027-01-01T00:00:00+09:00"
+    assert UsageStore(conn).build_spend_shares() == 0 and spend_shares(conn, 10**9) == {}  # 시세가 있는 스쿼드가 없다
+
+    def squads(first, n, total, wings, wing_share, priced=True):
+        """n명: 윙 두 자리(wings)가 wing_share씩, 나머지 9자리가 남은 돈을 똑같이."""
+        for rank in range(first, first + n):
+            conn.execute("INSERT INTO ranker_squad VALUES (?, '1vs1', ?, 0, ?, ?, NULL, 1, 1, 1)", (as_of, rank, f"o{rank}", f"m{rank}"))
+            for i, pos in enumerate((0, 3, 4, 6, 7, 9, 11, 18, 25, *wings)):
+                sp, share = rank * 100 + i, wing_share if pos in wings else (1 - 2 * wing_share) / 9
+                conn.execute("INSERT INTO match_player (match_id, ouid, sp_id, season_id, pid, sp_position, sp_grade, starter)"
+                             " VALUES (?, ?, ?, 1, ?, ?, 8, 1)", (f"m{rank}", f"o{rank}", sp, sp, pos))  # fmt: skip
+                if priced or i:
+                    conn.execute("INSERT INTO card_price (spid, grade, price, fetched_at) VALUES (?, 8, ?, 'x')", (sp, round(total * share)))
+
+    squads(1, 38, 2_000_000_000, (12, 16), 0.10)  # RM·LM 38명
+    squads(101, 2, 2_000_000_000, (23, 27), 0.30)  # RW·LW는 2명뿐: 그 두 명의 30%가 아니라 윙 전체 평균
+    squads(201, 2, 100_000_000_000, (12, 16), 0.40)  # 1000억대도 2명뿐: 전체 금액대 평균
+    squads(301, 5, 2_000_000_000, (12, 16), 0.45, priced=False)  # 시세를 모르는 카드가 있으면 세지 않는다
+    assert UsageStore(conn).build_spend_shares() > 0
+    low, high = spend_shares(conn, 2_000_000_000), spend_shares(conn, 100_000_000_000)
+    assert low["RW"] == low["LM"] == low["RAM"] == pytest.approx((38 * 0.10 + 2 * 0.30) / 40)
+    assert high["RW"] == pytest.approx((38 * 0.10 + 2 * 0.30 + 2 * 0.40) / 42)
+    assert "CM" not in low and spend_shares(conn, 2_000_000_000, "manager") == {}  # 없는 자리·모드는 빈 값
+    conn.execute("DELETE FROM ranker_squad WHERE data_as_of = ? AND rank > 5", (as_of,))
+    assert UsageStore(conn).build_spend_shares() == 0 and spend_shares(conn, 2_000_000_000) == low  # 수집이 적은 날은 앞서 만든 값을 둔다
+
+
+def test_budget_targets_follow_ranker_shares(toolbox, monkeypatch):  # noqa: F811
+    from fco_meta.chatbot import tools
+
+    monkeypatch.setattr(tools, "spend_shares", lambda conn, total, mode: {"ST": 0.3, "GK": 0.1})
+    p = {8: 1}
+    slots = [("ST", [_squad_option(1, p)]), ("GK", [_squad_option(2, p)])]
+    assert toolbox._spend_targets(_squad_state({}, slots, 1000)) == pytest.approx({"ST": 750, "GK": 250})  # 자리들의 합이 예산이 되게
+    owned = [("ST", [_squad_option(1, p, owned=True)]), slots[1]]
+    assert toolbox._spend_targets(_squad_state({}, owned, 1000)) == pytest.approx({"GK": 1000})  # 가진 카드에는 돈이 들지 않는다
+    assert toolbox._spend_targets(_squad_state({}, slots, 1000, slots=["ST", "GK"])) == {}  # 몇 자리만 짤 때
+    assert toolbox._spend_targets(_squad_state({}, [*slots, ("CM", slots[0][1])], 1000)) == {}  # 비율을 모르는 자리가 있을 때
+
+
+def test_recommend_squad_uses_the_shares_only_with_a_budget_to_spend(toolbox, monkeypatch):  # noqa: F811
+    from fco_meta.chatbot import tools
+    from fco_meta.market.roles import ROLES
+
+    monkeypatch.setattr(tools, "spend_shares", lambda conn, total, mode: dict.fromkeys(ROLES, 0.1))
+    seen, original = [], toolbox._share_options
+    monkeypatch.setattr(toolbox, "_share_options", lambda sq, knobs: seen.append(sq.targets) or original(sq, knobs))
+    args = {"team_color": "아스널", "formation": "4-2-3-1"}
+    for extra in ({"max_total_price": 11_000_000_000}, {"max_total_price": 11_000_000_000, "spend": False}, {}):
+        run(toolbox, "recommend_squad", {**args, **extra})
+    assert seen[0] and all(v == pytest.approx(1_000_000_000) for v in seen[0].values()) and seen[1:] == [{}, {}]
+
+
+def test_leftover_goes_to_slots_below_the_ranker_share_first(toolbox):  # noqa: F811
+    prices = {1: {8: 10, 9: 40, 10: 90, 11: 200}, 2: {8: 1, 9: 5, 10: 12, 11: 40}}  # 1 = ST, 2 = GK (OVR이 훨씬 싸게 오른다)
+    toolbox._price = lambda sp, g: {"grade": g, "price_bp": prices[sp][g]} if g in prices[sp] else None
+    toolbox._ranker_top_grades = lambda: {}
+    toolbox._ovr = lambda sp, role, g: 100 + g
+    st, gk = _squad_option(1, prices[1]), _squad_option(2, prices[2])
+    slots = [("ST", [st]), ("GK", [gk])]
+
+    def grades(targets, budget, knobs=None, step=toolbox._spend):
+        return [c["card"]["most_used_grade"] for c in step(_squad_state(targets, slots, budget), [st, gk], knobs or {})]
+
+    assert grades({}, 101) == [9, 11]  # 비율이 없으면 OVR이 싸게 오르는 자리부터
+    assert grades({"ST": 90, "GK": 10}, 101) == [10, 9]  # 톱이 먼저 몫(90)을 채우고, 키퍼는 남은 11로
+    assert grades({"ST": 90, "GK": 10}, 135) == [10, 10]  # 톱 200·키퍼 40은 몫의 1.5배를 넘는다
+    assert grades({"ST": 90, "GK": 10}, 135, {"invest": {"GK"}}) == [10, 11]  # 투자하라고 한 자리는 한도가 없다
+    assert grades({"ST": 90, "GK": 10}, 135, step=toolbox._use_leftover) == [10, 11]  # 그래도 남으면 한도 없이 한 번 더
+
+
+def test_cards_that_do_not_suit_the_slot_share_are_tried_last(toolbox):  # noqa: F811
+    prices = {1: {8: 1, 11: 5}, 2: {8: 10, 11: 80}, 3: {8: 200, 11: 900}, 4: {8: 1, 11: 5}, 5: {8: 2, 11: 12}}
+    toolbox._price = lambda sp, g: {"grade": g, "price_bp": prices[sp][g]} if g in prices[sp] else None
+    o = {i: _squad_option(i, p) for i, p in prices.items()}
+    targets = {"ST": 100, "GK": 10}
+
+    def tries(slots, knobs=None):
+        return [[[c["entry"]["pid"] for c in options] for _, options in t] for t in toolbox._share_options(_squad_state(targets, slots, 500), knobs or {})]
+
+    slots = [("ST", [o[1], o[2], o[3]]), ("GK", [o[4], o[5]])]
+    # 11강도 몫의 70%에 못 미치는 1·4, 8강부터 몫의 1.5배를 넘는 3은 뺀다 → 안 되면 몫이 작은 키퍼부터 → 전체
+    assert tries(slots) == [[[2], [5]], [[2], [4, 5]], [[1, 2, 3], [4, 5]]]
+    assert tries(slots, {"save": {"ST"}}) == [[[1, 2, 3], [5]], [[1, 2, 3], [4, 5]]]  # 아끼라고 한 자리는 그대로
+    assert tries([slots[0], slots[0]]) == [[[1, 2, 3], [1, 2, 3]]]  # 두 자리에 맞는 선수가 한 명뿐이면 거르지 않는다
+    pinned = {**o[1], "entry": o[2]["entry"], "tags": {"include:p2"}}  # 넣을 선수의 싼 카드와 몫에 맞는 카드: 맞는 카드 먼저
+    slots = [("ST", [pinned, {**o[2], "tags": {"include:p2"}}]), ("ST", [o[1], o[3]])]
+    first = toolbox._share_options(_squad_state(targets, slots, 500), {})[0]
+    assert [c["card"]["sp_id"] for c in first[0][1]] == [2] and len(first[1][1]) == 2
+
 
 def test_include_can_fix_a_players_grade(toolbox):  # noqa: F811
     toolbox.conn.executemany(
@@ -1302,6 +1411,162 @@ def test_prefer_moves_to_the_formations_role_and_shows_the_stat(toolbox):  # noq
     assert ("RW", "RM", "RAM") in PREFER_FAMILIES  # 4-2-2-2의 윙은 RM, 4-2-3-1은 RAM
 
 
+def _canvas_tools(toolbox, price, total, *, others=(), sp_id=1):
+    """Squad maker canvas with one LDM worth `price` in a squad worth `total`; `others` = pids already starting elsewhere."""
+    import threading
+
+    from fco_meta.web.app import _LockedTools, _SquadMakerTools
+
+    slots = [{"index": 0, "slot": "LDM", "code": 11, "player": {"name": "나갈선수", "pid": 77, "sp_id": sp_id, "price_bp": price}}, {"index": 1, "slot": "ST", "code": 25}]
+    slots += [{"index": 2, "slot": "CAM", "code": 18, "player": {"name": "x", "pid": p, "sp_id": p, "price_bp": 1}} for p in others]
+    return _SquadMakerTools(_LockedTools(toolbox, threading.Lock()), {"slots": slots, "totals": {"starter_price_bp": total}})
+
+
+def test_replacing_a_canvas_card_stays_in_the_squads_price_range(toolbox):  # noqa: F811
+    """금액을 말하지 않은 교체가 사용률만 보고 200억 자리에 10억, 20억 팀에 수백억 카드를 권하던 문제."""
+    eok = 100_000_000
+    # 아스널 DM 카드: 볼란치L 9억(2명), 볼란치R S250 3억(1명), 볼란치R S300 5,000만(1명)
+    def ask(tools, **args):
+        out, failed = tools.run("recommend_players", {"team_color": "아스널", "roles": ["DM"], "replace_slot": "LDM", **args})
+        assert not failed, out
+        r = json.loads(out)
+        return [(p["name"], p["season"]) for p in r["players"]], r
+
+    L, R250, R300 = ("볼란치L", "ICON"), ("볼란치R", "S250"), ("볼란치R", "S300")
+    names, r = ask(_canvas_tools(toolbox, 4 * eok, 20 * eok))
+    assert names == [R250] and r["price_range"]["range"] == "2억 8,000만 ~ 7억"  # 4억의 70% ~ 4억 + 20억의 15%
+    rich = _canvas_tools(toolbox, 4 * eok, 40 * eok)
+    assert ask(rich)[0] == [R250, L]  # 더 쓰이는 9억 카드도 범위 안이지만 총액이 덜 늘어나는 카드가 먼저
+    assert ask(rich, price_change="upgrade")[0] == [L]  # 업그레이드는 지금 카드보다 싸지 않고 한도까지
+    assert set(ask(rich, price_change="cheaper")[0]) == {R250, R300}
+    assert ask(rich, max_price="5000만")[0] == [R300]  # 사용자가 말한 금액이 먼저
+    assert ask(_canvas_tools(toolbox, 4 * eok, 40 * eok, others=[9]))[0] == [L]  # 이미 선발인 선수(pid 9 = 볼란치R)는 뺀다
+
+    names, r = ask(_canvas_tools(toolbox, 200 * eok, 1000 * eok))
+    assert next(iter(r)) == "price_range" and "order" not in r["price_range"]
+    assert names[0] == L and "가장 가까운" in r["price_range"]["note"]  # 범위에 없으면 가까운 가격부터, 그렇다고 알린다
+    toolbox.conn.execute("INSERT INTO card_price (spid, grade, price, fetched_at) VALUES (300000009, 8, 15000000000, 'x')")
+    names, r = ask(_canvas_tools(toolbox, 200 * eok, 1000 * eok))
+    card = r["players"][0]["cards"][0]
+    assert names == [R300] and (card["most_used_grade"], card["ranker_grade"]) == (8, 5)  # 강화를 올려 금액대에 맞춘다
+
+    out, _ = rich.run("recommend_players", {"team_color": "아스널", "roles": ["DM"], "replace_slot": "ST"})
+    assert "price_range" not in json.loads(out) and json.loads(out)["players"][0]["name"] == "볼란치L"  # 빈 자리는 기준 카드가 없어 전과 같다
+
+
+def _name_twins(conn):
+    """이름이 겹치는 카드들: (선수, 시즌, 자리별 OVR, 8강 시세)."""
+    conn.execute("INSERT OR REPLACE INTO meta_season (season_id, class_name) VALUES (110, 'ICON TM(제한) (ICON The Moment Bound)')")
+    eok = 100_000_000
+    for sp, name, code, pos, ovr, price in (
+        (845000001, "에미 마르티네스", "CH", "GK", 119, eok), (845000002, "L. 마르티네스", "CH", "CB", 117, 9 * eok),
+        (845000003, "폴 스콜스", "CH", "CM", 125, eok), (845000004, "애슐리 콜", "CH", "LB", 118, eok), (845000005, "조 콜", "CH", "RW", 121, eok),
+        (845000006, "조브 벨링엄", "CH", "CM", 120, eok), (845000007, "주드 벨링엄", "CH", "CM", 119, eok),
+        (845000008, "퍼디난드", "CH", "CB", 116, 10 * eok), (845000009, "비디치", "CH", "CB", 116, 3 * eok), (845000010, "톱", "CH", "ST", 120, 100 * eok),
+        (100000011, "지단", "ICONTM", "CAM", 124, eok), (110000011, "지단", "ICONTM_B", "CAM", 126, eok),
+    ):
+        conn.execute("INSERT INTO card (spid, pid, name, season_id, season_code, main_position, ovr, salary, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 20, 'x')",
+                     (sp, sp % 1_000_000, name, sp // 1_000_000, code, pos, ovr))
+        conn.execute("INSERT INTO card_price (spid, grade, price, fetched_at) VALUES (?, 8, ?, 'x')", (sp, price))
+        conn.execute("INSERT INTO card_detail (spid, grade, positions, height, weight, body_type, skill_moves, left_foot, right_foot, reputation, traits,"
+                     " summary, stats, clubs, fetched_at) VALUES (?, 1, ?, 180, 75, 'x', 3, 5, 5, 'x', '[]', '{}', '{}', '[]', 'x')", (sp, json.dumps({pos: ovr})))
+
+
+def _live_canvas(toolbox, **starters):
+    """Squad maker tools on a real 4-2-3-1 canvas, starters given as LCB=("퍼디난드", "CH")."""
+    import threading
+
+    from fco_meta.web.app import _LockedTools, _SquadMakerTools
+    from fco_meta.web.squad_maker import normalize_squad_state
+
+    tools = _SquadMakerTools(_LockedTools(toolbox, threading.Lock()), normalize_squad_state(toolbox.conn, {"formation": "4-2-3-1", "mode": "official"}))
+    for slot, (name, season) in starters.items():
+        out, failed = tools.run("edit_squad_maker", {"action": "set_player", "slot": slot, "player_name": name, "season": season, "grade": 8})
+        assert not failed, out
+    return tools
+
+
+def test_ambiguous_names_put_the_right_player_on_the_canvas(toolbox):  # noqa: F811
+    """센터백으로 L. 마르티네스를 추천하고 모델이 "마르티네스"라고만 부르자 골키퍼 에미 마르티네스가 들어가던 문제."""
+    _name_twins(toolbox.conn)
+    tools = _live_canvas(toolbox)
+
+    def put(slot, name, season="CH", **kw):
+        args = {"action": "set_player", "slot": slot, "player_name": name, "season": season}
+        if kw.get("batch"):
+            args = {"action": "batch", "changes": [{k: v for k, v in args.items() if k != "action"}]}
+        out, failed = tools.run("edit_squad_maker", args)
+        return out if failed else next(s["player"]["name"] for s in tools.state["slots"] if s["slot"] == slot)
+
+    assert put("LCB", "마르티네스") == put("LCB", "마르티네스", batch=True) == "L. 마르티네스"
+    assert put("GK", "마르티네스") == "에미 마르티네스"
+    assert put("LB", "콜") == "애슐리 콜" and put("RAM", "콜") == "조 콜"  # 이름의 한 단어가 먼저, 그다음 그 자리의 OVR
+    assert put("LCB", "에미 마르티네스") == "에미 마르티네스"  # 이름을 다 말하면 자리가 안 맞아도 그 선수
+    assert put("LDM", "벨링엄") == "조브 벨링엄"
+    tools.offered = {845000007}
+    assert put("LDM", "벨링엄") == "주드 벨링엄"  # 방금 추천한 카드가 먼저
+    assert put("CAM", "지단", "ICONTM") == "지단"
+    for season in ("ICON TM(제한)", "ICONTM 제한", "ICONTM_B"):
+        assert "후보로만" in put("CAM", "지단", season)
+
+
+def test_recommended_cards_are_remembered_for_the_next_edit(toolbox):  # noqa: F811
+    tools = _canvas_tools(toolbox, 400_000_000, 4_000_000_000)
+    out, _ = tools.run("recommend_players", {"team_color": "아스널", "roles": ["DM"], "replace_slot": "LDM"})
+    assert tools.offered == {c["sp_id"] for p in json.loads(out)["players"] for c in p["cards"]} != set()
+
+
+def test_edit_result_tells_the_model_about_a_big_price_change(toolbox):  # noqa: F811
+    """23억 키퍼를 3억 카드로 바꾸고도 값이 크게 떨어졌다는 말이 없던 문제."""
+    _name_twins(toolbox.conn)
+
+    def swap(slot, name, **edit):
+        tools = _live_canvas(toolbox, LCB=("퍼디난드", "CH"), RCB=("비디치", "CH"), ST=("톱", "CH"))  # 총액 113억
+        out, failed = tools.run("edit_squad_maker", {"action": "set_player", "slot": slot, "player_name": name, "season": "CH", "grade": 8, **edit})
+        assert not failed, out
+        return json.loads(out).get("price_note")
+
+    assert swap("LCB", "L. 마르티네스") is None  # 10억 → 9억
+    note = swap("LCB", "주드 벨링엄")
+    assert "LCB 10억 → 1억" in note and "꼭 쓰고" in note
+    assert swap("CAM", "조 콜") is None  # 빈 자리에 넣기
+    assert swap("LCB", "", action="swap_slots", slot_a="LCB", slot_b="ST") is None  # 있던 카드끼리 자리만 바꾸기
+    assert swap("LCB", "", action="remove_player") is None
+
+
+def test_partial_squad_does_not_take_starters_from_other_slots(toolbox):  # noqa: F811
+    """볼란치 조합을 짜면서 센터백으로 뛰는 선수를 데려가 수비 자리가 비던 문제."""
+    def dm(args, **player):
+        tools = _canvas_tools(toolbox, 1, 1, others=[9])
+        tools.state["slots"][2]["player"]["name"] = "볼란치R"  # CAM에서 뛰는 중
+        out, failed = tools.run("recommend_squad", {"team_color": "아스널", "slots": ["DM"], **args})
+        assert not failed, out
+        return json.loads(out)["lineup"][0]["player"]
+
+    assert run(toolbox, "recommend_squad", {"team_color": "아스널", "slots": ["DM"], "exclude": ["볼란치L"]})["lineup"][0]["player"] == "볼란치R"
+    assert dm({"exclude": ["볼란치L"]}) is None and dm({}) == "볼란치L"
+    assert dm({"include": [{"player": "볼란치R", "role": "DM"}]}) == "볼란치R"  # 사용자가 넣어 달라고 한 선수는 옮길 수 있다
+
+
+def test_every_role_has_a_swap_cap():
+    from fco_meta.chatbot.tools import SWAP_CAP
+    from fco_meta.market.roles import ROLES
+
+    assert SWAP_CAP.keys() == ROLES.keys()
+
+
+def test_diagnose_team_suggests_only_cards_in_the_teams_price_range(toolbox):  # noqa: F811
+    for spid, pid, code, name, grade, price in ((300000009, 9, "S300", "볼란치R", 5, 50_000_000), (250000099, 99, "S250", "비싼톱", 8, 10_000_000_000)):
+        toolbox.conn.execute(
+            "INSERT INTO card (spid, pid, season_id, season_code, name, main_position, ovr, salary, rating, rating_count, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, 'CDM', 110, 24, 4.5, 10, 'x')", (spid, pid, spid // 1_000_000, code, name))  # fmt: skip
+        toolbox.conn.execute("INSERT OR REPLACE INTO card_price (spid, grade, price, fetched_at) VALUES (?, ?, ?, 'y')", (spid, grade, price))
+    low = {"role": "DM", "player": "볼란치R", "season": "S300", "grade": 5}
+    more = lambda picks: [c["player"] for c in run(toolbox, "diagnose_team", {"picks": picks, "team_color": "아스널"})["slots"][0]["used_more"]]  # noqa: E731
+    assert more([low]) == []  # 5,000만짜리 팀에 9억 카드는 권하지 않는다
+    assert more([low, {"role": "ST", "player": "비싼톱", "season": "S250", "grade": 8}]) == ["볼란치L"]  # 100억 팀이면 권한다
+
+
 def test_diagnose_team_lists_swaps_that_free_salary(toolbox):  # noqa: F811
     picks = [{"role": "ST", "player": "공격수A", "season": "ICON"}, {"role": "DM", "player": "볼란치L", "season": "ICON"}]
     r = run(toolbox, "diagnose_team", {"picks": picks, "team_color": "아스널", "free_salary": 1})
@@ -1391,6 +1656,17 @@ def test_check_squad_validates_the_same_hard_rules(toolbox):  # noqa: F811
     fixed = {"owned": [{"player": "볼란치L", "season": "ICON", "grade": 6}]}
     result = run(toolbox, "check_squad", {**args, **fixed, "picks": [{**args["picks"][0], "owned": True}]})
     assert not result["ok"] and any("강화와 다름" in problem for problem in result["problems"])
+
+
+def test_include_accepts_long_season_name_and_card_season_code(toolbox):  # noqa: F811
+    # 도구 결과의 긴 표기('ICON (…)')와 캔버스의 카드 코드(EVO_CU처럼 시즌 이름과 다른 코드)를 그대로 넘겨도 그 시즌으로 넣는다
+    toolbox.conn.execute("INSERT INTO card (spid, pid, season_id, name, season_code, salary, updated_at) VALUES (101000011, 11, 101, '볼란치L', 'ICON_X', 15, 'x')")
+    toolbox.conn.execute("UPDATE card_detail SET traits = '[]' WHERE spid = 101000011")
+    long_name = toolbox.conn.execute("SELECT class_name FROM meta_season WHERE season_id = 101").fetchone()[0]
+    args = {"team_color": "아스널", "slots": ["DM"], "max_total_price": "20억",
+            "picks": [{"role": "DM", "player": "볼란치L", "season": "ICON", "grade": 5}]}
+    for season in (long_name, "ICON_X"):
+        assert run(toolbox, "check_squad", {**args, "include": [{"player": "볼란치L", "seasons": [season]}]})["ok"], season
 
 
 def test_player_detail_lists_all_collected_seasons_with_trait_coverage(toolbox):  # noqa: F811
@@ -1688,3 +1964,66 @@ def test_get_site_guide_tool_and_dynamic_flags(toolbox, monkeypatch):  # noqa: F
     cs_priv = next(f for f in sess_priv["matched_features"] if f["id"] == "chat_sessions")
     assert cs_priv["access"] == "admin_only" and "유료" in cs_priv["access_note"]
 
+
+
+def test_http_only_tools_do_not_touch_the_shared_db_connection(toolbox, monkeypatch):  # noqa: F811
+    # 잠금 없이 다른 도구와 동시에 도는 도구가 공유 연결로 캐시 버전을 읽다 'NoneType' object is not subscriptable이 났다
+    from fco_meta.chatbot import player_search
+
+    class NoDb:
+        total_changes = 0
+
+        def execute(self, *args):
+            raise AssertionError("DB touched")
+
+    monkeypatch.setattr(player_search, "search_players", lambda **args: {"players": []})
+    monkeypatch.setattr(toolbox, "conn", NoDb())
+    out, is_error = toolbox.run("search_players", {"roles": ["ST"]})
+    assert not is_error, out
+
+
+def test_datacenter_season_key_maps_team_of_the_season_names():
+    from fco_meta.chatbot import player_search
+
+    # 우리 DB·결과 이미지는 26TOTS, 데이터센터 검색 폼은 26TS
+    assert player_search._key("26 TOTS", "strSeason") == player_search._key("26TS", "strSeason")
+    assert player_search._key("25-TOTY", "strSeason") == "25ty"
+
+
+def test_search_players_leaves_bench_only_cards_out_unless_asked(monkeypatch):
+    """ICON TM(제한)은 싸고 OVR이 높아 선발 추천에 섞이지만 후보로만 쓸 수 있다."""
+    from fco_meta.chatbot import player_search
+
+    seasons = {"icontm": "100", "icontmb": "110", "ln": "273", "100": "100", "110": "110", "273": "273"}
+    monkeypatch.setattr(player_search, "_form", lambda day: ({}, {"strSeason": seasons}, {}))
+    sent = []
+
+    class Response:
+        text = '<div class="tr empty"></div>'
+
+        def raise_for_status(self):
+            pass
+
+    monkeypatch.setattr(player_search.httpx, "post", lambda url, data, timeout: sent.append(data.get("strSeason")) or Response())
+    for args in ({}, {"bench": True}, {"seasons": ["ICONTM_B"]}):
+        player_search.search_players(**args)
+    assert sent == [",100,273,", None, ",110,"]
+
+
+def test_search_players_maps_canvas_roles_to_datacenter_positions(monkeypatch):
+    from fco_meta.chatbot import player_search
+
+    positions = {"cdm": "9,10,11", "cam": "17,18,19", "rw": "23", "lw": "27", "rm": "12", "lm": "16"}
+    monkeypatch.setattr(player_search, "_form", lambda day: ({}, {"strPosition": positions}, {}))
+    sent = []
+
+    class Response:
+        text = ""
+
+        def raise_for_status(self):
+            pass
+
+    monkeypatch.setattr(player_search.httpx, "post", lambda url, data, timeout: sent.append(data["strPosition"]) or Response())
+    for roles in (["DM"], ["LDM", "RDM"], ["CDM"], ["RAM", "LAM"]):
+        player_search._search_html({"roles": roles})
+    assert sent == [",9,10,11,"] * 3 + [",23,27,12,16,"]  # 원볼·투볼 모두 CDM 묶음, RAM·LAM은 CAM이 아니라 윙
