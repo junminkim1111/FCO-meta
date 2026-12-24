@@ -1,0 +1,21 @@
+{
+  "name": "fclm-promo",
+  "private": true,
+  "scripts": {
+    "studio": "remotion studio",
+    "render": "remotion render FclmPromo out/fclm-promo.mp4",
+    "still": "remotion still FclmPromo out/still.png"
+  },
+  "dependencies": {
+    "@remotion/cli": "4.0.549",
+    "react": "19.1.1",
+    "react-dom": "19.1.1",
+    "remotion": "4.0.549"
+  },
+  "allowScripts": {
+    "esbuild@0.28.1": true
+  },
+  "devDependencies": {
+    "playwright": "^1.57.0"
+  }
+}

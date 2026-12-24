@@ -1,0 +1,17 @@
+import {chromium} from 'playwright';
+const b = await chromium.launch({channel: 'chrome'});
+const ctx = await b.newContext({viewport: {width: 1600, height: 900}, storageState: 'capture/state-squad.json'});
+const p = await ctx.newPage();
+await p.goto('http://127.0.0.1:8010/', {waitUntil: 'networkidle'});
+await p.evaluate(() => [...document.querySelectorAll('.sb-lb')].find(e => e.textContent === '스쿼드메이커').closest('button,a').click());
+await p.waitForTimeout(2000);
+await p.screenshot({path: 'out/shots/e7_restored.png'});
+await p.locator('.dm-head', {hasText: '⋯'}).click(); await p.waitForTimeout(500);
+await p.locator('.dm-opt', {hasText: '스쿼드 이미지 저장하기'}).click(); await p.waitForTimeout(2000);
+await p.getByText('Y2K 페이스 체크').click();
+const dump = async (n) => { await p.waitForTimeout(3000); await p.screenshot({path: `out/shots/e7_${n}.png`});
+  console.log(n, (await p.evaluate(() => [...document.querySelectorAll('button')].filter(e => e.offsetParent && e.closest('[class^=sp], [class*=" sp-"], dialog')).map(e => `${e.className}:${(e.innerText.trim() || e.getAttribute('aria-label') || '').slice(0, 20)}`))).join(' | ')); };
+await dump('s2');
+await p.getByRole('button', {name: '다음', exact: true}).click().catch(e => console.log('no next', e.message.slice(0, 80)));
+await dump('s3');
+await p.waitForTimeout(4000); await p.screenshot({path: 'out/shots/e7_s3b.png'}); await b.close();

@@ -1,0 +1,10 @@
+import {open, ask} from './lib.mjs';
+const {b, p} = await open();
+await ask(p, '레알 좋아하는데, 600억으로 나한테 맞는 팀 없을까?');
+await p.screenshot({path: 'out/shots/e2_a.png'});
+await ask(p, '골키퍼는 쿠르투아로 바꿔줘');
+await p.screenshot({path: 'out/shots/e2_b.png'});
+console.log((await p.evaluate(() => document.querySelector('#chat').innerText)).slice(-1500));
+const btns = await p.evaluate(() => [...document.querySelectorAll('button, a')].filter(e => e.offsetParent && e.getBoundingClientRect().x < 740).map(e => e.innerText.trim() || e.getAttribute('aria-label')).filter(Boolean));
+console.log(btns.join(' | '));
+await b.close();

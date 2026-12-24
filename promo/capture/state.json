@@ -1,0 +1,60 @@
+{
+  "cookies": [
+    {
+      "name": "test_cookie",
+      "value": "CheckForPermission",
+      "domain": ".doubleclick.net",
+      "path": "/",
+      "expires": 1797159568.825759,
+      "httpOnly": true,
+      "secure": true,
+      "sameSite": "None"
+    }
+  ],
+  "origins": [
+    {
+      "origin": "http://127.0.0.1:8010",
+      "localStorage": [
+        {
+          "name": "fclm-guide-seen",
+          "value": "1"
+        },
+        {
+          "name": "fclm-guide-hint",
+          "value": "1"
+        }
+      ]
+    },
+    {
+      "origin": "https://googleads.g.doubleclick.net",
+      "localStorage": [
+        {
+          "name": "fclm-guide-seen",
+          "value": "1"
+        }
+      ]
+    },
+    {
+      "origin": "https://www.google.com",
+      "localStorage": [
+        {
+          "name": "fclm-guide-seen",
+          "value": "1"
+        },
+        {
+          "name": "rc::h",
+          "value": "1797158671373"
+        }
+      ]
+    },
+    {
+      "origin": "https://ep2.adtrafficquality.google",
+      "localStorage": [
+        {
+          "name": "fclm-guide-seen",
+          "value": "1"
+        }
+      ]
+    }
+  ]
+}

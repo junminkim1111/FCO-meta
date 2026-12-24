@@ -1,0 +1,12 @@
+import {open, ask} from './lib.mjs';
+const {b, ctx, p} = await open();
+await ask(p, '레알 좋아하는데, 600억으로 나한테 맞는 팀 없을까?');
+const [pg] = await Promise.all([ctx.waitForEvent('page', {timeout: 4000}).catch(() => null), p.getByText('스쿼드메이커로 내보내기').last().click()]);
+const q = pg || p; await q.waitForTimeout(3000);
+console.log('newtab', !!pg, q.url());
+await q.screenshot({path: 'out/shots/e3_sm.png'});
+await q.getByText('스쿼드 이미지 저장하기').first().click();
+await q.waitForTimeout(2500);
+await q.screenshot({path: 'out/shots/e3_poster1.png'});
+console.log(await q.evaluate(() => [...document.querySelectorAll('dialog[open] button, [role=dialog] button')].map(e => e.innerText.trim() || e.getAttribute('aria-label')).join(' | ')));
+await b.close();

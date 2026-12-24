@@ -1,0 +1,113 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>
+@font-face{font-family:Inter;src:url(fonts/InterVariable.woff2) format('woff2');font-weight:100 900}
+@font-face{font-family:InterB;src:url(fonts/Inter-Bold.woff2) format('woff2');font-weight:700}
+@font-face{font-family:Pret;src:url(fonts/Pretendard.woff2) format('woff2');font-weight:100 900}
+html,body{margin:0;background:#000}
+#stage{position:relative;width:1080px;height:1080px;overflow:hidden;font-family:Inter,Pret,sans-serif;background:#FDFDFB;-webkit-font-smoothing:antialiased}
+#stage div,#stage span{box-sizing:border-box}
+.a{position:absolute;left:0;top:0}
+.full{position:absolute;left:0;top:0;width:1080px;height:1080px}
+</style></head>
+<body><div id="stage"></div>
+<script>
+// ───────── helpers ─────────
+const clamp=(x,a=0,b=1)=>x<a?a:x>b?b:x;
+const lerp=(a,b,t)=>a+(b-a)*t;
+const E={
+  lin:t=>t, in2:t=>t*t, in3:t=>t*t*t,
+  out2:t=>1-(1-t)*(1-t), out3:t=>1-Math.pow(1-t,3), out5:t=>1-Math.pow(1-t,5),
+  io2:t=>t<.5?2*t*t:1-Math.pow(-2*t+2,2)/2, io3:t=>t<.5?4*t*t*t:1-Math.pow(-2*t+2,3)/2,
+};
+// keyframes with per-segment ease
+function kf(f,p,e=E.lin){
+  if(f<=p[0][0])return p[0][1];
+  for(let i=0;i<p.length-1;i++){const[a,va]=p[i],[b,vb]=p[i+1];if(f<=b)return lerp(va,vb,e((f-a)/(b-a)));}
+  return p[p.length-1][1];
+}
+// monotone cubic (Fritsch–Carlson); a 3rd element pins the slope; flat outside
+function mc(f,p){
+  const n=p.length;
+  if(f<=p[0][0])return p[0][1];
+  if(f>=p[n-1][0])return p[n-1][1];
+  if(!p._m){
+    const d=[],m=[];
+    for(let i=0;i<n-1;i++)d[i]=(p[i+1][1]-p[i][1])/(p[i+1][0]-p[i][0]);
+    m[0]=d[0];m[n-1]=d[n-2];
+    for(let i=1;i<n-1;i++)m[i]=d[i-1]*d[i]<=0?0:(d[i-1]+d[i])/2;
+    for(let i=0;i<n-1;i++){
+      if(d[i]===0){m[i]=0;m[i+1]=0;continue}
+      const a=m[i]/d[i],b=m[i+1]/d[i],s=a*a+b*b;
+      if(s>9){const t=3/Math.sqrt(s);m[i]=t*a*d[i];m[i+1]=t*b*d[i];}
+    }
+    for(let i=0;i<n;i++)if(p[i][2]!==undefined)m[i]=p[i][2];
+    p._m=m;
+  }
+  let i=0;while(f>p[i+1][0])i++;
+  const[x0,y0]=p[i],[x1,y1]=p[i+1],h=x1-x0,t=(f-x0)/h,m=p._m;
+  const t2=t*t,t3=t2*t;
+  return(2*t3-3*t2+1)*y0+(t3-2*t2+t)*h*m[i]+(-2*t3+3*t2)*y1+(t3-t2)*h*m[i+1];
+}
+const vel=(fn,f)=>(fn(f+.25)-fn(f-.25))*2;     // px per frame
+const exo=(f,f0,from,to,r=.15)=>f<=f0?from:to+(from-to)*Math.pow(1-r,f-f0); // exponential ease-out
+const hx=h=>[1,3,5].map(i=>parseInt(h.slice(i,i+2),16));
+const mix=(a,b,t)=>{const A=hx(a),B=hx(b);return`rgb(${A.map((v,i)=>Math.round(lerp(v,B[i],t))).join(',')})`};
+const hash=i=>{const s=Math.sin(i*12.9898+78.233)*43758.5453;return s-Math.floor(s)};
+
+let DEFS=[],FID=0;
+function dblur(sx,sy){ // directional blur (SVG), returns css filter value
+  sx=Math.max(0,sx);sy=Math.max(0,sy);
+  if(sx<.05&&sy<.05)return'';
+  const id='b'+(FID++);
+  DEFS.push(`<filter id="${id}" x="-50%" y="-50%" width="200%" height="200%" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="${sx.toFixed(2)} ${sy.toFixed(2)}"/></filter>`);
+  return`url(#${id})`;
+}
+const rb=px=>px>.03?`blur(${px.toFixed(2)}px)`:'';
+const flt=(...a)=>{const s=a.filter(Boolean).join(' ');return s?`filter:${s};`:''};
+const img=(src,x,y,w,extra='')=>`<img src="assets/${src}.png" decoding="sync" style="position:absolute;left:${x}px;top:${y}px;width:${w}px;${extra}">`;
+const MARK_AR=160/261;
+
+// ───────── cursor ─────────
+const CUR='M2 2 L2 31.5 L9.2 24.8 L13.9 35.6 L18.6 33.6 L14 23 L23.4 23 Z';
+function cursor(x,y,{rot=0,sc=1,op=1,vx=0,vy=0}={}){
+  if(op<=.002)return'';
+  const fl=dblur(Math.min(9,Math.abs(vx)*.3),Math.min(9,Math.abs(vy)*.3));
+  return`<div style="position:absolute;left:${x-2}px;top:${y-2}px;width:28px;height:40px;transform-origin:2px 2px;transform:rotate(${rot}deg) scale(${sc*1.12});opacity:${op};${flt(fl)}"><svg width="28" height="40" viewBox="0 0 28 40" style="overflow:visible;filter:drop-shadow(0 1.5px 2.5px rgba(0,0,0,.3))"><path d="${CUR}" fill="#000" stroke="#fff" stroke-width="2.2" stroke-linejoin="round"/></svg></div>`;
+}
+
+// ───────── icons (stroke, currentColor) ─────────
+const ic=(d,s=32,sw=2.4,extra='')=>`<svg width="${s}" height="${s}" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" ${extra}>${d}</svg>`;
+const I={
+  search:'<circle cx="14" cy="14" r="8"/><path d="M20 20l6 6"/>',
+  guide:'<rect x="6" y="5" width="20" height="22" rx="4"/><path d="M11 11h10M11 16h10M11 21h6"/>',
+  chat:'<path d="M6 9a4 4 0 0 1 4-4h12a4 4 0 0 1 4 4v9a4 4 0 0 1-4 4h-7l-6 5v-5a4 4 0 0 1-3-4z"/>',
+  plus:'<path d="M16 7v18M7 16h18"/>',
+  image:'<rect x="5" y="7" width="22" height="18" rx="4"/><circle cx="12" cy="13" r="2"/><path d="M6 23l7-7 5 5 3-3 5 5"/>',
+  mic:'<rect x="12" y="4" width="8" height="15" rx="4"/><path d="M8 15a8 8 0 0 0 16 0M16 23v5"/>',
+  wifi:'<path d="M4 12.5a17 17 0 0 1 24 0M8.5 17a10.5 10.5 0 0 1 15 0M13 21.5a4 4 0 0 1 6 0"/><circle cx="16" cy="25.5" r="1.4" fill="currentColor" stroke="none"/>',
+};
+
+</script>
+<script src="shots.js"></script>
+<script>
+// ───────── timeline ─────────
+const stage=document.getElementById('stage');
+window.seek=function(f){
+  DEFS=[];FID=0;
+  const s=SHOTS.find(s=>f>=s.f0&&f<s.f1+1)||SHOTS[SHOTS.length-1];
+  const body=s.render(f);
+  stage.innerHTML=`<svg width="0" height="0" style="position:absolute"><defs>${DEFS.join('')}</defs></svg>`+body;
+};
+window.ready=(async()=>{
+  const fs=['400','500','600','700'].flatMap(w=>[`${w} 40px Inter`,`${w} 40px Pret`]);
+  fs.push('700 40px InterB');
+  await Promise.all(fs.map(s=>document.fonts.load(s,'FCLM 랭커가')));
+  await document.fonts.ready;
+  await Promise.all(PRELOAD.map(n=>{const i=new Image();i.src=`assets/${n}.png`;return i.decode()}));
+  init();
+  const q=new URLSearchParams(location.search);
+  seek(parseFloat(q.get('f')||'0'));
+  return true;
+})();
+</script></body></html>
