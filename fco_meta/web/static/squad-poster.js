@@ -220,9 +220,9 @@ function drawBasic(canvas, squad, images, {title, lineOf, formatPrice, formatVal
   g.textAlign = "left";
   g.fillStyle = "#ededef"; g.font = `700 52px ${SANS}`;
   g.fillText(title.trim() || "내 스쿼드", 56, 104, 968);
-  const t = squad.totals || {};
+  const t = squad.totals || {}, teamColor = squad.team_colors_detail?.affiliation?.current?.name;
   g.fillStyle = "#8e8e98"; g.font = `500 26px ${SANS}`;
-  g.fillText(`${squad.formation} · OVR ${t.avg_ovr != null ? Math.round(t.avg_ovr) : "–"} · 급여 ${t.total_salary ?? 0}/${t.salary_cap ?? "–"} · 스쿼드 가치 ${formatValue(t.total_price_bp)}`, 56, 150, 968);
+  g.fillText(`${squad.formation} · OVR ${t.avg_ovr != null ? Math.round(t.avg_ovr) : "–"} · 급여 ${t.total_salary ?? 0}/${t.salary_cap ?? "–"} · 스쿼드 가치 ${formatValue(t.total_price_bp)}${teamColor ? ` · 팀컬러 ${teamColor}` : ""}`, 56, 150, 968);
 
   const X = 48, Y = 184, W = 984, H = 1100;
   g.save(); g.beginPath(); g.roundRect(X, Y, W, H, 24); g.clip();
@@ -384,7 +384,7 @@ const CARD_HEADS = {
     const paper = new Path2D(); paper.roundRect(x, y, w, h, 14);
     g.save(); g.shadowColor = "rgba(60,50,30,.16)"; g.shadowBlur = 18; g.shadowOffsetY = 5; g.fillStyle = "#fffefb"; g.fill(paper); g.restore();
     g.save(); g.clip(paper); g.fillStyle = POINT; g.fillRect(x, y, 14, h); g.restore();
-    g.fillStyle = "#f4f3ef"; for (const cy of [y, y + h]) { g.beginPath(); g.arc(cut, cy, 13, 0, 7); g.fill(); }
+    g.fillStyle = d.bg; for (const cy of [y, y + h]) { g.beginPath(); g.arc(cut, cy, 13, 0, 7); g.fill(); }
     g.save(); g.strokeStyle = "#cfcac0"; g.lineWidth = 2; g.setLineDash([3, 8]); g.beginPath(); g.moveTo(cut, y + 22); g.lineTo(cut, y + h - 20); g.stroke(); g.restore();
     put(g, d.title, 78, 94, 584, 50);
     let fx = 78;
@@ -395,31 +395,32 @@ const CARD_HEADS = {
     for (const c of "*FCLM.KR*") [...CODE39[c] + "n"].forEach((n, i) => { const bw = n === "w" ? 5 : 2; if (i % 2 === 0) g.fillRect(bx, 170, bw, 22); bx += bw; });
   },
   type(g, d) {
-    const x = 50 + put(g, d.formation, 50, 202, 600, 178, {font: block}) + 40, room = 1028 - x;
-    put(g, d.title, x, 84, room, 50);
-    g.fillStyle = INKC; g.fillRect(x, 104, room, 2.5);
-    d.fields.forEach(([label, v], i) => { cap(g, label, x, 136 + i * 33); put(g, v, 1028, 137 + i * 33, room - 90, 25, {align: "right"}); });
+    const x = 50 + put(g, d.formation, 50, 202, 600, 178, {font: block, fill: d.ink}) + 40, room = 1028 - x;
+    put(g, d.title, x, 84, room, 50, {fill: d.ink});
+    g.fillStyle = d.ink; g.fillRect(x, 104, room, 2.5);
+    d.fields.forEach(([label, v], i) => { cap(g, label, x, 136 + i * 33, d.muted); put(g, v, 1028, 137 + i * 33, room - 90, 25, {fill: d.ink, align: "right"}); });
   },
   label(g, d) {
-    const x = 40, y = 34, w = 1000, h = 172, a = x + 400, b = a + 370; // 제목·팀컬러 | 포메이션(검은 칸) | 급여·구단가치
-    g.fillStyle = INKC; g.fillRect(a, y, b - a, h);
-    g.strokeStyle = INKC; g.lineWidth = 3; g.strokeRect(x + 1.5, y + 1.5, w - 3, h - 3);
+    const x = 40, y = 34, w = 1000, h = 172, a = x + 400, b = a + 370; // 제목·팀컬러 | 포메이션(색을 뒤집은 칸) | 급여·구단가치
+    g.fillStyle = d.ink; g.fillRect(a, y, b - a, h);
+    g.strokeStyle = d.ink; g.lineWidth = 3; g.strokeRect(x + 1.5, y + 1.5, w - 3, h - 3);
     g.beginPath(); g.moveTo(x, y + 104); g.lineTo(a, y + 104); g.moveTo(b, y + 86); g.lineTo(x + w, y + 86); g.stroke();
-    put(g, d.title, x + 20, y + 71, 360, 52);
-    cap(g, "팀컬러", x + 20, y + 145, INKC); put(g, d.teamColor || "없음", x + 82, y + 149, 300, 30);
+    put(g, d.title, x + 20, y + 71, 360, 52, {fill: d.ink});
+    cap(g, "팀컬러", x + 20, y + 145, d.ink); put(g, d.teamColor || "없음", x + 82, y + 149, 300, 30, {fill: d.ink});
     // 포메이션 점: 아래가 골키퍼, 위가 공격
     const rows = [1, ...d.formation.split("-").map(Number)];
-    g.fillStyle = "#fff";
+    g.fillStyle = d.bg;
     rows.forEach((n, i) => { for (let j = 0; j < n; j++) { g.beginPath(); g.arc(a + 72 + (j - (n - 1) / 2) * 24, y + h - 26 - (h - 52) * i / (rows.length - 1), 6, 0, 7); g.fill(); } });
-    cap(g, "포메이션", a + 140, y + 34, "#fff");
-    put(g, d.formation, a + 138, y + 146, 214, 100, {font: block, fill: "#fff"});
-    cap(g, "급여", b + 18, y + 31, INKC); put(g, d.pay, x + w - 18, y + 32, 140, 23, {align: "right"});
-    g.lineWidth = 2; g.strokeRect(b + 19, y + 47, 192, 22); g.fillStyle = INKC; g.fillRect(b + 23, y + 51, 184 * d.payRatio, 14);
-    cap(g, "구단가치", b + 18, y + 114, INKC); put(g, d.value, b + 18, y + 153, 196, 35);
+    cap(g, "포메이션", a + 140, y + 34, d.bg);
+    put(g, d.formation, a + 138, y + 146, 214, 100, {font: block, fill: d.bg});
+    cap(g, "급여", b + 18, y + 31, d.ink); put(g, d.pay, x + w - 18, y + 32, 140, 23, {fill: d.ink, align: "right"});
+    g.lineWidth = 2; g.strokeRect(b + 19, y + 47, 192, 22); g.fillStyle = d.ink; g.fillRect(b + 23, y + 51, 184 * d.payRatio, 14);
+    cap(g, "구단가치", b + 18, y + 114, d.ink); put(g, d.value, b + 18, y + 153, 196, 35, {fill: d.ink});
   },
   timing(g, d) {
     const x = 40, y = 34, w = 1000, h = 172, DIM = "#8c8c94", cut = 690;
     g.beginPath(); g.roundRect(x, y, w, h, 16); g.fillStyle = "#0d0d0f"; g.fill();
+    if (d.ink !== INKC) { g.strokeStyle = "rgba(255,255,255,.2)"; g.lineWidth = 2; g.stroke(); } // 어두운 배경에서 판이 묻히지 않게
     put(g, d.title, 68, 88, 590, 44, {fill: "#fff"});
     // 라인별 OVR = 구간 기록: 가장 높은 라인은 보라, 가장 낮은 라인은 노랑, 나머지는 초록
     const line = Object.entries(d.line), all = line.map(([, v]) => v), max = Math.max(...all), min = Math.min(...all);
@@ -433,13 +434,14 @@ const CARD_HEADS = {
   },
 };
 
-function drawCards(canvas, squad, images, {title, cardHead, formatPrice, formatValue}) {
+function drawCards(canvas, squad, images, {title, cardHead, cardBg, formatPrice, formatValue}) {
   const g = canvas.getContext("2d");
   g.textBaseline = "alphabetic"; g.textAlign = "left";
-  g.fillStyle = "#f4f3ef"; g.fillRect(0, 0, 1080, 1350);
+  const light = luminance(cardBg) > .28, ink = light ? INKC : "#fff", muted = light ? "rgba(18,18,18,.55)" : "rgba(255,255,255,.65)";
+  g.fillStyle = cardBg; g.fillRect(0, 0, 1080, 1350);
   const t = squad.totals || {}, pay = `${t.total_salary ?? 0}/${t.salary_cap ?? "–"}`, value = formatValue(t.total_price_bp);
   const teamColor = squad.team_colors_detail?.affiliation?.current?.name;
-  CARD_HEADS[cardHead](g, {title: title.trim() || "내 스쿼드", formation: squad.formation, pay, value, teamColor, line: t.line_ovr || {},
+  CARD_HEADS[cardHead](g, {bg: cardBg, ink, muted, title: title.trim() || "내 스쿼드", formation: squad.formation, pay, value, teamColor, line: t.line_ovr || {},
     payRatio: t.salary_cap ? Math.min(1, t.total_salary / t.salary_cap) : 0,
     fields: [["급여", pay], ["구단가치", value], teamColor && ["팀컬러", teamColor]].filter(Boolean)});
 
@@ -517,8 +519,8 @@ function drawCards(canvas, squad, images, {title, cardHead, formatPrice, formatV
     g.fillStyle = "#fff"; g.fillText(label, cx, by + CARD_H * k - 4 + PILL / 2 + 1, pw - 20);
     g.textAlign = "left"; g.textBaseline = "alphabetic";
   }
-  g.drawImage(images.inkLogo, 52, 1294, 122, 26);
-  g.fillStyle = MUTED; g.font = `500 22px ${SANS}`; g.textAlign = "right";
+  g.drawImage(light ? images.inkLogo : images.logo, 52, 1294, 122, 26);
+  g.fillStyle = muted; g.font = `500 22px ${SANS}`; g.textAlign = "right";
   g.fillText("fclm.kr", 1028, 1316);
   g.textAlign = "left";
 }
@@ -1288,6 +1290,7 @@ const TEMPLATES = [
   { id: "ink", name: "수묵화", sample: "/static/poster/sample-ink.webp", draw: drawInk },
 ];
 const PITCH_SWATCHES = ["#80232b", "#1f5f36", "#1d3461", "#26221f"];
+const CARD_SWATCHES = ["#f4f3ef", "#161616", "#1b2d52", "#cfdcea"];
 const PAPER_SWATCHES = [PAPER, "#ffffff", "#d9d4c7", "#1c1a18"];
 const ICON = {
   close: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>',
@@ -1327,7 +1330,7 @@ export function openSquadPoster({snapshot, el, traitIcons, lineOf, formatPrice, 
   const seasons = (id) => { if (!seasonLists.has(id)) seasonLists.set(id, fetchSeasons(id).catch(() => [])); return seasonLists.get(id); };
   const title = snapshot.title || "";
   const caption = title === "스쿼드메이커" ? "" : title;
-  const opts = { title, caption, y2kTitle: Y2K_TITLE, pixelName: caption, pixelTitle: PIXEL_TITLE, pixelStyle: "character", cardHead: "ticket",
+  const opts = { title, caption, y2kTitle: Y2K_TITLE, pixelName: caption, pixelTitle: PIXEL_TITLE, pixelStyle: "character", cardHead: "ticket", cardBg: CARD_SWATCHES[0],
     run1: "Starting", run2: "XI", pitch: PITCH_SWATCHES[0], paper: PAPER, lineOf, formatPrice, formatValue };
   let tpl = null, squad, images, renderId = 0, dialog;
   const ready = () => images?.players.size && dialog?.open;
@@ -1427,6 +1430,7 @@ export function openSquadPoster({snapshot, el, traitIcons, lineOf, formatPrice, 
         value: opts.cardHead, ariaLabel: "상단 디자인",
         onChange: value => { opts.cardHead = value; redraw(); },
       })),
+      sec("배경색", swatches("cardBg", CARD_SWATCHES, "배경색")),
       sec("제목", input("title", "내 스쿼드")),
     ],
     pixel: [

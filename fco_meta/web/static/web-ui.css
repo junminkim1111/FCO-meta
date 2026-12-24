@@ -3144,6 +3144,21 @@
   .sm-cc-head:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .sm-cc-icon { display: grid; place-items: center; flex: none; width: calc(34px * var(--g)); height: 34px; margin-right: calc(11px * var(--g));
     border-radius: 10px; overflow: hidden; opacity: var(--g); background: #111216; color: #fff; }
+  /* 접힌 칸 그라데이션: 교체(초록)·불러오기(파랑)처럼 카드마다 제 색. 질문은 분홍, 시즌 확인은 청록 */
+  .sm-cc-icon {
+    background:
+      url("/static/sand-grain.png"),
+      radial-gradient(60% 90% at 4% 100%, #f27aa8 0%, transparent 60%),
+      radial-gradient(50% 80% at 100% 0%, #8a1f4e 0%, transparent 65%),
+      linear-gradient(100deg, #d94f86 0%, #c43d74 55%, #ab2f63 100%);
+    background-blend-mode: overlay, normal, normal, normal; }
+  .sm-ss-amb-choice .sm-cc-icon {
+    background:
+      url("/static/sand-grain.png"),
+      radial-gradient(60% 90% at 4% 100%, #3fb5a8 0%, transparent 60%),
+      radial-gradient(50% 80% at 100% 0%, #0b4f4c 0%, transparent 65%),
+      linear-gradient(100deg, #1f8f86 0%, #187d76 55%, #126c68 100%);
+    background-blend-mode: overlay, normal, normal, normal; }
   .sm-cc-head-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
   .sm-cc-title-row { display: flex; align-items: center; gap: 7px; min-width: 0; }
   .sm-cc-title-row strong { font-size: 15.5px; font-weight: 700; letter-spacing: -.015em; line-height: 1.3; color: #111216; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
