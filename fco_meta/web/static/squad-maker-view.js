@@ -642,7 +642,7 @@ export function mountSquadMakerView(container, deps) {
         cover = el("img", { alt: "", src: srcs.shift() });
         cover.onerror = () => { const s = srcs.shift(); if (s) cover.src = s; else cover.remove(); };
       }
-      pixelSwap(host, { cover, pixelColor: GRADE_COLOR((now || before)?.grade || 1), gridSize: 8, animationStepDuration: 0.35, delay: n++ * 90 });
+      pixelSwap(host, { cover, pixelColor: GRADE_COLOR((now || before)?.grade || 1), gridSize: 14, animationStepDuration: 0.35, delay: n++ * 90 });
     });
   }
 
@@ -3005,8 +3005,8 @@ export function mountSquadMakerView(container, deps) {
       const loadBtn = el("button", { type: "button", class: "sm-ins-btn", text: "불러오기" });
       loadBtn.addEventListener("click", () => {
         selectedTarget = null;
+        setLeftTab("squad"); // 경기장이 보인 뒤에 바꿔야 픽셀 교체가 제 크기로 재생된다
         applyRemoteState(item.snapshot, { highlightChanged: true });
-        setLeftTab("squad");
       });
       const delBtn = el("button", { type: "button", class: "sm-ins-btn danger", text: "삭제" });
       delBtn.addEventListener("click", () => {
