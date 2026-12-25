@@ -1848,7 +1848,7 @@ def test_search_players_through_toolbox(toolbox, monkeypatch):
     result = run(toolbox, "search_players", {"team_color": "밀란", "roles": ["FW"], "preferred_foot": "왼발",
                                              "weak_foot": 4, "max_price": "5억",
                                              "abilities": [{"name": "속력", "min": 100}]})
-    assert result == {"players": [], "possibly_truncated": False}
+    assert result == {"players": [], "stats_grade": 1, "possibly_truncated": False}
     assert (sent["teamcolorid"], sent["strPosition"], sent["preferredfoot"], sent["n1FootAblity"],
             sent["n8PlayerGrade1Max"]) == ("1025", ",24,25,26,", "2", "4", 500000)
     assert (sent["n1Ability1Min"], sent["n1Ability1Max"]) == (100, 200)
@@ -2044,6 +2044,36 @@ def test_search_players_leaves_bench_only_cards_out_unless_asked(monkeypatch):
     for args in ({}, {"bench": True}, {"seasons": ["ICONTM_B"]}):
         player_search.search_players(**args)
     assert sent == [",100,273,", None, ",110,"]
+
+
+def test_search_players_returns_salary_and_the_asked_stats(monkeypatch):
+    """능력치가 결과에 없어 모델이 카드마다 상세를 불러 도구 한도 30번을 채웠다 (센터백 두 명 교체 124~173초)."""
+    from fco_meta.chatbot import player_search
+
+    names = {"sprintspeed": "속력", "acceleration": "가속력", "strength": "몸싸움", "stamina": "스태미너", "standingtackle": "태클", "height": "키"}
+    codes = {v: k for k, v in names.items()}
+    defaults = dict(zip(("strSkill1", "strSkill2", "strSkill3", "strSkill4"), names))
+    monkeypatch.setattr(player_search, "_form", lambda day: (defaults, {"strSkill1": codes, "strAbility1": codes}, {"strSkill1": names}))
+    sent = []
+
+    class Response:
+        def __init__(self, data):
+            shown = [data[f"strSkill{i}"] for i in (1, 2, 3, 4)]
+            sent.append(shown)
+            cells = "".join(f'<div class="td td_ar"><span><span class="skillData_1" data-type="{c}"> {110 + i} </span></span></div>' for i, c in enumerate(shown))
+            self.text = ('<div id="area_playerunit_1"><div class="info_top"><div class="season"><img src="/season/25UCL.png"></div><div class="name">코나테</div></div>'
+                         f'<div class="td td_ar"><span class="pay">25</span></div>{cells}</div>')
+
+        def raise_for_status(self):
+            pass
+
+    monkeypatch.setattr(player_search.httpx, "post", lambda url, data, timeout: Response(data))
+    result = player_search.search_players(sort="속력", show_stats=["태클"], min_height=190, bench=True)
+    assert result["players"][0]["salary"] == 25 and result["stats_grade"] == 1
+    assert result["players"][0]["stats"] == {"속력": 110, "태클": 111, "키": 112, "가속력": 113}
+    player_search.search_players(abilities=[{"name": "태클", "min": 100}], bench=True)
+    player_search.search_players(bench=True)
+    assert sent[1:] == [["standingtackle", "sprintspeed", "acceleration", "strength"], ["sprintspeed", "acceleration", "strength", "stamina"]]
 
 
 def test_search_players_maps_canvas_roles_to_datacenter_positions(monkeypatch):
