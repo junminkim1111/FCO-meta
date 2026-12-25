@@ -30,7 +30,13 @@ def get(url):
     return PAGES[url]
 
 
-def test_collect_then_lookup_returns_compact_sourced_items():
+def test_collect_then_lookup_returns_compact_sourced_items(monkeypatch):
+    class Clock(datetime):  # active_only compares with today: pin it, or the test expires with the event
+        @classmethod
+        def now(cls, tz=None):
+            return NOW
+
+    monkeypatch.setattr("fco_meta.official.datetime", Clock)
     conn = sqlite3.connect(":memory:")
     collect(conn, get, NOW)
     collect(conn, get, NOW)  # same day: no duplicate rows, no refetch needed
