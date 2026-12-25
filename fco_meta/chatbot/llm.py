@@ -35,6 +35,7 @@ from .tools import MODE_TOOLS, Toolbox, for_model, question_mode, tools_for
 log = logging.getLogger(__name__)
 
 MAX_HISTORY_TURNS = 10  # 이전 질문·답은 최근 이만큼만 모델에 다시 보낸다 (긴 대화의 토큰과 흐려지는 맥락을 막는다)
+THINK_BACK_AFTER = 2  # 도구를 이만큼 부른 뒤(세 번째 요청)부터 앞의 생각을 돌려보낸다. 여러 번 부르는 질문은 빨라지고, 두 번에 끝나는 질문은 오히려 느려졌다 (2026-12-25 비교)
 MAX_TOOL_ROUNDS = 15  # 이만큼 도구를 부른 뒤에는 도구를 끄고 지금까지의 결과로 답하게 한다
 NOTICE_AT_ROUNDS = 10  # 도구 요청이 이만큼 쌓이면 도구 결과에 남은 횟수를 붙인다 (모델이 한도를 모르고 도구를 또 부르다 DSML을 쓰지 않게)
 NOTICE_AT_CALLS = 22  # 호출 수로도 같은 안내 (MAX_TOOL_CALLS 앞)
@@ -577,11 +578,13 @@ class OpenAIChat(ToolChat):
     def _round(self, messages: list[dict[str, Any]], final: bool) -> Generator[str, None, Reply]:
         left = self._left()
         tools = [*self.tools, research.TOOL] if self.research_enabled else self.tools
-        body = {"model": self.model, "messages": messages, "tools": tools, "tool_choice": "none" if final else "auto",
+        think_back = not self._no_think and sum("tool_calls" in m for m in messages) >= THINK_BACK_AFTER
+        sent = messages if think_back else [{k: v for k, v in m.items() if k != "reasoning_content"} for m in messages]
+        body = {"model": self.model, "messages": sent, "tools": tools, "tool_choice": "none" if final else "auto",
                 "stream": True, "stream_options": {"include_usage": True}, **self.extra}  # fmt: skip
         if self._no_think:  # 마무리: 생각 없이 바로 답 (OpenRouter·OpenGateway 같은 형식)
             body["reasoning"] = {"enabled": False}
-        text, finish = "", None
+        text, thinking, finish = "", "", None
         calls: dict[int, dict[str, Any]] = {}  # 도구 호출은 조각으로 온다: index → 모은 호출
         usage: dict[str, Any] = {}
         generation_id = None
@@ -614,6 +617,7 @@ class OpenAIChat(ToolChat):
                         if think := delta.get("reasoning") or delta.get("reasoning_content"):
                             if self.thoughts:
                                 yield Thought(think)
+                        thinking += delta.get("reasoning_content") or ""  # DeepSeek 것만 돌려보낸다
                         for part in delta.get("tool_calls") or []:
                             call = calls.setdefault(part.get("index", 0), {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
                             call["id"] = part.get("id") or call["id"]
@@ -649,7 +653,8 @@ class OpenAIChat(ToolChat):
                 args = {"_invalid_arguments": call["function"]["arguments"]}  # 도구가 오류로 돌려준다
             uses.append((call["id"], call["function"]["name"], args))
         stop = {"stop": "end", "tool_calls": "tool", "length": "max_tokens", "content_filter": "refusal"}.get(finish, "end")
-        message = {"role": "assistant", **({"content": text} if text else {}), **({"tool_calls": tool_calls} if tool_calls else {})}
+        message = {"role": "assistant", **({"content": text} if text else {}), **({"reasoning_content": thinking} if thinking else {}),
+                   **({"tool_calls": tool_calls} if tool_calls else {})}  # fmt: skip
         return Reply(text=text, uses=uses, stop=stop, message=message)
 
     def _tool_results(self, results: list[tuple[str, str, bool]]) -> list[dict[str, Any]]:
