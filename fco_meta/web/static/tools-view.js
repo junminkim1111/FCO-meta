@@ -28,26 +28,25 @@ function formatCommaBp(val) {
   return n.toLocaleString() + " BP";
 }
 
-// "1조 2,345억 6,000만" 같은 한글 단위 입력(또는 숫자만)을 BP로 바꾼다
+// "1조 2,345억 6,000만", "1.5억", "3억 5천만" 같은 한글 단위 입력(또는 숫자만)을 BP로 바꾼다
 function parseKoreanBp(raw) {
-  const text = String(raw || "");
-  if (!/[해경조억만]/.test(text)) return parseDigitsBigInt(text);
-  let total = 0n;
-  for (const [, num, unit] of text.matchAll(/([\d,]+)\s*([해경조억만])?/g)) {
-    const n = BigInt(num.replace(/,/g, "") || "0");
-    total += n * (unit ? UNIT_SIZES[UNIT_LABELS.indexOf(unit)] : 1n);
+  const text = String(raw || "").replace(/[^\d.해경조억만천백십]/g, "");
+  const SMALL = { 천: 1000n, 백: 100n, 십: 10n };
+  let total = 0n, above = 1n; // above: 바로 앞에 나온 큰 단위
+  for (const [, body, unit] of text.matchAll(/([\d.천백십]*)([해경조억만]|$)/g)) {
+    let size = unit ? UNIT_SIZES[UNIT_LABELS.indexOf(unit)] : 1n;
+    if (!unit && above > 10000n && /[천백십]$/.test(body)) size = above / 10000n; // "10억 5천" = 10억 5천만
+    for (const [, num = "1", digit, alone] of body.matchAll(/([\d.]+)([천백십]?)|([천백십])/g)) {
+      const [int, frac = ""] = num.split(".");
+      const scale = size * (SMALL[digit || alone] || 1n);
+      total += BigInt(int || "0") * scale + (BigInt(frac || "0") * scale) / 10n ** BigInt(frac.length);
+    }
+    above = size;
   }
   return total >= MAX_CAP_BP ? MAX_CAP_BP - 1n : total;
 }
 
 const fmtPrice = (n) => formatKoreanBp(n).replace(/ BP$/, "");
-
-function parseDigitsBigInt(raw) {
-  const clean = String(raw || "").replace(/\D/g, "");
-  if (!clean) return 0n;
-  const v = BigInt(clean);
-  return v >= MAX_CAP_BP ? MAX_CAP_BP - 1n : v;
-}
 
 const POS_LIST = ["ST", "CF", "RW", "LW", "CAM", "CM", "RM", "LM", "CDM", "RB", "LB", "RWB", "LWB", "CB", "SW", "GK"];
 const FEEL_PRIORITIES = {
@@ -229,7 +228,7 @@ export function mountToolsView(container, deps) {
         value: r.maxDiscount > 0n ? r.maxDiscount.toLocaleString() : "", ariaLabel: "최대 할인 한도 BP",
       });
       capIn.addEventListener("input", () => {
-        r.maxDiscount = parseDigitsBigInt(capIn.value);
+        r.maxDiscount = parseKoreanBp(capIn.value);
         renderFeeResult();
       });
 

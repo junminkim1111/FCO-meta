@@ -62,7 +62,9 @@ async function failure(res) {
   return err;
 }
 async function api(path, options) {
-  const res = await fetch(path, options);
+  const res = await fetch(path, options).catch((e) => { // 연결 실패면 브라우저의 영어 오류("Failed to fetch") 대신 안내문
+    throw e.name === "AbortError" ? e : new Error("연결이 끊겼어요. 인터넷 연결을 확인하고 다시 해 주세요.");
+  });
   if (!res.ok) throw await failure(res);
   return res.json();
 }
