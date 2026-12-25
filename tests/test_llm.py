@@ -232,6 +232,38 @@ def test_openai_compatible_thoughts_from_reasoning_content(toolbox):  # noqa: F8
     assert [p.text for p in pieces if isinstance(p, Thought)] == ["먼저 생각"]
 
 
+def test_thoughts_go_back_from_the_third_request_only(toolbox):  # noqa: F811
+    # 두 번에 끝나는 질문은 그대로 두고, 세 번째 요청부터 앞의 생각을 모두 돌려보낸다 (OpenRouter의 delta.reasoning은 보내지 않는다)
+    import json
+
+    from fco_meta.chatbot.llm import OpenAIChat
+
+    def round_(n, field="reasoning_content", **kw):
+        lines = completion(**kw)
+        for part in (f"생각{n}", "끝"):
+            lines.insert(-3, "data: " + json.dumps({"choices": [{"delta": {field: part}}]}))
+        return lines
+
+    def replies(field="reasoning_content"):
+        calls = [{"id": f"c{n}", "type": "function", "function": {"name": "recommend_players", "arguments": json.dumps({"team_color": "아스널", "role": r})}}
+                 for n, r in enumerate(("DM", "CB"), 1)]
+        return [round_(1, field, tool_calls=[calls[0]], finish="tool_calls"), round_(2, field, tool_calls=[calls[1]], finish="tool_calls"), round_(3, field, content="답입니다."),
+                round_(4, field, content="다음 답입니다.")]
+
+    def sent(http):
+        return [[m["reasoning_content"] for m in r["messages"] if "reasoning_content" in m] for r in http.requests]
+
+    http = FakeHttp(replies())
+    chat = OpenAIChat(http, toolbox, model="deepseek/deepseek-v4.1-flash-eco", base_url="https://example.test/v1", api_key="k")
+    chat.ask("질문")
+    chat.ask("다음 질문")  # 지난 질문의 생각은 넘기지 않는다
+    assert sent(http) == [[], [], ["생각1끝", "생각2끝"], []]
+
+    http = FakeHttp(replies("reasoning"))
+    OpenAIChat(http, toolbox, model="openai/gpt-6-luna", base_url="https://example.test/v1", api_key="k").ask("질문")
+    assert sent(http) == [[], [], []]
+
+
 def test_thoughts_stream_piece_by_piece_before_the_answer(toolbox):  # noqa: F811
     # 생각을 다 모았다 보내면 화면의 '생각함' 시간이 0.0초가 된다 → 조각마다 바로 보낸다
     import json
