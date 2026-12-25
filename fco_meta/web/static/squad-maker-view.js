@@ -4425,6 +4425,16 @@ export function mountSquadMakerView(container, deps) {
 
     const attachedPayload = smAttached.flatMap((x) => x.group || [x]).map(({ _key, label, chipText, ...rest }) => rest);
     const attachedTags = smAttached.map((item) => item.label);
+    const sentAttached = smAttached.slice();
+    // 답을 못 받은 질문은 첨부째 입력창에 되돌려 둔다 (그새 새로 쓰고 있으면 그대로 둔다)
+    const restoreQuestion = () => {
+      if (chatInput.value) return;
+      chatInput.value = msg;
+      if (!smAttached.length && sentAttached.length) {
+        smAttached.push(...sentAttached);
+        renderAttachedChips();
+      }
+    };
     if (smAttached.length) {
       smAttached.length = 0;
       renderAttachedChips();
@@ -4441,6 +4451,13 @@ export function mountSquadMakerView(container, deps) {
     const beforeState = state;
     let undoAvailable = false;
     let latestSquadSnap = null;
+    let answered = false; // done까지 받았는가 (서버가 끝까지 답했을 때만 온다)
+    const onDone = (ev) => {
+      answered = true;
+      if (latestSquadSnap || appliedSummaries.length) addChangeCard(reply, beforeState, latestSquadSnap, appliedSummaries, undoAvailable);
+      reply.finish();
+      if (ev.error) { restoreQuestion(); headerEye.sad?.(); } else headerEye.smile?.();
+    };
 
     try {
       recordFeature("squad_chat");
@@ -4535,9 +4552,7 @@ export function mountSquadMakerView(container, deps) {
           } else if (ev.type === "delta") {
             reply.pushDelta(ev.text);
           } else if (ev.type === "done") {
-            if (latestSquadSnap || appliedSummaries.length) addChangeCard(reply, beforeState, latestSquadSnap, appliedSummaries, undoAvailable);
-            reply.finish();
-            headerEye.smile?.();
+            onDone(ev);
             attachedTeam = null;
             updateSessionTeamBadge();
           }
@@ -4549,21 +4564,21 @@ export function mountSquadMakerView(container, deps) {
           if (ev.type === "team_import") importCards.push(ev);
           if (ev.type === "choice_card") choiceCards.push(ev);
           if (ev.type === "delta") reply.pushDelta(ev.text);
-          if (ev.type === "done") {
-            if (latestSquadSnap || appliedSummaries.length) addChangeCard(reply, beforeState, latestSquadSnap, appliedSummaries, undoAvailable);
-            reply.finish();
-            headerEye.smile?.();
-          }
+          if (ev.type === "done") onDone(ev);
         } catch {}
       }
+      if (!answered) throw new Error("답이 끝나기 전에 연결이 끊김");
     } catch (err) {
       if (err.name === "AbortError") reply.fail("요청을 멈췄어요.");
       else if (err.status === 401 && onAuthRequired) {
         reply.fail(err.message || "로그인하면 계속 쓸 수 있어요.");
-        if (textOverride == null && !chatInput.value) chatInput.value = msg;
+        restoreQuestion();
         onAuthRequired(err.message || "로그인하면 계속 쓸 수 있어요.");
       } else {
-        reply.fail(err.message || "AI 응답에 실패했어요.");
+        // 서버가 거절한 이유(err.status가 있음)는 그대로, 그 밖에는 브라우저의 영어 오류 대신 안내문
+        reply.fail(err.status ? err.message : "연결이 끊겨 답을 받지 못했어요. 잠깐 뒤에 다시 물어봐 주세요.");
+        if (latestSquadSnap) addChangeCard(reply, beforeState, latestSquadSnap, appliedSummaries, undoAvailable); // 이미 바뀐 캔버스는 되돌릴 수 있게
+        restoreQuestion();
         headerEye.sad?.();
       }
     } finally {

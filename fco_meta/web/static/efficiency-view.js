@@ -33,6 +33,7 @@ export function mountEfficiencyView(container, deps) {
     sort: "return_rate",
     minPrice: 1_000_000,
     simCard: null,
+    simWant: null, // 고른(불러오는 중인) 카드. 늦게 온 다른 카드의 응답은 버린다
     simGrade: 7,
     simGauge: 5,
     overrides: { material: null, current: null, success: null },
@@ -250,7 +251,6 @@ export function mountEfficiencyView(container, deps) {
 
     const { mult, feePct } = sellMult();
     const baseRate = Number(c.success_rates[String(g)] || 0);
-    const actualRate = baseRate * (state.simGauge / 5);
     const succNet = succPrice * mult;
 
     const breakDist = c.break_dist[String(g)] || { "1": 1 };
@@ -262,11 +262,7 @@ export function mountEfficiencyView(container, deps) {
     });
 
     const totalCost = currPrice + matCost;
-    const expectedRecovery = actualRate * succNet + (1 - actualRate) * failEv;
-    const expectedProfit = expectedRecovery - totalCost;
-    const retRate = totalCost > 0 ? expectedRecovery / totalCost : 0;
-    const isGain = expectedProfit >= 0;
-
+    const probBadge = el("span", { class: "eff-prob-badge" });
     const cardHead = el("div", { class: "tr-player-card" },
       photo({ sp_id: c.spid, pid: c.pid, name: c.name, grade: g }),
       el("div", { class: "tr-p-meta" },
@@ -274,7 +270,7 @@ export function mountEfficiencyView(container, deps) {
           c.season_img ? el("img", { src: c.season_img, alt: c.season_code || "", class: "pick-ss", onerror() { this.remove(); } }) : null,
           el("strong", { text: c.name })),
         el("div", { class: "stat", text: `${c.main_position || "-"} · ${g}강 OVR ${matInfo.eff_ovr || c.base_ovr}` })),
-      el("span", { class: "eff-prob-badge", text: `성공 ${(actualRate * 100).toFixed(2)}%` }));
+      probBadge);
 
     const stepRow = el("div", { class: "eff-steps" },
       ...Array.from({ length: 12 }, (_, i) => i + 1).map((step) => {
@@ -290,19 +286,31 @@ export function mountEfficiencyView(container, deps) {
     const gaugeRange = el("input", {
       type: "range", min: "1", max: "5", step: "0.5", value: String(state.simGauge), ariaLabel: "강화 부스트 게이지",
     });
-    const gaugeLabel = el("strong", { text: `${state.simGauge.toFixed(1)} 칸 (${Math.round((state.simGauge / 5) * 100)}%)` });
+    const gaugeLabel = el("strong");
+    const hero = el("div");
+    // 게이지에 따라 바뀌는 곳만 다시 쓴다 (통째로 다시 그리면 끌고 있던 슬라이더가 새로 만들어져 손에서 놓친다)
+    const paintGauge = () => {
+      const actualRate = baseRate * (state.simGauge / 5);
+      const expectedRecovery = actualRate * succNet + (1 - actualRate) * failEv;
+      const expectedProfit = expectedRecovery - totalCost;
+      const retRate = totalCost > 0 ? expectedRecovery / totalCost : 0;
+      const isGain = expectedProfit >= 0;
+      probBadge.textContent = `성공 ${(actualRate * 100).toFixed(2)}%`;
+      gaugeLabel.textContent = `${state.simGauge.toFixed(1)} 칸 (${Math.round((state.simGauge / 5) * 100)}%)`;
+      hero.className = `eff-sim-hero ${isGain ? "gain" : "loss"}`;
+      hero.replaceChildren(
+        el("div", {},
+          el("span", { class: "k", text: "1회 기대 손익" }),
+          el("strong", { class: "v", text: (isGain ? "+" : "") + formatBpShort(expectedProfit) + " BP" })),
+        el("div", { class: "right" },
+          el("span", { class: "k", text: "회수율" }),
+          el("strong", { class: "v", text: `${retRate.toFixed(2)}배` })));
+    };
+    paintGauge();
     gaugeRange.addEventListener("input", () => {
       state.simGauge = Number(gaugeRange.value);
-      renderSimulator();
+      paintGauge();
     });
-
-    const hero = el("div", { class: `eff-sim-hero ${isGain ? "gain" : "loss"}` },
-      el("div", {},
-        el("span", { class: "k", text: "1회 기대 손익" }),
-        el("strong", { class: "v", text: (isGain ? "+" : "") + formatBpShort(expectedProfit) + " BP" })),
-      el("div", { class: "right" },
-        el("span", { class: "k", text: "회수율" }),
-        el("strong", { class: "v", text: `${retRate.toFixed(2)}배` })));
 
     const breakdown = el("dl", { class: "eff-sim-rows" },
       el("div", {}, el("dt", { text: `재료값 (OVR ${matInfo.eff_ovr || "-"} × 5)` }), el("dd", { class: "neg", text: `- ${formatBpShort(matCost)} BP` })),
@@ -351,24 +359,31 @@ export function mountEfficiencyView(container, deps) {
   }
 
   async function loadSimCard(spid) {
+    state.simWant = spid;
     simDrop.hidden = true;
     simBody.replaceChildren(el("div", { class: "rec-loading" }, el("div", { class: "logo-loader", role: "status", ariaLabel: "불러오는 중" })));
     try {
-      state.simCard = await api(`/api/efficiency/upgrade/card/${spid}`);
+      const card = await api(`/api/efficiency/upgrade/card/${spid}`);
+      if (state.simWant !== spid) return;
+      state.simCard = card;
       renderSimulator();
     } catch (e) {
+      if (state.simWant !== spid) return;
+      state.simWant = null;
       simBody.replaceChildren(el("p", { class: "error", text: e.message }));
     }
   }
 
   async function initSimulator() {
-    if (state.simCard) return;
+    if (state.simCard || state.simWant) return;
     try {
       const res = await api("/api/cards/search?limit=1");
+      if (state.simWant) return; // 기다리는 사이 사용자가 선수를 골랐다
       const first = res.cards?.[0];
       if (first) loadSimCard(first.spid);
       else simBody.replaceChildren(el("p", { class: "stat", text: "DB에 강화 시세 데이터가 아직 없어요." }));
     } catch (e) {
+      if (state.simWant) return;
       simBody.replaceChildren(el("p", { class: "error", text: e.message }));
     }
   }
@@ -425,25 +440,21 @@ export function mountEfficiencyView(container, deps) {
     onChange: (v) => { if (v !== state.shopCategory) { state.shopCategory = v; trackShop(); loadShop(); } },
   });
 
-  function renderShopControls() {
-    catSeg.set(state.shopCategory);
-
-    const qIn = el("input", {
-      type: "search", class: "rk-search", placeholder: "상품명 검색…", value: state.shopQuery, ariaLabel: "상품명 검색",
-    });
-    let st = 0;
-    qIn.addEventListener("input", () => {
-      clearTimeout(st);
-      st = setTimeout(() => { state.shopQuery = qIn.value.trim(); if (state.shopQuery) recordFeature("shop_search"); loadShop(); }, 250);
-    });
-
-    shopControls.replaceChildren(
-      el("div", { class: "eff-filter-row" }, catSeg, el("span", { class: "stat", text: "평균 BP / 재화 1 높은 순" })),
-      qIn);
-  }
+  // 검색칸은 한 번만 만든다 (목록을 부를 때마다 새로 만들면 입력하던 글자와 포커스를 잃는다)
+  const shopSearchIn = el("input", {
+    type: "search", class: "rk-search", placeholder: "상품명 검색…", ariaLabel: "상품명 검색",
+  });
+  let shopTimer = 0;
+  shopSearchIn.addEventListener("input", () => {
+    clearTimeout(shopTimer);
+    shopTimer = setTimeout(() => { state.shopQuery = shopSearchIn.value.trim(); if (state.shopQuery) recordFeature("shop_search"); loadShop(); }, 250);
+  });
+  shopControls.replaceChildren(
+    el("div", { class: "eff-filter-row" }, catSeg, el("span", { class: "stat", text: "평균 BP / 재화 1 높은 순" })),
+    shopSearchIn);
 
   async function loadShop() {
-    renderShopControls();
+    catSeg.set(state.shopCategory);
     const seq = ++state.shopSeq;
     shopList.replaceChildren(el("div", { class: "rec-loading" }, el("div", { class: "logo-loader", role: "status", ariaLabel: "불러오는 중" })));
     try {
