@@ -55,6 +55,8 @@ PROPERTIES = {
                  "properties": {"name": TEXT, "min": INTEGER, "max": INTEGER}, "required": ["name"]},
                  "description": "능력치 범위. 예: [{\"name\":\"속력\",\"min\":130}]"},
     "sort": {**TEXT, "description": "급여, OVR, 가격, 평점 또는 능력치 이름"},
+    "show_stats": {**STRINGS, "maxItems": 4, "description": "결과의 stats에 넣을 능력치·키 최대 4개. 예: [\"속력\",\"키\",\"태클\"]. "
+                   "sort·abilities·키 조건에 쓴 것은 저절로 들어가고, 남는 칸은 속력·가속력·몸싸움·스태미너"},
     "ascending": {"type": "boolean", "description": "sort 오름차순 (기본 내림차순)"},
     "bench": {"type": "boolean", "description": "후보(벤치)용 검색이면 true. 생략하면 선발로 못 쓰는 ICON TM(제한) 카드는 빠짐"},
     "limit": {**INTEGER, "minimum": 1, "description": "결과 최대 개수 (기본 전부, 최대 200)"},
@@ -213,16 +215,24 @@ def _search_html(args):
                 form[f"n1Ability{i}{bound.title()}"] = ability[bound]
         if form[f"n1Ability{i}Min"] > form[f"n1Ability{i}Max"]:
             raise ValueError("능력치 최솟값이 최댓값보다 큽니다.")
+    shown = []  # 결과 표의 능력치 네 칸
     if "sort" in args:
         sort = {"급여": "salary", "ovr": "overallrating", "가격": "n8playergrade1", "평점": "n4AvgAssessmentPoint",
                 "salary": "salary", "price": "n8playergrade1", "rating": "n4AvgAssessmentPoint"}.get(_key(args["sort"]))
         if not sort:
             sort = option("strSkill1", args["sort"], "sort")
-            form["strSkill1"] = sort
+            shown.append(sort)
         form["strOrderby"] = " " + sort + (" " if args.get("ascending") else " descending")
         if sort == "n8playergrade1" and args.get("ascending") and not form["n8PlayerGrade1Min"]:
             # 시세 0은 거래가 없는 카드(SH·HRT 등)라 '가장 싼 카드'로 앞에 오지 않게 뺀다 (단위 1,000 BP)
             form["n8PlayerGrade1Min"], form["n8PlayerGrade1Max"] = 1, form["n8PlayerGrade1Max"] or slider_bounds["price"][1]
+
+    shown += [option("strSkill1", v, "show_stats") for v in items("show_stats", 4)]
+    shown += [form.get(f"strAbility{i}") for i in (1, 2, 3)]
+    shown += ["height"] if {"min_height", "max_height"} & args.keys() else []
+    shown += [form.get(f"strSkill{i}") for i in (1, 2, 3, 4)]
+    for i, code in enumerate([c for c in dict.fromkeys(shown) if c][:4], 1):
+        form[f"strSkill{i}"] = code
 
     response = httpx.post(URL + "/PlayerList", data=form, timeout=15)
     response.raise_for_status()
@@ -238,6 +248,7 @@ def search_players(**args):
         _, choices, _ = _form(int(time.time() // 86400))
         args["seasons"] = sorted(set(choices.get("strSeason", {}).values()) - BENCH_ONLY_SEASONS)
     tree = HTMLParser(_search_html(args))
+    stat_names = _form(int(time.time() // 86400))[2].get("strSkill1", {})
     players = []
     for row in tree.css('div[id^="area_playerunit_"]'):
         season = row.css_first(".info_top .season img")
@@ -247,6 +258,10 @@ def search_players(**args):
         card = {"season": PurePosixPath(season.attributes["src"]).stem, "name": name.text(strip=True)}
         if ovr := row.css_first(".info_middle .position span[class^=skillData]"):  # 대표 포지션 OVR (grade 기준, 생략 시 1강)
             card["ovr"] = int(ovr.text(strip=True)) if ovr.text(strip=True).isdecimal() else None
+        if (pay := row.css_first(".td_ar .pay")) and pay.text(strip=True).isdecimal():
+            card["salary"] = int(pay.text(strip=True))
+        stats = {cell.attributes["data-type"]: cell.text(strip=True) for cell in row.css(".td_ar span[data-type]")}
+        card["stats"] = {stat_names.get(code, code): int(v) for code, v in stats.items() if code and v.isdecimal()}
         card.update(price_bp=None, price=None)
         if "grade" in args:
             card["grade"] = args["grade"]
@@ -259,7 +274,7 @@ def search_players(**args):
         players.append(card)
     if not players and not tree.css_first(".tr.empty"):
         raise ValueError("데이터센터 검색 결과를 읽을 수 없습니다.")
-    return {"players": players[:limit], "possibly_truncated": len(players) >= 200}
+    return {"players": players[:limit], "stats_grade": args.get("grade", 1), "possibly_truncated": len(players) >= 200}
 
 def season_cards(name, season):
     html = _search_html({"name": name, "seasons": [season]})

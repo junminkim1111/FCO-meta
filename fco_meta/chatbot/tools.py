@@ -725,7 +725,8 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "search_players",
         "description": "넥슨 데이터센터 전체 시즌 카드 조건 검색. 랭커 사용률과 무관. 오른발 4는 preferred_foot=왼발, weak_foot=4. "
-                       "시즌·선수명·OVR(대표 포지션, grade 기준·생략 시 1강)·기준가(price)를 반환. 지정한 grade의 가격이며 grade를 생략하거나 거래가 없는 카드면 null (공짜가 아님). possibly_truncated면 최대 200장 제한.",
+                       "시즌·선수명·급여·OVR(대표 포지션)·능력치 4개(stats, show_stats로 고름)·기준가(price)를 반환. OVR·stats는 stats_grade강 기준(grade 생략 시 1강)이라 "
+                       "다른 카드와 견줄 때는 같은 강화끼리 비교. 후보를 고르거나 능력치를 비교할 때는 이 값을 쓰고 카드마다 get_player_detail을 부르지 말 것. 지정한 grade의 가격이며 grade를 생략하거나 거래가 없는 카드면 null (공짜가 아님). possibly_truncated면 최대 200장 제한.",
         "input_schema": _schema(player_search.PROPERTIES, []),
     },
     {
