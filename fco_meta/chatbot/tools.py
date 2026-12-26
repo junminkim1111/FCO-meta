@@ -3059,7 +3059,7 @@ class Toolbox:
         slots = [i for i, ((role, _), c) in enumerate(zip(sq.slot_options, chosen))
                  if role in knobs["invest"] and c and c["price"] is not None and not c.get("owned") and not c.get("fixed_grade")]  # fmt: skip
         ceiling = int(sq.limits["price"] * (INVEST_CEILING - INVEST_FIRST_GAP * 0.5 ** (len(slots) - 1))) if slots else 0
-        seen, changed = self._ranker_top_grades(), []
+        seen, changed, base = self._ranker_top_grades(), [], chosen
 
         def spent(lineup) -> int:  # 투자 자리 전체 합계 (한도는 이 합계로 본다)
             return sum(lineup[j]["price"] or 0 for j in slots)
@@ -3096,9 +3096,15 @@ class Toolbox:
                         or sum(c["salary"] or 0 for c in got if c) < min(knobs.get("min_total_salary", 0), sum(c["salary"] or 0 for c in chosen if c))):  # 다시 짜며 남은 돈이 다른 투자 자리까지 올려 합계 한도를 넘으면 다음 후보
                     continue
                 sq, chosen = tsq, got
-                changed.append(f"{role} {now['entry']['name']} {format_bp(now['price'])} → {o['entry']['name']} "
-                               f"{(o['card']['season'] or '').split(' (')[0]} {price['grade']}강 {format_bp(bp)}")  # fmt: skip
                 break
+        # 기본 스쿼드와 견준다: 한 자리를 고정할 때마다 나머지를 다시 짜서, 중간 스쿼드와 견주면 같은 선수를 두 번 뺐다고 적힌다
+        old, new = ([(sq.slot_options[j][0], lineup[j]) for j in slots] for lineup in (base, chosen))
+        gone = [(role, c) for role, c in old if c["entry"]["pid"] not in {n["entry"]["pid"] for _, n in new}]
+        for role, c in new:
+            was = next((o for _, o in old if o["entry"]["pid"] == c["entry"]["pid"]), None) or gone.pop(next((k for k, (r, _) in enumerate(gone) if r == role), 0))[1]
+            if (was["card"]["sp_id"], was["price"]) != (c["card"]["sp_id"], c["price"]):
+                changed.append(f"{role} {was['entry']['name']} {format_bp(was['price'])} → {c['entry']['name']} "
+                               f"{(c['card']['season'] or '').split(' (')[0]} {c['card']['most_used_grade']}강 {format_bp(c['price'])}")  # fmt: skip
         total, budget = spent(chosen), sq.limits["price"]
         note = {"ceiling": format_bp(ceiling), "slots": len(slots), "changed": changed,
                 "spent": f"{format_bp(total)} · 예산의 {round(100 * total / budget)}%" if budget else format_bp(total)}  # fmt: skip
@@ -3258,7 +3264,8 @@ class Toolbox:
                 top = self._price(o["card"]["sp_id"], SQUAD_MAX_GRADE)
                 if top and top["price_bp"] >= sq.targets[role] * SWAP_FLOOR and not self._over_share(sq, role, o["price"] or 0, knobs):
                     left.append(o)
-            near = [o for o in left if o.get("owned") or self._near_share(sq, role, o, knobs)] if SPEND_GROUP.get(role, role) in ("ST", "CAM") else left
+            near = [o for o in left if o.get("owned") or any(t.startswith("include:") for t in o["tags"])  # 넣어 달라는 선수는 랭커가 쓴 카드가 먼저
+                    or self._near_share(sq, role, o, knobs)] if SPEND_GROUP.get(role, role) in ("ST", "CAM") else left  # fmt: skip
             players = lambda opts: len({o["entry"]["pid"] for o in opts})  # noqa: E731
             for kept in (near, left):
                 if players(kept) >= min(slots[role], players(options)):  # 넣을 선수로 고정한 자리는 그 선수 한 명이면 된다
