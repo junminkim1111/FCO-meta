@@ -72,7 +72,7 @@ from ..tiers import division_name, resolve_tier_icon, tier_icon_url
 from .card_cache import LiveCardCache
 from .chatlog import ChatLog
 from .playercompare import compare_players
-from .squadfeed import FeedError, attached_view, panel_snapshot, recorded_view, squad_view
+from .squadfeed import SLOTS, FeedError, attached_view, panel_snapshot, recorded_view, squad_view
 from .squad_maker import (
     apply_partial_lineup,
     apply_squad_edit,
@@ -3001,7 +3001,7 @@ def create_app(
                         yield _event(type="delta", text="지금은 AI 편집을 사용할 수 없어요. 잠시 후 다시 해 주세요.")
                         yield _event(type="done", tool_calls=[], error="unavailable")
                         return
-                    sm_tools = _SquadMakerTools(locked_tools, initial_state, session=session, live_cache=live_cache)
+                    sm_tools = _SquadMakerTools(locked_tools, initial_state, session=session, live_cache=live_cache, message=req.message)
                     bot = session.bot(
                         "sm",
                         lambda: (_deepseek_chat(sm_tools, reasoning=True) if deep else _luna_chat(sm_tools, reasoning=True)),
@@ -3038,6 +3038,7 @@ def create_app(
                         "assistant": turn.text,
                         "tools": [n for n, _ in turn.tool_calls],
                         "recommend_args": session.squad,
+                        "applied": bool(sm_tools.turn_updates),
                     })
                     if len(session.sm_turns) > 10:
                         session.sm_turns = session.sm_turns[-10:]
@@ -3744,6 +3745,38 @@ class _SessionTools(_LockedTools):
         return content, False
 
 
+def _play(formation: str) -> str:
+    return f"{formation}{'으로' if formation[-1] in '036' else '로'} 짜기"
+
+
+def _names_formation(text: str) -> bool:
+    """A formation written in digits ("4-2-2-2", "4222로") — not an amount like 433억."""
+    known = {f.replace("-", "") for f in SLOTS}
+    return any(re.sub(r"\D", "", t) in known for t in re.findall(r"(?<!\d)\d(?:[- ]?\d){2,4}(?![\d억만조])", text))
+
+
+def _gap_card(result: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
+    """(말풍선 글, 선택 카드) for a recommend_squad result with slots no ranker-used card fills: play a formation that fills
+    all 11, or keep this one anyway. None when no other formation fills them."""
+    gap, fm = result["unfilled"], result["formation"]
+    if not (others := gap["formations_that_fill"]):
+        return None
+    asked = "랭커가 쓴 카드 중 조건에 맞는 카드가" if result.get("applied") else "랭커가 쓴 카드가"
+    sample = result.get("sample_size") or 0
+    message = (
+        f"{result['team_color']} {fm} 포메이션은 {'·'.join(dict.fromkeys(gap['slots']))} 자리에 {asked} 없어서 11명을 다 채울 수 없어요."
+        f" {', '.join(f['formation'] for f in others)} 포메이션은 11명 모두 랭커가 쓴 카드로 채울 수 있는데, 어떻게 할까요?"
+        + (f" (랭커 표본이 {sample}명뿐이라 참고용이에요)" if sample < 30 else "")
+    )
+    choices = [
+        {"label": _play(f["formation"]), "desc": "11명 모두 랭커가 쓴 카드",
+         **({"meta": f"랭커 {f['rankers']}명"} if f["rankers"] else {})}
+        for f in others
+    ]  # fmt: skip
+    choices.append({"label": f"{fm} 그대로 빈자리도 채우기", "desc": "빈자리는 랭커 기록이 없는 카드로 채워요"})
+    return message, {"title": "포메이션 선택", "choices": choices, "multi": False}
+
+
 class _SquadMakerTools(_LockedTools):
     """Toolbox view scoped to the interactive Squad Maker canvas + AI edits."""
 
@@ -3757,17 +3790,39 @@ class _SquadMakerTools(_LockedTools):
         *,
         session: _Session | None = None,
         live_cache: LiveCardCache | None = None,
+        message: str = "",
     ):
         super().__init__(inner.toolbox, inner.lock)
         self.state = initial_state
+        # 이번 질문이나, 아직 캔버스에 올리지 않고 이어 가는 직전 대화에서 포메이션을 말했는가
+        last = session.sm_turns[-1] if session and session.sm_turns and not session.sm_turns[-1].get("applied") else {}
+        self.formation_named = any(_names_formation(t) for t in (message, last.get("user", ""), last.get("assistant", "")))
         self.session = session
         self.live_cache = live_cache
         self.turn_updates: list[dict[str, Any]] = []
         self.turn_imports: list[dict[str, Any]] = []  # show_team_import가 띄울 가져오기 카드
         self.turn_choices: list[dict[str, Any]] = []  # show_choice_card가 띄울 선택 카드
+        self.gap_slots: list[str] = []  # 이번 질문에서 랭커가 쓴 카드가 없어 비워 둔 자리 (모델이 다른 카드로 채우지 못하게)
         self.offered: set[int] = set()  # 이번 질문에서 추천한 카드 (모델은 sp_id를 못 보고 이름으로 배치한다)
 
     _db_lock = _SessionTools._db_lock
+
+    def _formation_card(self, result: dict[str, Any], args: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
+        """(말풍선 글, 선택 카드) when the formation this team color's rankers play most, filled under the same conditions,
+        is not the empty canvas's (`result`). None when they are the same."""
+        args = {k: v for k, v in args.items() if k != "formation"}
+        if result.get("picked"):  # 뽑은 팀컬러를 다시 뽑지 않는다
+            args["team_color"] = result["team_color"]
+        content, failed = super().run("recommend_squad", args)
+        top = {} if failed else json.loads(content)
+        fm, canvas = top.get("formation"), result["formation"]
+        if top.get("formation_source") != "most_used" or top.get("unfilled") or fm == canvas or fm not in SLOTS:
+            return None
+        who = "전체 랭커가" if top.get("ranking_scope") else f"{result['team_color']} 랭커가"  # 시즌 단일은 전체 랭커 기록으로 고른다
+        return f"{who} 가장 많이 쓰는 포메이션({fm})이 지금 캔버스({canvas})와 달라요. 어떤 포메이션으로 짤까요?", {
+            "title": "포메이션 선택", "multi": False,
+            "choices": [{"label": _play(fm), "desc": f"{who} 가장 많이 써요"}, {"label": _play(canvas), "desc": "지금 캔버스 포메이션"}],
+        }  # fmt: skip
 
     def run(self, name: str, tool_input: dict[str, Any]) -> tuple[str, bool]:
         self.last_db_wait_ms = None
@@ -3849,6 +3904,13 @@ class _SquadMakerTools(_LockedTools):
             }, ensure_ascii=False), False
 
         if name == "edit_squad_maker":
+            places = [tool_input] if tool_input.get("action") == "set_player" else tool_input.get("changes") or []
+            if self.gap_slots and any(isinstance(c, dict) and (c.get("player_name") or c.get("sp_id")) and not c.get("remove") for c in places):
+                return json.dumps({"error": (
+                    f"방금 짠 스쿼드의 {', '.join(self.gap_slots)} 자리는 랭커가 쓴 카드가 없어 비워 둔 자리라 임의로 선수를 넣을 수 없음."
+                    " 빈자리를 그대로 두고 답할 것. 사용자가 이 질문에서 직접 채워 달라고 했을 때만 recommend_squad를 같은 조건에"
+                    " keep_gaps=true로 다시 부른 뒤 넣을 것 (사용자가 이름을 말한 선수는 recommend_squad의 include로)"
+                )}, ensure_ascii=False), True
             ensure_edit_cards_cached(
                 self.toolbox.conn,
                 tool_input,
@@ -3888,10 +3950,21 @@ class _SquadMakerTools(_LockedTools):
         if name in SQUAD_MAKER_LINEUP_TOOLS:
             tool_input = dict(tool_input)
             apply_to_canvas = tool_input.pop("apply_to_canvas", False) is True
+            keep_gaps = tool_input.pop("keep_gaps", False) is True
+            ask_formation = False
+            if name == "recommend_squad" and not tool_input.get("slots") and (canvas := self.state.get("formation")) in SLOTS:
+                tool_input["formation"] = tool_input.get("formation") or canvas  # 말하지 않은 포메이션은 캔버스 그대로
+                # 빈 캔버스의 포메이션은 사용자가 고른 것이 아닐 수 있다. 모델은 말하지 않은 캔버스 포메이션도 직접 넘긴다
+                ask_formation = (apply_to_canvas and not self.formation_named and normalize_formation(tool_input["formation"]) == canvas
+                                 and not any(s.get("player") for s in self.state.get("slots") or []))  # fmt: skip
             args = keep_other_starters(self.state, tool_input) if name == "recommend_squad" else tool_input
-            if not apply_to_canvas:
-                return super().run(name, args)
             content, is_error = super().run(name, args)
+            if name == "recommend_squad" and not is_error:
+                gap = json.loads(content).get("unfilled")
+                if gap or not tool_input.get("slots"):  # 두세 자리만 다시 짠 결과로는 앞 스쿼드의 빈자리를 지우지 않는다
+                    self.gap_slots = gap["slots"] if gap and not keep_gaps else []
+            if not apply_to_canvas:
+                return content, is_error
         else:
             content, is_error = super().run(name, tool_input)
         if is_error:
@@ -3927,6 +4000,9 @@ class _SquadMakerTools(_LockedTools):
                         self.session.turn_squad = saved_args
 
                 if len(lineup) == 11 and not any(p.get("player") is None for p in lineup):
+                    if ask_formation and (card := self._formation_card(result, args)):
+                        self.turn_choices.append(card[1])
+                        return json.dumps({**result, "terminal_reply": card[0]}, ensure_ascii=False), False
                     try:
                         view = squad_view(result)
                     except FeedError:
@@ -3943,6 +4019,20 @@ class _SquadMakerTools(_LockedTools):
                             )
                         label = f"{view.get('team_color') or ''} {self.state['formation']} 스쿼드 적용".strip()
                         self.turn_updates.append({"squad": self.state, "summary": [label]})
+                elif len(lineup) == 11 and result.get("unfilled") and result["formation"] in SLOTS:
+                    if not keep_gaps and (card := _gap_card(result)):  # 채워지는 포메이션이 있으면 캔버스에 올리지 않고 묻는다
+                        self.turn_choices.append(card[1])
+                        return json.dumps({**result, "terminal_reply": card[0]}, ensure_ascii=False), False
+                    blank = {k: self.state.get(k) for k in ("title", "mode", "adap", "team_tactics", "subs")}
+                    with self._db_lock():
+                        self.state, _ = apply_partial_lineup(
+                            self.toolbox.conn,
+                            {**blank, "formation": result["formation"], "slots": []},
+                            lineup,
+                            live_cache=self.live_cache,
+                        )
+                    empty = ", ".join(result["unfilled"]["slots"])
+                    self.turn_updates.append({"squad": self.state, "summary": [f"{result['team_color']} {result['formation']} 스쿼드 적용 (빈자리 {empty})"]})
                 elif 1 <= len(lineup) < 11 and any(p.get("player") is not None for p in lineup):
                     with self._db_lock():
                         new_state, chips = apply_partial_lineup(

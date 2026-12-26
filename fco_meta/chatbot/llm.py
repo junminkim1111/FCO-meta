@@ -159,6 +159,13 @@ def unchecked_squad(pending: bool, name: str, result: dict[str, Any], is_error: 
     return pending
 
 
+def _sample_note(text: str, results: list[Any]) -> str:
+    """The last squad's small-sample notice when the answer leaves it out (지시문만으로는 작은 모델이 빠뜨린다)."""
+    squad = next((r for r in reversed(results) if isinstance(r, dict) and r.get("lineup")), {})
+    note = squad.get("small_sample")
+    return f"\n\n{note}" if note and "표본" not in text and "참고용" not in text else ""
+
+
 def _drain(gen: Generator[Any, None, Any]) -> Any:
     while True:
         try:
@@ -343,6 +350,9 @@ class ToolChat:
                     return Turn(UNVERIFIED_SQUAD, calls, "unverified_squad")
                 if results:
                     text = yield from self._checked(messages, question, text, results)
+                    if note := _sample_note(text, results):
+                        yield note
+                        text += note
                 if reply.stop == "max_tokens":
                     yield "\n\n(답이 길어서 여기서 잘렸어요)"
                     text += "\n\n(답이 길어서 여기서 잘렸어요)"
@@ -456,6 +466,7 @@ class ToolChat:
                 if reply.text and not reply.text.strip():
                     yield RESET
                 text = str(results[-1]["terminal_reply"])
+                text += _sample_note(text, results)
                 yield text
                 return Turn(text, calls, "STOP", evidence[:MAX_EVIDENCE])
             capped = not self.unlimited and len(calls) >= MAX_TOOL_CALLS
