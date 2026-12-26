@@ -1406,10 +1406,25 @@ def test_st_and_cam_cards_need_a_grade_near_the_slot_share(toolbox):  # noqa: F8
     assert first("CB", [gap, near]) == [1, 2]  # 싼 자리는 남은 돈으로 다음 강화를 살 수 있어 거르지 않는다
     assert first("ST", [gap, near], {"invest": {"ST"}}) == [1, 2]  # 투자할 자리는 비싸도 된다
     assert first("ST", [{**gap, "owned": True, "price": 0}, near]) == [1, 2]  # 가진 카드는 그대로
+    assert first("ST", [{**gap, "tags": {"include:p1"}}, near]) == [1, 2]  # 넣어 달라는 선수: 거르면 랭커가 안 쓴 다른 시즌 카드가 들어간다
     cheap = _squad_option(4, {8: 1})
     prices[4] = {8: 1, 11: 5}
     assert first("ST", [gap, near, cheap], n=2) == [1, 2]  # 두 자리를 채울 만큼 없으면 예전 조건(너무 싼 카드만 빼기)으로
     assert first("ST", [gap, near, near2, cheap], n=2) == [2, 3]
+
+
+def test_invest_reports_changes_from_the_first_squad(toolbox):  # noqa: F811
+    """첫 자리를 고정하고 나머지를 다시 짜면 뺀 선수가 옆자리로 오고, 거기서 또 빠져 '드로그바 두 장을 뺐다'고 적히던 문제."""
+    prices = {1: {8: 50}, 2: {8: 10}, 3: {8: 70}, 4: {8: 60}}
+    toolbox._price = lambda sp, g: {"grade": g, "price_bp": prices[sp][g], "price": str(prices[sp][g])} if g in prices[sp] else None
+    options = [{**_squad_option(i, p, usage), "score": usage} for (i, p), usage in zip(prices.items(), (0.5, 0.4, 0.3, 0.2))]
+    for o in options:
+        o["entry"]["rankers"] = 10
+        o["card"]["price_at_most_used_grade"] = toolbox._price(o["card"]["sp_id"], 8)
+    sq = _squad_state({}, [("ST", options)] * 2, 200)
+    _, chosen, note = toolbox._invest(sq, options[:2], {"invest": {"ST"}})
+    assert [c["entry"]["pid"] for c in chosen] == [3, 4]
+    assert [c.split(" S ")[0] for c in note["changed"]] == ["ST p1 50 BP → p3", "ST p2 10 BP → p4"]
 
 
 def test_include_can_fix_a_players_grade(toolbox):  # noqa: F811
