@@ -168,6 +168,7 @@ NEW_TRAITS = {
 }  # fmt: skip
 # prefer의 자리가 포메이션에 없으면 같은 쪽의 이 자리로 (4-2-2-2의 윙은 RM·LM, 4-2-3-1은 RAM·LAM)
 PREFER_FAMILIES = (("RW", "RM", "RAM"), ("LW", "LM", "LAM"), ("RB", "RWB"), ("LB", "LWB"))
+SAME_SIDE = "측면·풀백은 같은 쪽 자리(RM·RAM·RW, LM·LAM·LW, RB·RWB, LB·LWB) 기록을 합친 값"  # 스쿼드 도구들의 usage_rate 정의
 TRAIT_NAMES = {"".join(k.split()): k for k in NEW_TRAITS} | {a: k for k, v in NEW_TRAITS.items() for a in v}
 ADD_TRAIT_GRADE = 8
 MAX_TEAM_COLOR_NAMES = 40
@@ -298,6 +299,34 @@ def _score(option: dict[str, Any]) -> float:
 MAX_EXHAUSTIVE = 300_000  # 자리 조합 수가 이 이하면 전부 따져 최적 조합을 고른다 (보통 2~3자리)
 
 
+def _same_side(role: str) -> tuple[str, ...]:
+    """The roles rankers' squads record this spot as (PREFER_FAMILIES), or just the role itself."""
+    return next((family for family in PREFER_FAMILIES if role in family), (role,))
+
+
+def _seat(slot_options: list[tuple[str, list[dict[str, Any]]]], chosen: list[dict[str, Any] | None]) -> list[dict[str, Any] | None]:
+    """`chosen` with its empty slots filled by moving chosen players to other slots they have options for (이분 매칭):
+    a slot stays None only when no arrangement of these options fills it."""
+    chosen = list(chosen)
+
+    def place(i: int, seen: set[int]) -> bool:
+        for o in sorted(slot_options[i][1], key=_score, reverse=True):
+            pid = o["entry"]["pid"]
+            if pid in seen:
+                continue
+            seen.add(pid)
+            j = next((j for j, c in enumerate(chosen) if c and c["entry"]["pid"] == pid), None)
+            if j is None or place(j, seen):
+                chosen[i] = o
+                return True
+        return False
+
+    for i, c in enumerate(chosen):
+        if c is None:
+            place(i, set())
+    return chosen
+
+
 def _choose(
     slot_options: list[tuple[str, list[dict[str, Any]]]], limits: dict[str, int], reqs: dict[str, int] | None = None, salary_floor: int = 0
 ) -> list[dict[str, Any] | None]:
@@ -321,6 +350,8 @@ def _choose(
     for _, options in slot_options:
         used = {c["entry"]["pid"] for c in chosen if c}
         chosen.append(next((o for o in sorted(options, key=priority, reverse=True) if o["entry"]["pid"] not in used), None))
+    if None in chosen:
+        chosen = _seat(slot_options, chosen)
     if not limits and not reqs and not salary_floor:
         return chosen
 
@@ -369,6 +400,7 @@ def _choose(
     return _fill(chosen, slot_options, overrun) if current == 0 else chosen
 
 
+SMALL_SAMPLE = 30  # 스쿼드 표본이 이보다 적으면 참고용이라고 밝힌다 (small_sample)
 CARD_MIN_RANKERS = 4  # 스쿼드 후보 카드: 그 자리에 이만큼 이상 랭커가 쓴 카드만 (안 되면 하한을 푼다)
 CARD_MIN_SHARE_OF_TOP = 0.10  # 그리고 그 자리 1위 카드 사용 수의 이 비율 이상  # ponytail: 실측(팀컬러 34개)으로 고른 값
 
@@ -427,7 +459,8 @@ def _choose_floored(slot_options, limits: dict[str, int], reqs: dict[str, int], 
     if _fits(chosen, limits, reqs, salary_floor):
         return chosen, False
     loose = _choose(slot_options, limits, reqs, salary_floor)
-    return (loose, True) if _fits(loose, limits, reqs, salary_floor) else (chosen, False)
+    better = _fits(loose, limits, reqs, salary_floor) or loose.count(None) < chosen.count(None)  # 한도를 넘어도 빈자리보다는 랭커가 쓴 카드
+    return (loose, True) if better else (chosen, False)
 
 
 def _fill(chosen: list[dict[str, Any] | None], slot_options, overrun: Callable[[Any], float]) -> list[dict[str, Any] | None]:
@@ -488,6 +521,8 @@ class _Squad:
     slack: float = SHARE_SLACK  # 한 장에 targets의 이 배까지
 
 
+FILLING_TRIES = 12  # 빈자리가 생길 때 다 채워지는지 볼 다른 포메이션 수  # ponytail: 많이 쓰는 순 12개까지, 드문 포메이션은 보지 않는다
+MAX_FILLING = 3  # 그중 사용자에게 권할 수
 MAX_UPGRADES = 2  # recommend_squad의 upgrades: 자리마다 보여 줄 강화·시즌 선택지 수
 MAX_SQUAD_CANDIDATES = 5  # squad_candidates: 자리마다 보여 줄 선수 수 (그 자리 인원 + 3, 많아야 5명)
 _ATTACK_STATS = ("goal", "assist", "effective_shoot", "dribble_success_rate")
@@ -1583,6 +1618,15 @@ def tools_for(judge: bool, *, squad_panel: bool = False, squad_maker: bool = Fal
                     "type": "boolean",
                     "description": "조회·추천은 false(기본). 사용자가 이 라인업을 실제로 구성하거나 불러오라고 한 경우만 true.",
                 }}
+                if tool["name"] == "recommend_squad":
+                    properties["formation"] = {
+                        "type": "string",
+                        "description": "포메이션 (예: 4-2-3-1). 사용자가 말하지 않았으면 생략 = 캔버스의 현재 포메이션 그대로",
+                    }
+                    properties["keep_gaps"] = {
+                        "type": "boolean",
+                        "description": "사용자가 빈자리가 있어도 이 포메이션 그대로 쓰겠다거나 빈자리를 채워 달라고 직접 말했을 때만 true. 빈자리를 비운 채 캔버스에 올린다",
+                    }
                 tool = {**tool, "input_schema": {**schema, "properties": properties}}
             elif tool["name"] == "recommend_players":
                 schema = tool["input_schema"]
@@ -2531,6 +2575,8 @@ class Toolbox:
         wanted = _trait_names(traits)
         roles = self._roles(role)
         role_label = "+".join(roles)
+        if swap:  # 캔버스 카드 교체는 스쿼드를 짤 때와 같은 후보에서 고른다
+            roles = tuple(dict.fromkeys(r for role in roles for r in _same_side(role)))
         formation = normalize_formation(formation)
         top_n = max(1, min(int(top_n or 5), 20))
         # LLM이 숫자를 실수(5.0)로 넘기는 경우가 있어 정수로 맞춘다
@@ -2618,7 +2664,7 @@ class Toolbox:
             "players": players,
             "definitions": {
                 "players": "추천 단위는 시즌 카드 (같은 선수라도 시즌이 다르면 다른 줄). season = 그 카드의 시즌",
-                "usage_rate": "표본 랭커 중 이 시즌 카드를 이 역할(들)로 선발 기용한 비율 (rankers = 그 랭커 수)",
+                "usage_rate": "표본 랭커 중 이 시즌 카드를 이 역할(들)로 선발 기용한 비율 (rankers = 그 랭커 수)" + (f". {SAME_SIDE}" if swap else ""),
                 "win_rate_of_those_matches": "그 카드를 쓴 랭커의 기준 경기 1경기씩의 승률 (표본 작음, 참고용)",
                 "avg_season_win_rate_of_users": "그 카드를 쓴 랭커들의 이번 시즌 승률(랭킹 페이지 승/무/패) 평균",
                 "most_used_grade": "랭커들이 가장 많이 쓴 강화 (11강 넘게 쓰면 11강으로 셈). 예산·금액대를 주면 그 안에 들도록 맞춘 강화이고 "
@@ -2872,6 +2918,27 @@ class Toolbox:
         ).fetchone()
         return row[0] if row else None
 
+    def _formations_that_fill(self, sq: _Squad, setup: Callable[[str], _Squad | dict[str, Any]]) -> list[tuple[_Squad, int]]:
+        """Other formations whose 11 slots all have a card rankers used under the same conditions (`setup`), with how many
+        of this team color's rankers play it: the ones they play first, then the most used overall. At most MAX_FILLING."""
+        from ..web.squadfeed import SLOTS  # 화면(경기장·스쿼드메이커)에 있는 포메이션만 권한다. web이 이 모듈을 불러오므로 여기서 부른다
+
+        rows = self.conn.execute(
+            "SELECT formation, SUM(CASE WHEN team_color_id = :tc THEN squads ELSE 0 END) AS own FROM usage_sample"
+            " WHERE mode = :mode AND strict = 0 AND formation NOT IN ('*', '-') AND formation != :fm"
+            " AND data_as_of = (SELECT MAX(data_as_of) FROM usage_sample WHERE mode = :mode)"
+            " GROUP BY formation ORDER BY own DESC, SUM(squads) DESC, formation",
+            {"tc": sq.usage_id, "mode": self.mode, "fm": sq.formation},
+        ).fetchall()
+        out = []
+        for fm, own in [r for r in rows if r[0] in SLOTS][:FILLING_TRIES]:
+            other = setup(fm)
+            if isinstance(other, _Squad) and None not in _seat(other.slot_options, [None] * len(other.slot_options)):
+                out.append((other, own))
+                if len(out) == MAX_FILLING:
+                    break
+        return out
+
     def _slots(self, slots: list[str]) -> dict[str, int]:
         """"DM,DM" / "RW LW" → {"DM": 2} / {"RW": 1, "LW": 1} (자리마다 역할 하나)."""
         layout: Counter[str] = Counter()
@@ -2911,11 +2978,24 @@ class Toolbox:
     ) -> dict[str, Any]:
         knobs = self._squad_knobs(exclude, owned, min_grade, save, invest, prefer, trait_rules, high_salary, min_salary, min_total_salary)
         requested_floor = knobs.get("min_total_salary", 0)
-        sq = self._squad_setup(
-            team_color, formation, strict, max_total_price_bp, max_total_salary, slots, chemistry, include, knobs=knobs, pick=True
-        )
+
+        def setup(fm: str | None) -> _Squad | dict[str, Any]:
+            return self._squad_setup(
+                team_color, fm, strict, max_total_price_bp, max_total_salary, slots, chemistry, include, knobs=knobs, pick=True
+            )
+
+        sq = setup(formation)
         if isinstance(sq, dict):
             return sq
+        filling, switched = [], None
+        if not slots and None in _seat(sq.slot_options, [None] * len(sq.slot_options)):  # 랭커가 쓴 카드로 11명이 안 채워진다
+            if sq.picked:  # 뽑은 팀컬러를 다시 뽑지 않는다
+                team_color = sq.tc.id
+            filling = self._formations_that_fill(sq, setup)
+            if formation is None and filling:  # 포메이션을 말하지 않았으면 묻지 않고 채워지는 포메이션으로
+                switched, picked = sq.formation, sq.picked
+                sq = filling[0][0]
+                sq.picked, sq.source, formation = picked, "filled", sq.formation
         if min_total_salary is None and not slots and "salary" in sq.limits:  # 말하지 않아도 급여를 (상한 − 5) 이상은 채운다
             knobs["min_total_salary"] = max(0, sq.limits["salary"] - SALARY_FILL_GAP)
         budget = "price" in sq.limits
@@ -2970,6 +3050,17 @@ class Toolbox:
             del sq.limits["price"]
             budget = False
         out = self._squad_result(sq, chosen)
+        if switched:
+            out["formation_note"] = (f"이 범위에서 가장 많이 쓴 {switched}는 랭커가 쓴 카드로 11명이 채워지지 않아, 채워지는 {sq.formation}로 짬."
+                                     " 답에서 한 줄로 밝힐 것")
+        if empty := [role for (role, _), c in zip(sq.slot_options, chosen) if c is None]:
+            out["unfilled"] = {
+                "slots": empty,
+                "formations_that_fill": [{"formation": other.formation, "rankers": own} for other, own in filling],
+                "note": "이 자리에 랭커가 쓴 카드(사용자 조건 포함)가 없어 비워 둠. 다른 도구로 찾은 카드로 임의로 채우지 말 것(사용자가 직접 채우라고 했을 때만)."
+                        + (" formations_that_fill은 같은 조건으로 11명이 모두 채워지는 포메이션(rankers = 이 팀컬러에서 쓰는 랭커 수)이니,"
+                           " 라인업 대신 이 포메이션으로 짤지 물을 것" if filling else " 빈자리를 그대로 두고 비어 있다고 알릴 것"),
+            }  # fmt: skip
         if problems := self._squad_problems(sq, chosen, out, knobs if min_total_salary is not None else {**knobs, "min_total_salary": 0}):
             out["problems"] = problems
         if sq.picked:  # 말하지 않은 팀컬러를 사용률 비례로 뽑았다
@@ -3597,7 +3688,7 @@ class Toolbox:
             "candidates": candidates,
             "definitions": {
                 "candidates": "자리마다 랭커들이 그 자리에 쓴 선수, 가장 많이 쓰인 시즌 카드 순 (조건에 맞는 카드만)",
-                "usage_rate": "cards마다: 표본 랭커 중 이 시즌 카드를 이 역할로 선발 기용한 비율 (rankers = 그 랭커 수)",
+                "usage_rate": f"cards마다: 표본 랭커 중 이 시즌 카드를 이 역할로 선발 기용한 비율 (rankers = 그 랭커 수). {SAME_SIDE}",
                 "avg_season_win_rate_of_users": "이 선수를 쓴 랭커들의 이번 시즌 승률 평균",
                 "avg_rating_in_match": "이 역할 선발 출전의 경기 평점 평균",
                 "top10000_stats": "이 선수 카드를 이 자리로 쓴 TOP 10,000 랭커 최근 20경기의 경기당 평균 (matches = 경기 수)",
@@ -3884,7 +3975,7 @@ class Toolbox:
             "sample_size": sq.first.sample_size, "fallback_to_all_formations": sq.first.fallback, "slots": slots, **extra,
             "definitions": {
                 "usage_rank": "이 범위 랭커들이 그 자리에 쓴 시즌 카드 중 사용 순위 (1 = 가장 많이 씀, 같은 선수도 시즌이 다르면 다른 카드)",
-                "usage_rate": "표본 랭커 중 이 시즌 카드를 이 자리에 선발로 쓴 비율 (선수가 아니라 그 시즌 카드 기준)",
+                "usage_rate": f"표본 랭커 중 이 시즌 카드를 이 자리에 선발로 쓴 비율 (선수가 아니라 그 시즌 카드 기준). {SAME_SIDE}",
                 "rankers_card": "순위를 매긴 카드: 시즌·랭커들이 가장 많이 쓴 강화와 그 시세·급여",
                 "used_more": "이 자리에 이 카드보다 많이 쓰이는 시즌 카드 (사용자 팀에 이미 있는 선수와 이 팀 금액대를 벗어난 카드 제외, 강화도 금액대에 맞춤, 최대 3장)",
             },
@@ -3988,7 +4079,9 @@ class Toolbox:
         names: Iterable[str] = (), knobs: dict[str, Any] | None = None, pick: bool = False, checking: bool = False,
     ) -> _Squad | dict[str, Any]:
         """Scope, slots, rules and options shared by the squad tools; a dict = nothing to choose from (the tool's
-        result as it is). `names` (띄어쓰기 없는 이름): players to look up beyond the usual top candidates (check_squad)."""
+        result as it is). `names` (띄어쓰기 없는 이름): players to look up beyond the usual top candidates (check_squad).
+        A wide or full-back slot takes the players rankers used anywhere in its PREFER_FAMILIES family: the same spot is
+        recorded as RM, RAM or RW from squad to squad (4-2-2-2의 오른쪽: RM 62%, RAM 34%, RW 4%)."""
         names = [n for n in names if n]
         chem = self._chemistry(chemistry) if chemistry else None
         # 꼭 넣을 선수 (이름 일부, 띄어쓰기 무시): role이면 그 자리에만, seasons면 그 시즌 카드 중에서, grades면 그 강화 중에서
@@ -4120,8 +4213,9 @@ class Toolbox:
         first = None
         for role, n in layout.items():
             top = n + (25 if slots else 8)
+            roles = _same_side(role)
             res = top_players(
-                self.conn, usage_id, formation or ALL_FORMATIONS, role, top=200 if (chem or fits or must or names) else top, by="pid",
+                self.conn, usage_id, formation or ALL_FORMATIONS, roles, top=200 if (chem or fits or must or names) else top, by="pid",
                 strict=bool(strict), min_sample=self.min_sample, mode=self.mode,
             )  # fmt: skip
             first = first or res
@@ -4139,7 +4233,7 @@ class Toolbox:
             self._prefetch_cards([s.sp_id for p, _, _ in picked_players for s in p.seasons], with_prices=True)
             # 상위 후보에 더해, 사용률이 낮아도 그 자리에 쓰인 케미 명단 선수·팀컬러 카드는 모두 후보
             for p, pname, wanted in picked_players:
-                entry = self._player_entry(res, (role,), p)
+                entry = self._player_entry(res, roles, p)
                 cards = entry["cards"]
                 if fits and not season_rule:  # 클럽·국가: 그 소속 카드만
                     cards = [c for c in cards if fits(c["sp_id"])]
@@ -4341,6 +4435,7 @@ class Toolbox:
             "data_as_of": first.data_as_of,
             "sample_size": first.sample_size,
             "fallback_to_all_formations": first.fallback,
+            **({"small_sample": f"{tc_name} 기록은 랭커 {first.sample_size}명뿐이라 참고용이에요."} if first.sample_size < SMALL_SAMPLE else {}),
             "lineup": lineup,
             **({} if checking else {"alternatives": alternatives}),
             "total_price_bp": total("price"),
@@ -4348,7 +4443,7 @@ class Toolbox:
             "total_salary": total("salary"),
             **self._squad_value(chosen, total("price")),
             "definitions": {
-                "usage_rate": "표본 랭커 중 이 시즌 카드를 이 역할로 선발 기용한 비율 (rankers = 그 랭커 수)",
+                "usage_rate": f"표본 랭커 중 이 시즌 카드를 이 역할로 선발 기용한 비율 (rankers = 그 랭커 수). {SAME_SIDE}",
                 "price_at_most_used_grade": "랭커들이 그 카드를 가장 많이 쓴 강화 단계의 최근 수집 시세",
                 "layout": "slots로 준 자리, 아니면 그 포메이션으로 실제 경기한 랭커 스쿼드에서 가장 흔한 역할 구성",
                 "total_price·total_salary": "시세·급여가 수집된 선수만 더한 값. total_price는 새로 살 카드만 (가진 카드 owned는 0)",

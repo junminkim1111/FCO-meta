@@ -12,7 +12,7 @@ from test_top_rankers import setup
 
 from fco_meta.analytics import ALL_FORMATIONS, role_slots
 from fco_meta.chatbot import RuleBot, Toolbox
-from fco_meta.chatbot.tools import _choose, normalize_formation
+from fco_meta.chatbot.tools import _choose, _choose_floored, normalize_formation
 
 OLDER = "2026-09-21T20:00:00+09:00"
 
@@ -1609,6 +1609,18 @@ def test_replacing_a_canvas_card_stays_in_the_squads_price_range(toolbox):  # no
     assert "price_range" not in json.loads(out) and json.loads(out)["players"][0]["name"] == "볼란치L"  # 빈 자리는 기준 카드가 없어 전과 같다
 
 
+def test_replacing_a_wide_card_uses_the_same_side_like_the_squad_does(toolbox):  # noqa: F811
+    """RM 자리 교체: 랭커들이 RAM으로 쓴 선수(pid 17)도 후보. 교체가 아닌 RM 추천은 RM 기록만."""
+    tools = _canvas_tools(toolbox, 100_000_000, 2_000_000_000)
+    tools.state["slots"][0].update(slot="RM", code=12)
+    ask = lambda **args: json.loads(tools.run("recommend_players", {"team_color": "아스널", "roles": ["RM"], **args})[0])  # noqa: E731
+    pids = lambda r: {c["sp_id"] % 1_000_000 for p in r["players"] for c in p["cards"]}  # noqa: E731
+    toolbox.conn.executemany("INSERT INTO card_price (spid, grade, price, fetched_at) VALUES (?, 5, 100000000, 'x')", [(101000012,), (101000017,)])
+    swap, plain = ask(replace_slot="RM"), ask()
+    assert pids(swap) == {12, 17} and "합친 값" in swap["definitions"]["usage_rate"] and swap["role"] == "RM"
+    assert pids(plain) == {12} and "합친 값" not in plain["definitions"]["usage_rate"]
+
+
 def _name_twins(conn):
     """이름이 겹치는 카드들: (선수, 시즌, 자리별 OVR, 8강 시세)."""
     conn.execute("INSERT OR REPLACE INTO meta_season (season_id, class_name) VALUES (110, 'ICON TM(제한) (ICON The Moment Bound)')")
@@ -2212,3 +2224,162 @@ def test_search_players_maps_canvas_roles_to_datacenter_positions(monkeypatch):
     for roles in (["DM"], ["LDM", "RDM"], ["CDM"], ["RAM", "LAM"]):
         player_search._search_html({"roles": roles})
     assert sent == [",9,10,11,"] * 3 + [",23,27,12,16,"]  # 원볼·투볼 모두 CDM 묶음, RAM·LAM은 CAM이 아니라 윙
+
+
+def _two_striker_gap(toolbox, monkeypatch):
+    """아스널 랭커들이 가장 많이 쓴 4-2-2-2는 톱이 둘 필요한데 톱으로 쓴 선수는 한 명뿐 (일본 4-2-2-2에 미나미노를 넣던 상황)."""
+    tc = toolbox._scope("아스널")[0]
+    as_of = toolbox.conn.execute("SELECT MAX(data_as_of) FROM usage_sample WHERE team_color_id = ?", (tc,)).fetchone()[0]
+    toolbox.conn.execute("INSERT INTO usage_sample VALUES (?, '1vs1', ?, '4-2-2-2', 0, 10, 10, 'x')", (as_of, tc))
+    toolbox.min_sample = 50  # 운영처럼: 표본이 적은 포메이션은 팀컬러 전체 기록으로 고른다
+    toolbox.conn.execute("UPDATE usage_sample SET combo_rankers = 20, squads = 20 WHERE formation = '*'")
+    toolbox.conn.execute("DELETE FROM usage_stats WHERE role = 'ST' AND pid IN (24, 26)")
+    toolbox.conn.executemany("INSERT OR IGNORE INTO meta_spid VALUES (?, ?)",
+                             toolbox.conn.execute("SELECT DISTINCT sp_id, 'p' || sp_id FROM usage_stats").fetchall())  # fmt: skip
+    real = toolbox._role_slots
+    layout = {"GK": 1, "CB": 2, "RB": 1, "LB": 1, "DM": 2, "RAM": 1, "LAM": 1, "ST": 2}
+    monkeypatch.setattr(toolbox, "_role_slots", lambda fm: (layout, 100) if fm == "4-2-2-2" else real(fm))
+
+
+def test_empty_slots_offer_formations_that_fill_all_eleven(toolbox, monkeypatch):  # noqa: F811
+    _two_striker_gap(toolbox, monkeypatch)
+    r = run(toolbox, "recommend_squad", {"team_color": "아스널", "formation": "4-2-2-2"})
+    assert r["formation"] == "4-2-2-2" and [s["role"] for s in r["lineup"] if s["player"] is None] == ["ST"]
+    assert r["unfilled"]["slots"] == ["ST"] and [f["formation"] for f in r["unfilled"]["formations_that_fill"]] == ["4-2-3-1"]
+
+    r = run(toolbox, "recommend_squad", {"team_color": "아스널"})  # 포메이션을 말하지 않았으면 묻지 않고 채워지는 포메이션
+    assert (r["formation"], r["formation_source"]) == ("4-2-3-1", "filled") and "4-2-2-2" in r["formation_note"]
+    assert "unfilled" not in r and all(s["player"] for s in r["lineup"])
+
+    toolbox.conn.execute("DELETE FROM usage_stats WHERE role = 'ST'")  # 어느 포메이션도 안 채워지면 비워 둔다
+    r = run(toolbox, "recommend_squad", {"team_color": "아스널"})
+    assert r["formation"] == "4-2-2-2" and r["unfilled"]["formations_that_fill"] == [] and "formation_note" not in r
+
+
+def test_squad_maker_keeps_the_canvas_formation_unless_told(toolbox, monkeypatch):  # noqa: F811
+    """포메이션을 말하지 않았는데 캔버스(4-4-2) 대신 팀컬러의 최다 포메이션으로 짜던 문제."""
+    ask = {"team_color": "아스널", "apply_to_canvas": False}
+    formation = lambda **args: json.loads(tools.run("recommend_squad", {**ask, **args})[0]).get("formation")  # noqa: E731
+    tools = _live_canvas(toolbox)
+    most_used = run(toolbox, "recommend_squad", {"team_color": "아스널"})["formation"]
+    other = next(f for f in ("4-4-2", "4-2-3-1") if f != most_used)
+    tools.state["formation"] = other
+    assert formation() == other and formation(formation=most_used) == most_used
+    tools.state["formation"] = "2-2-6"  # 손으로 옮겨 만든, 랭커 기록이 없는 배치면 전처럼 최다 포메이션
+    assert formation() == most_used
+
+
+def test_an_empty_canvas_asks_when_rankers_play_another_formation(toolbox):  # noqa: F811
+    """빈 캔버스 + 포메이션을 말하지 않음: 팀컬러 1위 포메이션이 캔버스와 다르면 묻고, 같으면 짠다. 선수가 있으면 캔버스 그대로."""
+    from types import SimpleNamespace
+
+    from fco_meta.web.app import _names_formation, _SquadMakerTools
+
+    toolbox.conn.executemany("INSERT OR IGNORE INTO meta_spid VALUES (?, ?)",
+                             toolbox.conn.execute("SELECT DISTINCT sp_id, 'p' || sp_id FROM usage_stats").fetchall())  # fmt: skip
+    top = run(toolbox, "recommend_squad", {"team_color": "아스널"})["formation"]
+    other = next(f for f in ("4-4-2", "4-2-3-1") if f != top)
+
+    def build(canvas, message="아스널 짜줘", turns=(), starters=(), **args):
+        base = _live_canvas(toolbox)
+        base.state["formation"] = canvas
+        session = SimpleNamespace(sm_turns=list(turns), turn_lineup=None, turn_squad=None)
+        tools = _SquadMakerTools(base, base.state, session=session, message=message)
+        for slot in starters:
+            tools.state["slots"][slot]["player"] = {"name": "x", "pid": 1, "sp_id": 1}
+        out = json.loads(tools.run("recommend_squad", {"team_color": "아스널", "apply_to_canvas": True, **args})[0])
+        return out.get("terminal_reply"), [c["label"].split()[0] for t in tools.turn_choices for c in t["choices"]], len(tools.turn_updates), out["formation"]
+
+    for args in ({}, {"formation": other}):  # 모델이 말하지 않은 캔버스 포메이션을 직접 넘겨도 묻는다
+        reply, labels, applied, _ = build(other, **args)
+        assert f"({top})" in reply and [x.rstrip("으로") for x in labels] == [top, other] and applied == 0
+    built = (None, [], 1)
+    assert build(top) == (*built, top)
+    assert build(other, starters=[3]) == (*built, other)
+    assert build(other, message=f"{other}로 짜기", formation=other) == (*built, other)  # 선택 카드의 답: 다시 묻지 않는다
+    pending = {"user": f"{other.replace('-', '')}로 짜고 싶어", "assistant": "어느 팀으로 할까요?", "applied": False}
+    assert build(other, turns=[pending]) == (*built, other)
+    assert build(other, turns=[{**pending, "applied": True}])[2] == 0  # 이미 올린 스쿼드의 포메이션은 끝난 조건
+    assert _names_formation("4 2 2 2로") and not _names_formation("433억으로 2026년 팀")
+
+
+def test_a_small_sample_is_always_told(toolbox):  # noqa: F811
+    from fco_meta.chatbot.llm import _sample_note
+
+    r = run(toolbox, "recommend_squad", {"team_color": "아스널"})
+    note = r["small_sample"]
+    assert f"랭커 {r['sample_size']}명뿐" in note
+    assert _sample_note("이렇게 짰어요.", [r, {"ok": True}]) == f"\n\n{note}"  # 모델이 빠뜨리면 붙인다
+    assert _sample_note("표본이 4명뿐이에요.", [r]) == "" == _sample_note("짰어요.", [r, {"lineup": [1]}])  # 이미 말했거나 마지막 스쿼드는 표본이 충분
+    toolbox.conn.execute("UPDATE usage_sample SET combo_rankers = 30, squads = 30")
+    assert "small_sample" not in run(toolbox, "recommend_squad", {"team_color": "아스널"})
+
+
+def test_a_slot_stays_empty_only_when_no_arrangement_fills_it():
+    def o(pid, usage):
+        return {"entry": {"pid": pid, "name": str(pid), "usage_rate": usage}, "card": {"rankers": 9}, "score": usage,
+                "price": 10, "salary": 10, "tags": set()}  # fmt: skip
+
+    # 앞자리(CB)가 1번을 먼저 가져가면 RB가 빈다 (강원 FC 4-1-4-1) → 1번을 RB로 옮기고 CB는 2번
+    slots = [("CB", [o(1, .9), o(2, .1)]), ("RB", [o(1, .5)])]
+    assert [c["entry"]["pid"] for c in _choose(slots, {})] == [2, 1]
+    assert [c and c["entry"]["pid"] for c in _choose([("CB", [o(1, .9)]), ("RB", [o(1, .5)])], {})] == [1, None]
+    # 많이 쓴 카드만으로는 한 자리가 비면, 예산을 넘더라도 랭커가 쓴 카드로 채우고 넘었다고 알린다
+    rare = {**o(2, .1), "card": {"rankers": 1}}
+    chosen, loose = _choose_floored([("DM", options := [o(1, .9), rare]), ("DM", options)], {"price": 5}, {})
+    assert loose and [c["entry"]["pid"] for c in chosen] == [1, 2]
+    # 다른 자리(CM)가 어차피 비어도 채울 수 있는 자리는 채운다 (레알 베티스 3-4-3의 LW)
+    chosen, _ = _choose_floored([("LM", options), ("LW", options), ("CM", [])], {}, {})
+    assert [c and c["entry"]["pid"] for c in chosen] == [1, 2, None]
+
+
+def test_squad_maker_asks_instead_of_filling_slots_rankers_never_filled(toolbox, monkeypatch):  # noqa: F811
+    _two_striker_gap(toolbox, monkeypatch)
+    _name_twins(toolbox.conn)
+    ask = {"team_color": "아스널", "formation": "4-2-2-2", "apply_to_canvas": True}
+    fill = {"action": "batch", "changes": [{"slot": "ST", "player_name": "조 콜", "season": "CH"}]}
+
+    tools = _live_canvas(toolbox)
+    out = json.loads(tools.run("recommend_squad", ask)[0])
+    assert "4-2-2-2 포메이션은 ST 자리에 랭커가 쓴 카드가 없어서" in out["terminal_reply"] and "표본이 20명뿐" in out["terminal_reply"]
+    assert [c["label"] for c in tools.turn_choices[0]["choices"]] == ["4-2-3-1로 짜기", "4-2-2-2 그대로 빈자리도 채우기"]
+    assert not tools.turn_updates and tools.state["formation"] == "4-2-3-1"  # 캔버스는 그대로
+    out, failed = tools.run("edit_squad_maker", fill)
+    assert failed and "임의로 선수를 넣을 수 없음" in out
+
+    tools = _live_canvas(toolbox)  # 조회만 해도 같은 질문에서 손으로 채우지 못한다. 채워지는 스쿼드로 다시 짜면 풀린다
+    assert "terminal_reply" not in json.loads(tools.run("recommend_squad", {**ask, "apply_to_canvas": False})[0]) and tools.gap_slots == ["ST"]
+    assert tools.run("edit_squad_maker", fill)[1]
+    tools.run("recommend_squad", {**ask, "formation": "4-2-3-1"})
+    assert tools.gap_slots == [] and tools.turn_updates and not tools.turn_choices
+
+    tools = _live_canvas(toolbox)  # 사용자가 그대로 쓰겠다고 했을 때만 빈자리를 둔 채 올리고, 채울 수 있다
+    out = json.loads(tools.run("recommend_squad", {**ask, "keep_gaps": True})[0])
+    empty = [s["slot"] for s in tools.state["slots"] if not s["player"]]
+    assert "terminal_reply" not in out and tools.state["formation"] == "4-2-2-2" and len(empty) == 1 and not tools.turn_choices
+    assert "빈자리 ST" in tools.turn_updates[0]["summary"][0]
+    out, failed = tools.run("edit_squad_maker", {"action": "set_player", "slot": empty[0], "player_name": "조 콜", "season": "CH"})
+    assert not failed, out
+
+    toolbox.conn.execute("DELETE FROM usage_stats WHERE role = 'ST'")  # 채워지는 포메이션이 없으면 비운 채 올리고, 채우지는 못한다
+    tools = _live_canvas(toolbox)
+    assert "terminal_reply" not in json.loads(tools.run("recommend_squad", ask)[0])
+    assert sum(not s["player"] for s in tools.state["slots"]) == 2 and tools.run("edit_squad_maker", fill)[1]
+
+
+def test_wide_slots_use_players_rankers_recorded_on_the_same_side(toolbox, monkeypatch):  # noqa: F811
+    """일본 4-2-2-2: 랭커들의 측면이 RAM·LAM으로 기록돼 있는데 RM·LM 자리를 빈자리라고 답하던 문제."""
+    _two_striker_gap(toolbox, monkeypatch)
+    layout = {"GK": 1, "CB": 2, "RB": 1, "LB": 1, "DM": 2, "RM": 1, "LM": 1, "CAM": 1, "ST": 1}
+    monkeypatch.setattr(toolbox, "_role_slots", lambda fm: (layout, 100))
+    args = {"team_color": "아스널", "formation": "4-2-2-2"}
+    wide = lambda r: {s["role"]: s["pid"] for s in r["lineup"] if s["role"] in ("RM", "LM")}  # noqa: E731
+    toolbox.conn.execute("UPDATE usage_stats SET ranker_count = 1 WHERE role IN ('RM', 'LM')")
+    r = run(toolbox, "recommend_squad", args)  # RM·LM 기록이 있어도 같은 쪽에서 더 많이 쓰인 RAM·LAM 선수가 먼저
+    assert wide(r) == {"RM": 17, "LM": 19} and "합친 값" in r["definitions"]["usage_rate"]
+
+    toolbox.conn.execute("DELETE FROM usage_stats WHERE role IN ('RM', 'LM')")
+    r = run(toolbox, "recommend_squad", args)
+    assert wide(r) == {"RM": 17, "LM": 19} and "unfilled" not in r
+    picks = [{"role": s["role"], "player": s["player"], "season": s["season"]} for s in r["lineup"]]
+    assert run(toolbox, "check_squad", {**args, "picks": picks})["ok"]  # 검사도 같은 후보로
