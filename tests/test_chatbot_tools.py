@@ -1943,6 +1943,55 @@ def test_season_team_lookup_and_starting_eleven(code, label, sid, name):
         assert (f"{name} 단일팀 {n}명" in colors) == (n >= 8)
 
 
+def test_a_season_name_is_never_swapped_for_a_similar_one():
+    """"26KB 단일"이 26UP으로 짜지던 문제: 시즌 약칭이 정확히 맞으면 그 시즌만 (시즌 팀컬러가 확인되지 않은 시즌이면 그렇다고)."""
+    tb = Toolbox(sqlite3.connect(":memory:"))
+    tb.conn.executemany("INSERT INTO meta_season (season_id, class_name) VALUES (?, ?)", list(enumerate((
+        "26KB (26 K-League Best)", "26FSL (26 FCO Superchampions League)", "TK (Team Korea)", "ICON TM (ICON The Moment)", "ICON (ICON)",
+        "DR (Derby Rivals)", "EVO-CU (EVO-Champions of Europe)", "COC (Competitor Of Continents)", "26UP (26 Undroppable Player)", "26 PL (26 Premium Live)", "26 LIVE (26 LIVE)", "EVO-25FSL (EVO-25 FCO Superchampions League)", "LD (Last Dance)",
+    ))))  # fmt: skip
+    for text, name in (("26KB 단일", "26 K LEAGUE BEST"), ("26fsl단일", "26FSL"), ("TK 단일 팀", "TEAM KOREA"), ("ICON", "ICON"), ("ICON TM", "ICON The Moment"),
+                       ("DR", "Derby Rivals"), ("EVO-CU", "EVO-Champions of Europe"), ("COC", "Competitors Of Continents"),
+                       ("26PL 단일", "26 PL"), ("26LIVE", "26 LIVE"), ("EVO-25FSL", "EVO-25FSL")):  # fmt: skip
+        assert tb._team_color(text).name == name and tb._special_need(name) == 8
+    assert not tb._team_color_cards(tb._team_color("ICON"))(3_000_001) and tb._team_color_cards(tb._team_color("ICON"))(4_000_001)
+    content, failed = tb.run("recommend_squad", {"team_color": "LD 단일"})
+    assert failed and "LD은(는) 시즌 팀컬러가 확인되지 않은 시즌" in json.loads(content)["error"]
+
+
+def test_eight_cards_of_26fsl_turn_its_team_color_on(tmp_path, fixture_html):
+    """랭킹에는 "단일 팀 8명"으로 나오는 26FSL도 다른 시즌 단일처럼 8명 이상이면 발동. 절반도 안 되면 단일이라 하지 않는다."""
+    storage, _, _ = setup(tmp_path, fixture_html, top=10)
+    tb = Toolbox(storage.conn, min_sample=1)
+    ids = [i for (i,) in tb.conn.execute("SELECT DISTINCT sp_id FROM usage_stats")]
+    common = max({i // 1_000_000 for i in ids}, key=lambda s: sum(i // 1_000_000 == s for i in ids))
+    tb.conn.execute("INSERT OR REPLACE INTO meta_season (season_id, class_name) VALUES (?, '26FSL (26 FCO Superchampions League)')", (common,))
+    tb.conn.execute("INSERT OR REPLACE INTO meta_season (season_id, class_name) VALUES (999, 'LH (Loyal Heroes)')")
+    r = run(tb, "recommend_squad", {"team_color": "26FSL 단일"})
+    rule = r["season_rule"]
+    assert r["team_color"] == "26FSL" and rule["players"] >= rule["need"] == 8 and rule["active"] and "problems" not in r
+    assert f"해당 시즌 {rule['players']}명" in RuleBot(tb).ask("26FSL 단일 짜줘").text
+    content, failed = tb.run("recommend_squad", {"team_color": "LH"})
+    assert failed and "Loyal Heroes 단일은 짤 수 없음" in json.loads(content)["error"]
+
+
+def test_season_cards_reach_their_maximum_under_the_salary_cap():
+    """한 자리씩 바꾸면 막히는 급여 (26FSL 4-2-3-1이 8명 대신 7명): 가장 싼 배치에서 시작해 그 인원을 채운다."""
+    from fco_meta.chatbot.tools import _cheapest_with_season, _choose
+
+    def o(pid, usage, salary, *tags):
+        return {"entry": {"pid": pid, "name": str(pid), "usage_rate": usage}, "card": {"rankers": 9}, "score": usage, "price": None,
+                "salary": salary, "tags": set(tags)}  # fmt: skip
+
+    # 1번 선수는 두 자리 모두 가장 싸지만 한 자리만 앉는다: 싼 순서로 고르면 21, 최소는 1번을 둘째 자리에 앉힌 19
+    slots = [("ST", [o(1, 0.9, 9, "season"), o(2, 0.1, 10, "season")]), ("CB", [o(1, 0.5, 9, "season"), o(3, 0.9, 12, "season")]), ("GK", [o(4, 0.9, 5), o(5, 0.1, 3)])]
+    cheapest = _cheapest_with_season(slots, {"salary": 22}, 2)
+    assert [c["entry"]["pid"] for c in cheapest] == [2, 1, 5]
+    assert _cheapest_with_season(slots, {"salary": 22}, 3) is None  # 골키퍼는 그 시즌 카드가 없다
+    chosen = _choose(slots, {"salary": 22}, {"season": 2})
+    assert sum("season" in c["tags"] for c in chosen) == 2 and sum(c["salary"] for c in chosen) <= 22
+
+
 def test_query_by_controller(toolbox):  # noqa: F811
     """패드·키보드: 랭커마다 기준 경기의 controller로 거르고(controller) 묶는다(group_by controller). 모르는 랭커는 unknown."""
     squads = toolbox.conn.execute("SELECT rank, match_id, ouid FROM ranker_squad WHERE match_order = 0 ORDER BY rank").fetchall()

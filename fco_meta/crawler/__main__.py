@@ -26,7 +26,7 @@ from .jobs import crawl_rankings
 from .models import TeamColor
 from .parser import parse_formation_options, parse_rank_summary, parse_team_color_catalog
 from .query import RankQuery
-from .teamcolors import DEFAULT_CATALOG_PATH, WG_TEAM_COLOR, TeamColorCatalog
+from .teamcolors import DEFAULT_CATALOG_PATH, UNLISTED_TEAM_COLORS, WG_TEAM_COLOR, TeamColorCatalog
 
 DEFAULT_DB = Path("data/fco_meta.sqlite")
 
@@ -64,9 +64,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "catalog":
             shell = client.fetch_shell()
             entries = parse_team_color_catalog(shell)
-            specials = teamcolor_info.parse_list(client.get("/datacenter/teamcolor", {"strTeamColorType": ",special,"}))
+            specials = teamcolor_info.season_colors(client, {t.name for t in entries if t.category == "club"})
             seasons = {i: TeamColor(i, name, "special", i) for i, name in specials}
-            seasons[WG_TEAM_COLOR.id] = WG_TEAM_COLOR
+            seasons |= {t.id: t for t in (WG_TEAM_COLOR, *UNLISTED_TEAM_COLORS)}
             catalog = TeamColorCatalog([t for t in entries if t.id not in seasons] + list(seasons.values()))
             catalog.save(args.out)
             print(f"{len(catalog.entries)} team colors → {args.out}")

@@ -54937,5 +54937,2202 @@
     ]
    }
   ]
+ },
+ {
+  "id": 40819,
+  "name": "26 K LEAGUE BEST",
+  "type": "special",
+  "description": "26 K LEAGUE BEST 클래스 선수들로 구성된 팀컬러입니다",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40147,
+  "name": "19 New Generation",
+  "type": "special",
+  "description": "19 New Generation 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40148,
+  "name": "20 New Generation",
+  "type": "special",
+  "description": "20 New Generation 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40288,
+  "name": "2012 KOREAN HEROES",
+  "type": "special",
+  "description": "2012 KOREAN HEROES 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40287,
+  "name": "21 KFA",
+  "type": "special",
+  "description": "21 KFA 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40304,
+  "name": "21 NEW GENERATION",
+  "type": "special",
+  "description": "21 NEW GENERATION 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40350,
+  "name": "22 KFA",
+  "type": "special",
+  "description": "22 KFA 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40386,
+  "name": "22 New Generation",
+  "type": "special",
+  "description": "22 New Generation 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40466,
+  "name": "23 Hard Worker",
+  "type": "special",
+  "description": "23 Hard Worker 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40481,
+  "name": "23 New Generation",
+  "type": "special",
+  "description": "23 New Generation 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40296,
+  "name": "Back to Back",
+  "type": "special",
+  "description": "Back to Back 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40584,
+  "name": "Ballon d'Or",
+  "type": "special",
+  "description": "Ballon d'Or 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40290,
+  "name": "Best of Europe 21",
+  "type": "special",
+  "description": "Best of Europe 21 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40349,
+  "name": "Best of World Cup",
+  "type": "special",
+  "description": "Best of World Cup 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40297,
+  "name": "Captain",
+  "type": "special",
+  "description": "Captain 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40465,
+  "name": "Century Club",
+  "type": "special",
+  "description": "Century Club 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40151,
+  "name": "Competitors Of Continents",
+  "type": "special",
+  "description": "Competitors Of Continents 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40480,
+  "name": "Decade",
+  "type": "special",
+  "description": "Decade 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40820,
+  "name": "Derby Rivals",
+  "type": "special",
+  "description": "Derby Rivals 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40289,
+  "name": "European Best Stars",
+  "type": "special",
+  "description": "European Best Stars 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40823,
+  "name": "EVO-Champions of Europe",
+  "type": "special",
+  "description": "EVO-Champions of Europe 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40478,
+  "name": "FC Ambassador",
+  "type": "special",
+  "description": "FC Ambassador 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40306,
+  "name": "Free Agent",
+  "type": "special",
+  "description": "Free Agent 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40152,
+  "name": "Golden Rookies",
+  "type": "special",
+  "description": "Golden Rookies 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40153,
+  "name": "Heroes Of the Team",
+  "type": "special",
+  "description": "Heroes Of the Team 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40395,
+  "name": "Home Grown",
+  "type": "special",
+  "description": "Home Grown 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40154,
+  "name": "ICON",
+  "type": "special",
+  "description": "ICON 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40399,
+  "name": "ICON The Moment",
+  "type": "special",
+  "description": "ICON The Moment 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40504,
+  "name": "Journeyman",
+  "type": "special",
+  "description": "Journeyman 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40674,
+  "name": "Korea Heroes Debut",
+  "type": "special",
+  "description": "Korea Heroes Debut 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40307,
+  "name": "Legend of the Loan",
+  "type": "special",
+  "description": "Legend of the Loan 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40344,
+  "name": "Legendary Numbers",
+  "type": "special",
+  "description": "Legendary Numbers 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40156,
+  "name": "Loyal Heroes",
+  "type": "special",
+  "description": "Loyal Heroes 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40157,
+  "name": "Man City Icon",
+  "type": "special",
+  "description": "Man City Icon 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40532,
+  "name": "Medalist",
+  "type": "special",
+  "description": "Medalist 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40158,
+  "name": "Moments of Glory",
+  "type": "special",
+  "description": "Moments of Glory 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40159,
+  "name": "Multi-League Champions",
+  "type": "special",
+  "description": "Multi-League Champions 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40160,
+  "name": "National Hero Debut",
+  "type": "special",
+  "description": "National Hero Debut 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40175,
+  "name": "Nostalgia",
+  "type": "special",
+  "description": "Nostalgia 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40394,
+  "name": "Returnees",
+  "type": "special",
+  "description": "Returnees 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40345,
+  "name": "Spotlight",
+  "type": "special",
+  "description": "Spotlight 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40162,
+  "name": "Team K League",
+  "type": "special",
+  "description": "Team K League 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40676,
+  "name": "TEAM KOREA",
+  "type": "special",
+  "description": "TEAM KOREA 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40163,
+  "name": "Team Korea Icon",
+  "type": "special",
+  "description": "Team Korea Icon 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40164,
+  "name": "Top Transfer",
+  "type": "special",
+  "description": "Top Transfer 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40165,
+  "name": "Tournament Best",
+  "type": "special",
+  "description": "Tournament Best 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40166,
+  "name": "Tournament Champions",
+  "type": "special",
+  "description": "Tournament Champions 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40507,
+  "name": "UEFA EURO 2024",
+  "type": "special",
+  "description": "UEFA EURO 2024 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40505,
+  "name": "Unexpected Transfer",
+  "type": "special",
+  "description": "Unexpected Transfer 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40176,
+  "name": "Unsung Players",
+  "type": "special",
+  "description": "Unsung Players 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40167,
+  "name": "Veteran",
+  "type": "special",
+  "description": "Veteran 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 40348,
+  "name": "World Cup 2022",
+  "type": "special",
+  "description": "World Cup 2022 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 900850,
+  "name": "25FSL",
+  "type": "special",
+  "description": "25FSL 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 900868,
+  "name": "26FSL",
+  "type": "special",
+  "description": "26FSL 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 900317,
+  "name": "17 LIVE",
+  "type": "special",
+  "description": "17 LIVE 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 900318,
+  "name": "18 LIVE",
+  "type": "special",
+  "description": "18 LIVE 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 900500,
+  "name": "18 PLA",
+  "type": "special",
+  "description": "18 PLA 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 900501,
+  "name": "18 PLS",
+  "type": "special",
+  "description": "18 PLS 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 900319,
+  "name": "19 LIVE",
+  "type": "special",
+  "description": "19 LIVE 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 900502,
+  "name": "19 PLA",
+  "type": "special",
+  "description": "19 PLA 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 900503,
+  "name": "19 PLS",
+  "type": "special",
+  "description": "19 PLS 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 900320,
+  "name": "20 LIVE",
+  "type": "special",
+  "description": "20 LIVE 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 900506,
+  "name": "20 PLA",
+  "type": "special",
+  "description": "20 PLA 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 900321,
+  "name": "21 LIVE",
+  "type": "special",
+  "description": "21 LIVE 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 900508,
+  "name": "21 PL",
+  "type": "special",
+  "description": "21 PL 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 900322,
+  "name": "22 LIVE",
+  "type": "special",
+  "description": "22 LIVE 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 900511,
+  "name": "22 PL",
+  "type": "special",
+  "description": "22 PL 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 900323,
+  "name": "23 LIVE",
+  "type": "special",
+  "description": "23 LIVE 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 900513,
+  "name": "23 PL",
+  "type": "special",
+  "description": "23 PL 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 900324,
+  "name": "24 LIVE",
+  "type": "special",
+  "description": "24 LIVE 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 900515,
+  "name": "24 PL",
+  "type": "special",
+  "description": "24 PL 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 900325,
+  "name": "25 LIVE",
+  "type": "special",
+  "description": "25 LIVE 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 900517,
+  "name": "25 PL",
+  "type": "special",
+  "description": "25 PL 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 900300,
+  "name": "26 LIVE",
+  "type": "special",
+  "description": "26 LIVE 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 900519,
+  "name": "26 PL",
+  "type": "special",
+  "description": "26 PL 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
+ },
+ {
+  "id": 900894,
+  "name": "EVO-25FSL",
+  "type": "special",
+  "description": "EVO-25FSL 클래스 선수들로 구성된 팀컬러입니다.",
+  "levels": [
+   {
+    "level": 1,
+    "players": 3,
+    "effects": [
+     "전체 능력치 +1"
+    ]
+   },
+   {
+    "level": 2,
+    "players": 6,
+    "effects": [
+     "전체 능력치 +2"
+    ]
+   },
+   {
+    "level": 3,
+    "players": 8,
+    "effects": [
+     "전체 능력치 +3"
+    ]
+   }
+  ]
  }
 ]

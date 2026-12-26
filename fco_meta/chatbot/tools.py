@@ -327,6 +327,36 @@ def _seat(slot_options: list[tuple[str, list[dict[str, Any]]]], chosen: list[dic
     return chosen
 
 
+def _cheapest_with_season(slot_options: list[tuple[str, list[dict[str, Any]]]], limits: dict[str, int], need: int) -> list[dict[str, Any] | None] | None:
+    """The lineup with `need` season cards that uses the least of the limits (급여만 있으면 정확한 최소). Where _choose's swaps get stuck:
+    26FSL 4-2-3-1은 급여가 높아 7명에서 멈췄다 (8명도 들어간다)."""
+    cost = lambda o: sum((o[k] or 0) / max(v, 1) for k, v in limits.items())  # noqa: E731
+    size, seats = len(slot_options), {}  # 선수 → {자리: 가장 싼 카드}
+    others = [sorted((o for o in options if "season" not in o["tags"]), key=cost) for _, options in slot_options]
+    for i, (_, options) in enumerate(slot_options):
+        cheap: dict[int, dict[str, Any]] = {}
+        for o in sorted((o for o in options if "season" in o["tags"]), key=cost):
+            cheap.setdefault(o["entry"]["pid"], o)
+        for pid, o in list(cheap.items())[:size]:  # 자리마다 가장 싼 11명이면 충분하다 (다른 자리가 써도 하나는 남는다)
+            seats.setdefault(pid, {})[i] = o
+    best: dict[int, tuple[float, dict[int, dict[str, Any]]]] = {0: (0.0, {})}  # 시즌 카드가 앉은 자리들(비트) → 가장 싼 배치
+    for places in seats.values():
+        for mask, (spent, lineup) in list(best.items()):
+            for i, o in places.items():
+                key = mask | 1 << i
+                if not mask >> i & 1 and (key not in best or spent + cost(o) < best[key][0]):
+                    best[key] = spent + cost(o), {**lineup, i: o}
+    full = [(spent + sum(cost(others[i][0]) for i in range(size) if i not in lineup), mask) for mask, (spent, lineup) in best.items()
+            if len(lineup) == need and all(others[i] for i in range(size) if i not in lineup)]  # fmt: skip
+    if not full:
+        return None
+    lineup = dict(best[min(full)[1]][1])
+    for i in (i for i in range(size) if i not in lineup):
+        used = {o["entry"]["pid"] for o in lineup.values() if o}
+        lineup[i] = next((o for o in others[i] if o["entry"]["pid"] not in used), None)
+    return [lineup[i] for i in range(size)]
+
+
 def _choose(
     slot_options: list[tuple[str, list[dict[str, Any]]]], limits: dict[str, int], reqs: dict[str, int] | None = None, salary_floor: int = 0
 ) -> list[dict[str, Any] | None]:
@@ -397,6 +427,8 @@ def _choose(
             break
         _, i, o, current = best
         chosen[i] = o
+    if current > 0 and "season" in reqs and (cheapest := _cheapest_with_season(slot_options, limits, reqs["season"])) and _fits(cheapest, limits, reqs, salary_floor):
+        chosen, current = cheapest, 0
     return _fill(chosen, slot_options, overrun) if current == 0 else chosen
 
 
@@ -1932,6 +1964,16 @@ class Toolbox:
                 args[key] = TEAM_COLOR_ALIASES.get("".join(str(value).split()).casefold(), value)
         return player_search.search_players(**args)
 
+    def _season_named(self, text: str) -> tuple[str, Any] | None:
+        """"26FSL 단일" → ("26FSL", its 시즌 단일 team color or None: TOTY-N처럼 시즌 팀컬러가 확인되지 않은 시즌)."""
+        code = "".join(re.sub(r"\s*(?:단일\s*(?:팀)?|팀)$", "", text.strip()).split()).casefold()
+        for (cls,) in self.conn.execute("SELECT class_name FROM meta_season"):
+            short, _, long_name = cls.partition(" (")
+            if "".join(short.split()).casefold() == code:
+                return short, next((t for t in self.catalog.entries if t.category == "special"
+                                    and season_matches(t.name, short, long_name.rstrip(")"))), None)  # fmt: skip
+        return None
+
     def _lookup_team_color(self, value: str | int):
         """Name / id / alias → TeamColor. "대한민국"처럼 클럽·국가에 같은 이름이 있으면
         "(국가)"·"(클럽)" 표기를 따르고, 없으면 실제로 집계된 데이터가 있는 쪽을 고른다."""
@@ -1947,13 +1989,8 @@ class Toolbox:
             alias = TEAM_COLOR_ALIASES.get("".join(text.split()).casefold())
             candidates = self.catalog.find(alias) if alias else []
         if not candidates:  # 시즌 약칭 → 시즌 단일 팀컬러 ("WS" → "WS (Winning Streak)" → Winning Streak)
-            code = re.sub(r"\s*(?:단일\s*(?:팀)?|팀)$", "", text).strip()
-            for (cls,) in self.conn.execute("SELECT class_name FROM meta_season"):
-                short, _, long_name = cls.partition(" (")
-                if "".join(short.split()).casefold() == "".join(code.split()).casefold():
-                    candidates = [t for t in self.catalog.entries if t.category == "special"
-                                  and season_matches(t.name, short, long_name.rstrip(")"))]
-                    break
+            if season := self._season_named(text):
+                return season[1]  # 시즌 팀컬러가 없으면 None: 비슷한 이름의 다른 시즌으로 바꾸지 않는다
         if not candidates:
             # "롬바르디아" → "롬바르디아 FC": 이름 일부가 한 팀컬러 이름에만 들어 있으면 그 팀컬러
             key = "".join(text.split()).casefold()
@@ -1990,6 +2027,8 @@ class Toolbox:
         if value is None or str(value).strip() == "":
             raise ToolError("team_color가 필요합니다")
         tc = self._lookup_team_color(value)
+        if tc is None and (season := self._season_named(str(value))):
+            raise ToolError(f"{season[0]}은(는) 시즌 팀컬러가 확인되지 않은 시즌이라 단일 스쿼드로 짤 수 없음. 다른 시즌으로 바꾸지 말고 그대로 알릴 것")
         if tc is None:
             hint = self._team_color_candidates(str(value))
             raise ToolError(
@@ -3028,6 +3067,9 @@ class Toolbox:
                 break
         sq.slot_options = options
         chosen = self._raise_salary(sq, chosen, knobs)  # 급여 하한: 사용률을 가장 적게 잃는 교체로 급여를 올린다
+        if sq.season_rule and not slots and (n := sum("season" in c["tags"] for c in chosen if c)) * 2 <= len(chosen):
+            raise ToolError(f"{sq.tc_name} 단일은 짤 수 없음: 랭커가 이 포메이션 자리에 쓴 카드로는 급여·예산 안에서 {len(chosen)}명 중 {n}명까지만 채워짐."
+                            " 다른 시즌으로 바꾸지 말고 그대로 알릴 것")  # fmt: skip
         if not loose:  # 랭커 사용 수 하한 안에서 맞췄으면 강화 올리기도 그 카드들 안에서
             sq.slot_options = _card_floor(sq.slot_options)
         if budget and spend is not False:  # 예산이 남으면 그대로 두지 않는다
