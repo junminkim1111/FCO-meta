@@ -10,10 +10,12 @@ from collections import Counter
 from datetime import datetime, timezone
 from typing import Any
 
+from ..pipeline.formation import POSITION_NAMES, SUB
 from .team import MANAGER_MATCH_TYPE, MATCH_TYPES, card_name, learn_new_cards, match_id_time
 
 MAX_MATCHES = 20
 MIN_OFFICIAL = 5  # 공식경기가 이보다 적으면 친선경기도 더한다
+_GOAL_TIME_STEP = 1 << 24
 
 GOAL_ROUTES = {"헤더": "goalHeading", "프리킥": "goalFreekick", "페널티킥": "goalPenaltyKick",
                "박스 안": "goalInPenalty", "박스 밖": "goalOutPenalty"}  # fmt: skip
@@ -34,6 +36,124 @@ def recent_matches(api: Any, ouid: str, mode: str = "official") -> list[tuple[st
                 found += [(m, name) for m in api.user_matches(ouid, match_type, limit=MAX_MATCHES)]
         found.sort(key=lambda m: match_id_time(m[0]) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
     return found[:MAX_MATCHES]
+
+
+def _decode_goal_minute(raw_time: int | None) -> str | None:
+    if raw_time is None or not isinstance(raw_time, (int, float)):
+        return None
+    val = int(raw_time)
+    if val < 0:
+        return None
+    if val < _GOAL_TIME_STEP:
+        sec = val
+    elif val < 2 * _GOAL_TIME_STEP:
+        sec = (val - _GOAL_TIME_STEP) + 45 * 60
+    elif val < 3 * _GOAL_TIME_STEP:
+        sec = (val - 2 * _GOAL_TIME_STEP) + 90 * 60
+    elif val < 4 * _GOAL_TIME_STEP:
+        sec = (val - 3 * _GOAL_TIME_STEP) + 105 * 60
+    else:
+        return "PK"
+    return f"{max(1, sec // 60)}'"
+
+
+def _rate_pct(succ: float | None, tries: float | None) -> float | None:
+    if tries is None or tries <= 0 or succ is None:
+        return None
+    return round(float(succ) / float(tries) * 100.0, 1)
+
+
+def _side_boxscore(side: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not side:
+        return None
+    md = side.get("matchDetail") or {}
+    sh = side.get("shoot") or {}
+    pa = side.get("pass") or {}
+    df = side.get("defence") or {}
+    offside = md.get("offsideCount")
+    if offside is None:
+        offside = md.get("OffsideCount")
+    avg_rating = md.get("averageRating")
+    return {
+        "possession": md.get("possession"),
+        "avg_rating": round(float(avg_rating), 2) if avg_rating is not None else None,
+        "shoot": sh.get("shootTotal"),
+        "effective_shoot": sh.get("effectiveShootTotal"),
+        "goals": sh.get("goalTotal"),
+        "pass_try": pa.get("passTry"),
+        "pass_success": pa.get("passSuccess"),
+        "pass_rate": _rate_pct(pa.get("passSuccess"), pa.get("passTry")),
+        "tackle_try": df.get("tackleTry"),
+        "tackle_success": df.get("tackleSuccess"),
+        "tackle_rate": _rate_pct(df.get("tackleSuccess"), df.get("tackleTry")),
+        "dribble": md.get("dribble"),
+        "corner": md.get("cornerKick"),
+        "foul": md.get("foul"),
+        "yellow": md.get("yellowCards"),
+        "red": md.get("redCards"),
+        "offside": offside,
+        "controller": md.get("controller"),
+    }
+
+
+def _match_players(side: dict[str, Any], names: dict[int, str]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for p in side.get("player") or []:
+        st = p.get("status") or {}
+        pos = int(p.get("spPosition", SUB))
+        rating_raw = st.get("spRating")
+        goal = int(st.get("goal") or 0)
+        assist = int(st.get("assist") or 0)
+        if pos == SUB and (rating_raw is None or float(rating_raw) <= 0) and goal == 0 and assist == 0:
+            continue
+        sp_id = int(p["spId"])
+        rows.append({
+            "sp_id": sp_id,
+            "name": names.get(sp_id, str(sp_id)),
+            "pos": "SUB" if pos == SUB else POSITION_NAMES.get(pos, str(pos)),
+            "grade": int(p["spGrade"]) if p.get("spGrade") is not None else None,
+            "rating": round(float(rating_raw), 1) if rating_raw is not None else None,
+            "goal": goal,
+            "assist": assist,
+            "shoot": int(st.get("shoot") or 0),
+            "effective_shoot": int(st.get("effectiveShoot") or 0),
+            "pass_try": int(st.get("passTry") or 0),
+            "pass_success": int(st.get("passSuccess") or 0),
+            "tackle": int(st.get("tackle") or 0),
+            "intercept": int(st.get("intercept") or 0),
+            "starter": pos != SUB,
+        })
+    rows.sort(key=lambda r: (not r["starter"], -(r["rating"] or 0.0)))
+    return rows[:18]
+
+
+def _match_goals(me: dict[str, Any], them: dict[str, Any] | None, names: dict[int, str]) -> list[dict[str, Any]]:
+    events: list[tuple[int, dict[str, Any]]] = []
+    for label, side in (("me", me), ("opp", them)):
+        if not side:
+            continue
+        for s in side.get("shootDetail") or []:
+            if s.get("result") != 3:
+                continue
+            raw_time = s.get("goalTime")
+            minute = _decode_goal_minute(raw_time)
+            sp_raw = s.get("spId")
+            sp_id = int(sp_raw) if sp_raw is not None and int(sp_raw) > 0 else None
+            ast_raw = s.get("assistSpId")
+            if ast_raw is None:
+                ast_raw = s.get("assistSpI")
+            ast_id = int(ast_raw) if ast_raw is not None and int(ast_raw) > 0 else None
+            events.append((
+                int(raw_time) if isinstance(raw_time, (int, float)) else 0,
+                {
+                    "side": label,
+                    "minute": minute or "",
+                    "scorer": names.get(sp_id, "") if sp_id is not None else "",
+                    "assist": names.get(ast_id, "") if ast_id is not None and s.get("assist") is not False else "",
+                },
+            ))
+    events.sort(key=lambda x: x[0])
+    return [ev for _, ev in events]
 
 
 def summarize(ouid: str, details: list[tuple[str, dict[str, Any]]], names: dict[int, str], *, mode: str = "official", recent_limit: int = 10) -> dict[str, Any]:
@@ -99,6 +219,12 @@ def summarize(ouid: str, details: list[tuple[str, dict[str, Any]]], names: dict[
                 **({"score": score_str} if score_str else {}),
                 **({"shootout": f"{me_so}:{them_so}"} if has_shootout else {}),
                 **({"opponent": them["nickname"]} if them and them.get("nickname") else {}),
+                "boxscore": {
+                    "me": _side_boxscore(me),
+                    "opp": _side_boxscore(them),
+                    "my_players": _match_players(me, names),
+                    "goals": _match_goals(me, them, names),
+                },
             })
     n = sum(kinds.values())
     if not n:

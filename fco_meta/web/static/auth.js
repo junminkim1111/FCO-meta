@@ -95,8 +95,11 @@ export function login(provider) {
 
 export async function logout() {
   try { await gotrue("logout", { method: "POST", headers: authHeader() }); } catch {}
-  const mine = sess?.user?.id && `fclm-sessions-u-${sess.user.id}`; // 이 기기에 둔 대화 사본도 지운다 (같이 쓰는 기기)
-  try { for (const k of Object.keys(localStorage)) if (mine && k.startsWith(mine)) localStorage.removeItem(k); } catch {}
+  const uid = sess?.user?.id;
+  const prefixes = uid
+    ? [`fclm-sessions-u-${uid}`, `fclm-sm-favs-u-${uid}`, `fclm-sm-vault-u-${uid}`]
+    : []; // 이 기기에 둔 계정 사본도 지운다 (같이 쓰는 기기)
+  try { for (const k of Object.keys(localStorage)) if (prefixes.some((p) => k.startsWith(p))) localStorage.removeItem(k); } catch {}
   store(null);
   location.reload();
 }
@@ -105,10 +108,19 @@ export async function logout() {
 const rest = (query, { headers, ...opts } = {}) =>
   fetch(`${cfg.url}/rest/v1/chat_sessions${query}`, { ...opts, headers: { apikey: cfg.anon_key, ...authHeader(), "Content-Type": "application/json", ...headers } });
 
+async function restWithRetry(query, opts = {}) {
+  let res = await rest(query, opts);
+  if (res.status === 401) {
+    const user = await recheckAuth();
+    if (user) res = await rest(query, opts);
+  }
+  return res;
+}
+
 export const remoteSessions = {
   async pull(limit) {
     if (!cfg || !sess) return null;
-    const res = await rest(`?select=data&order=updated_at.desc&limit=${limit}`);
+    const res = await rest(`?select=data&id=not.like.__meta:*&order=updated_at.desc&limit=${limit}`);
     return res.ok ? (await res.json()).map((r) => r.data) : null;
   },
   save(s) {
@@ -119,5 +131,48 @@ export const remoteSessions = {
   remove(id) {
     if (!cfg || !sess) return;
     rest(`?id=eq.${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => {});
+  },
+  removeMany(ids) {
+    if (!cfg || !sess || !Array.isArray(ids) || !ids.length) return;
+    if (ids.length === 1) {
+      this.remove(ids[0]);
+      return;
+    }
+    const list = ids.map((id) => encodeURIComponent(String(id))).join(",");
+    rest(`?id=in.(${list})`, { method: "DELETE" }).catch(() => {});
+  },
+};
+
+// 계정별 사용자 데이터 동기화 (관심 선수·스쿼드 보관함 등). 별도 SQL 마이그레이션 없이 chat_sessions의 __meta:<key> 행을 사용한다
+export const remoteUserData = {
+  async pull(key) {
+    if (!cfg || !sess || !key) return null;
+    const id = `__meta:${key}`;
+    const res = await restWithRetry(`?id=eq.${encodeURIComponent(id)}&select=data`).catch(() => null);
+    if (!res || !res.ok) return null;
+    const rows = await res.json().catch(() => null);
+    if (!Array.isArray(rows)) return null;
+    if (!rows.length) return { items: [], updatedAt: 0, missing: true };
+    const data = rows[0]?.data || {};
+    return {
+      items: Array.isArray(data.items) ? data.items : [],
+      updatedAt: Number(data.updatedAt) || 0,
+      missing: false,
+    };
+  },
+  async save(key, items) {
+    if (!cfg || !sess || !key) return false;
+    const now = Date.now();
+    const row = {
+      id: `__meta:${key}`,
+      data: { kind: key, v: 1, updatedAt: now, items: Array.isArray(items) ? items : [] },
+      updated_at: new Date(now).toISOString(),
+    };
+    const res = await restWithRetry("", {
+      method: "POST",
+      headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+      body: JSON.stringify(row),
+    }).catch(() => null);
+    return Boolean(res && res.ok);
   },
 };

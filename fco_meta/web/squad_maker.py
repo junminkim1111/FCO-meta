@@ -1380,6 +1380,127 @@ def squad_maker_card_detail(
     }
 
 
+_POS_LINE_MAP: dict[str, str] = {
+    "GK": "gk",
+    "SW": "df", "RWB": "df", "RB": "df", "RCB": "df", "CB": "df", "LCB": "df", "LB": "df", "LWB": "df",
+    "RDM": "mf", "CDM": "mf", "LDM": "mf", "DM": "mf",
+    "RM": "mf", "RCM": "mf", "CM": "mf", "LCM": "mf", "LM": "mf",
+    "RAM": "mf", "CAM": "mf", "LAM": "mf",
+    "RF": "fw", "CF": "fw", "LF": "fw", "RW": "fw", "RS": "fw", "ST": "fw", "LS": "fw", "LW": "fw",
+}
+
+
+def card_ranker_stats(
+    conn: sqlite3.Connection,
+    spid: int,
+    main_position: str | None = None,
+) -> dict[str, Any] | None:
+    """Compact TOP 10,000 per-match ranker_stats summary for one card."""
+    sp_int = int(spid)
+    try:
+        rows = conn.execute(
+            "SELECT match_type, sp_position, match_count, stats FROM ranker_stats"
+            " WHERE sp_id = ? AND match_type = 50 AND match_count > 0 AND stats IS NOT NULL"
+            " ORDER BY match_count DESC",
+            (sp_int,),
+        ).fetchall()
+        if not rows:
+            rows = conn.execute(
+                "SELECT match_type, sp_position, match_count, stats FROM ranker_stats"
+                " WHERE sp_id = ? AND match_count > 0 AND stats IS NOT NULL"
+                " ORDER BY match_count DESC",
+                (sp_int,),
+            ).fetchall()
+    except sqlite3.OperationalError:
+        return None
+    if not rows:
+        return None
+
+    code_to_name = {v: k.upper() for k, v in POSITION_CODE.items()}
+    want_pos = (main_position or "").upper().strip()
+    want_code = POSITION_CODE.get(want_pos.lower())
+    sim_set = set(_SIMILAR_POSITIONS.get(want_pos, (want_pos,))) if want_pos else set()
+    want_line = _POS_LINE_MAP.get(want_pos)
+
+    def _pick_key(row: Any) -> tuple[int, int]:
+        pos_code = int(row[1])
+        matches = int(row[2] or 0)
+        pos_name = code_to_name.get(pos_code, "")
+        if want_code is not None and pos_code == want_code:
+            return (0, -matches)
+        if sim_set and pos_name in sim_set:
+            return (1, -matches)
+        if want_line and _POS_LINE_MAP.get(pos_name) == want_line:
+            return (2, -matches)
+        return (3, -matches)
+
+    best = min(rows, key=_pick_key)
+    try:
+        raw = json.loads(best[3] or "{}")
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+
+    pos_label = code_to_name.get(int(best[1]), want_pos or "-")
+    line = _POS_LINE_MAP.get(pos_label, want_line or "mf")
+    match_count = int(best[2] or 0)
+
+    def _num(v: Any) -> str:
+        val = float(v or 0.0)
+        return f"{val:.1f}" if abs(val) >= 10 else f"{val:.2f}"
+
+    def _rate(part_key: str, whole_key: str) -> str:
+        whole = float(raw.get(whole_key) or 0.0)
+        if whole <= 0:
+            return "-"
+        part = float(raw.get(part_key) or 0.0)
+        return f"{round(part * 100.0 / whole)}%"
+
+    if line == "fw":
+        metrics = [
+            {"label": "득점", "value": _num(raw.get("goal"))},
+            {"label": "도움", "value": _num(raw.get("assist"))},
+            {"label": "슈팅", "value": _num(raw.get("shoot"))},
+            {"label": "유효슈팅", "value": _rate("effectiveShoot", "shoot")},
+            {"label": "패스", "value": _rate("passSuccess", "passTry")},
+            {"label": "드리블", "value": _rate("dribbleSuccess", "dribbleTry")},
+        ]
+    elif line == "df":
+        metrics = [
+            {"label": "태클", "value": _num(raw.get("tackle"))},
+            {"label": "차단", "value": _num(raw.get("block"))},
+            {"label": "패스", "value": _rate("passSuccess", "passTry")},
+            {"label": "드리블", "value": _rate("dribbleSuccess", "dribbleTry")},
+            {"label": "도움", "value": _num(raw.get("assist"))},
+            {"label": "득점", "value": _num(raw.get("goal"))},
+        ]
+    elif line == "gk":
+        metrics = [
+            {"label": "패스", "value": _rate("passSuccess", "passTry")},
+            {"label": "패스 시도", "value": _num(raw.get("passTry"))},
+            {"label": "드리블 거리", "value": _num(raw.get("dribble"))},
+            {"label": "드리블", "value": _rate("dribbleSuccess", "dribbleTry")},
+        ]
+    else:
+        metrics = [
+            {"label": "도움", "value": _num(raw.get("assist"))},
+            {"label": "득점", "value": _num(raw.get("goal"))},
+            {"label": "패스", "value": _rate("passSuccess", "passTry")},
+            {"label": "드리블", "value": _rate("dribbleSuccess", "dribbleTry")},
+            {"label": "태클", "value": _num(raw.get("tackle"))},
+            {"label": "차단", "value": _num(raw.get("block"))},
+        ]
+
+    return {
+        "position": pos_label,
+        "match_count": match_count,
+        "line": line,
+        "metrics": metrics,
+        "raw": raw,
+    }
+
+
 def _normalize_existing_player(
     conn: sqlite3.Connection,
     raw_p: dict[str, Any],

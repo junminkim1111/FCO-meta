@@ -525,6 +525,7 @@ export function mountSidebar({
   addEventListener("resize", () => { syncActiveUI(); snapAll(); });
   document.fonts?.ready?.then(() => { syncActiveUI(); snapAll(); });
 
+  let accPulseTimer = 0;
   return {
     setActive(id, { silent = true } = {}) {
       pick(id, { silent });
@@ -534,6 +535,14 @@ export function mountSidebar({
       accBtn.hidden = label == null;
       accLabel.textContent = label || "";
       accBtn.setAttribute("aria-label", label || "계정");
+    },
+    pulseAccount(ms = 320) {
+      if (accBtn.hidden) return;
+      clearTimeout(accPulseTimer);
+      accBtn.classList.remove("is-guided");
+      void accBtn.offsetWidth;
+      accBtn.classList.add("is-guided");
+      accPulseTimer = setTimeout(() => accBtn.classList.remove("is-guided"), ms);
     },
     close() { setState(restState()); },
   };

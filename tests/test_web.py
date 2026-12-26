@@ -1144,11 +1144,11 @@ def test_account_shows_questions_left_today(beta):
 
     c = beta(per_day=3, admin=ADMIN, limit=RateLimit(per_minute=100))
     assert c.get("/api/account").status_code == 401
-    assert c.get("/api/account", headers=bearer(MEMBER)).json() == {"admin": False, "plan": "free", "per_day": 3, "questions_left": 3}
+    assert c.get("/api/account", headers=bearer(MEMBER)).json() == {"admin": False, "plan": "free", "per_day": 3, "questions_left": 3, "coach_nickname": ""}
     chat(c, MEMBER)
     assert c.get("/api/account", headers=bearer(MEMBER)).json()["questions_left"] == 2
     assert c.get("/api/account", headers=bearer(MEMBER2)).json()["questions_left"] == 3
-    assert c.get("/api/account", headers=bearer(ADMIN)).json() == {"admin": True, "plan": "admin", "per_day": 3, "questions_left": None}
+    assert c.get("/api/account", headers=bearer(ADMIN)).json() == {"admin": True, "plan": "admin", "per_day": 3, "questions_left": None, "coach_nickname": ""}
 
 
 def test_the_per_minute_limit_still_applies_to_members(beta):
@@ -4145,3 +4145,226 @@ def test_custom_prompt_recheck_ignores_numbers_from_custom_prompt():
     b2 = _make_bot(without_cp)
     list(b2.ask_stream("공격수 추천해줘"))
     assert len(without_cp) == 3
+
+
+def test_meta_briefing_rising_players_and_tiers_icon_url(db, tmp_path):  # noqa: F811
+    _enable_unfiltered_snapshot(db)
+    db.conn.execute("UPDATE ranker_snapshot SET tier_icon = 0 WHERE mode = '1vs1' AND tier_icon IS NULL")
+    # Add an earlier snapshot so get_meta_trends produces rising players with sp_id
+    db.conn.execute(
+        "INSERT OR REPLACE INTO crawl_run (id, started_at, finished_at, mode, query_json, data_as_of, total_count, pages_fetched, rows_saved, status)"
+        " VALUES (99, '2026-10-01', '2026-10-01', '1vs1', '{}', '2026-10-01T00:00:00+09:00', 100, 1, 100, 'ok')"
+    )
+    db.conn.execute(
+        "INSERT OR REPLACE INTO ranker_snapshot (data_as_of, mode, rank, run_id, nickname, squad_value, elo, wins, draws, losses, formation, team_color_name, tier_icon)"
+        " SELECT '2026-10-01T00:00:00+09:00', mode, rank, 99, nickname, squad_value, elo, wins, draws, losses, formation, team_color_name, tier_icon"
+        " FROM ranker_snapshot WHERE mode = '1vs1'"
+    )
+    db.conn.execute(
+        "INSERT OR REPLACE INTO usage_sample (data_as_of, mode, team_color_id, formation, strict, combo_rankers, squads, computed_at)"
+        " SELECT '2026-10-01T00:00:00+09:00', mode, team_color_id, formation, strict, combo_rankers, squads, computed_at"
+        " FROM usage_sample WHERE mode = '1vs1'"
+    )
+    db.conn.execute(
+        "UPDATE usage_stats SET ranker_count = 10, usage_rate = 0.5 WHERE mode = '1vs1' AND team_color_id = 0 AND formation = '*'"
+    )
+    db.conn.commit()
+    c = TestClient(create_app(tmp_path / "db.sqlite"))
+    tiers = c.get("/api/tiers?mode=official").json()
+    assert tiers["tiers"]
+    assert all("tier_icon_url" in t for t in tiers["tiers"])
+
+    br = c.get("/api/meta-briefing?mode=official").json()
+    assert isinstance(br["rising_players"], list)
+    assert len(br["rising_players"]) <= 3
+    for p in br["rising_players"]:
+        assert {"sp_id", "player", "usage_rate", "change"} <= set(p.keys())
+
+
+def test_market_movers_endpoint(tmp_path):
+    from fco_meta.storage import Storage
+
+    db_path = tmp_path / "movers.sqlite"
+    st = Storage(db_path)
+    st.conn.executescript("""
+        CREATE TABLE IF NOT EXISTS card (
+            spid INTEGER PRIMARY KEY, pid INTEGER, season_id INTEGER, season_code TEXT,
+            name TEXT, main_position TEXT, ovr INTEGER, salary INTEGER
+        );
+        CREATE TABLE IF NOT EXISTS meta_season (season_id INTEGER PRIMARY KEY, class_name TEXT, season_img TEXT);
+        CREATE TABLE IF NOT EXISTS card_price (spid INTEGER, grade INTEGER, price INTEGER, fetched_at TEXT);
+        CREATE TABLE IF NOT EXISTS card_price_latest (spid INTEGER, grade INTEGER, price INTEGER, fetched_at TEXT);
+        INSERT INTO meta_season VALUES (800, 'TEST (테스트)', 'https://img/test.png');
+        INSERT INTO card VALUES (800000001, 1, 800, 'TEST', '상승선수', 'ST', 120, 30);
+        INSERT INTO card VALUES (800000002, 2, 800, 'TEST', '하락선수', 'CB', 118, 28);
+        INSERT INTO card VALUES (800000003, 3, 800, 'TEST', '이상치선수', 'CM', 115, 25);
+        -- Rising card (grade 8: +50%, grade 9: +20% -> deduped to +50%)
+        INSERT INTO card_price VALUES (800000001, 8, 200000000, '2026-12-08T00:00:00+00:00');
+        INSERT INTO card_price_latest VALUES (800000001, 8, 300000000, '2026-12-10T00:00:00+00:00');
+        INSERT INTO card_price VALUES (800000001, 9, 500000000, '2026-12-08T00:00:00+00:00');
+        INSERT INTO card_price_latest VALUES (800000001, 9, 600000000, '2026-12-10T00:00:00+00:00');
+        -- Falling card (-40%)
+        INSERT INTO card_price VALUES (800000002, 8, 500000000, '2026-12-09T00:00:00+00:00');
+        INSERT INTO card_price_latest VALUES (800000002, 8, 300000000, '2026-12-10T00:00:00+00:00');
+        -- Outlier (+500%, excluded)
+        INSERT INTO card_price VALUES (800000003, 8, 100000000, '2026-12-09T00:00:00+00:00');
+        INSERT INTO card_price_latest VALUES (800000003, 8, 600000000, '2026-12-10T00:00:00+00:00');
+    """)
+    st.conn.commit()
+    st.close()
+
+    c = TestClient(create_app(db_path))
+    d = c.get("/api/market-movers?limit=5").json()
+    assert d["data_as_of"] == "2026-12-10"
+    assert len(d["rising"]) == 1
+    assert d["rising"][0]["sp_id"] == 800000001 and d["rising"][0]["grade"] == 8 and d["rising"][0]["change_pct"] == 50.0
+    assert len(d["falling"]) == 1
+    assert d["falling"][0]["sp_id"] == 800000002 and d["falling"][0]["change_pct"] == -40.0
+
+
+def test_card_meta_and_reviews_endpoints(tmp_path, monkeypatch):
+    import fco_meta.official as off_mod
+    import fco_meta.web.app as web_app
+    from fco_meta.chatbot import player_search as ps_mod
+    from fco_meta.storage import Storage
+    from fco_meta.web.app import Accounts
+
+    from fco_meta.pipeline.ranker_stats import ensure_ranker_stats_schema
+
+    db_path = tmp_path / "card_meta.sqlite"
+    st = Storage(db_path)
+    ensure_ranker_stats_schema(st.conn)
+    st.conn.executescript("""
+        CREATE TABLE IF NOT EXISTS card (
+            spid INTEGER PRIMARY KEY, pid INTEGER, season_id INTEGER, season_code TEXT,
+            name TEXT, main_position TEXT, ovr INTEGER, salary INTEGER
+        );
+        CREATE TABLE IF NOT EXISTS meta_season (season_id INTEGER PRIMARY KEY, class_name TEXT, season_img TEXT);
+        INSERT INTO meta_season VALUES (877, 'UC (언리미티드)', 'https://img/uc.png');
+        INSERT INTO card VALUES (877001625, 1625, 877, 'UC', '티에리 앙리', 'ST', 120, 34);
+        INSERT INTO ranker_stats (match_type, sp_id, sp_position, match_count, stats, created_at, fetched_at)
+        VALUES (50, 877001625, 25, 20,
+                '{"goal":0.9,"assist":0.35,"shoot":2.5,"effectiveShoot":1.75,"passTry":12,"passSuccess":10.8,"dribbleTry":10,"dribbleSuccess":8.5}',
+                '2026-12-10', '2026-12-10');
+    """)
+    st.conn.commit()
+    st.close()
+
+    monkeypatch.setenv("OPENGATEWAY_API_KEY", "fake-dg-key")
+    monkeypatch.setattr(web_app, "_deepseek_ready", lambda: True)
+    fake_acc = Accounts("https://x.supabase.co", "anon", per_day=20, client=FakeSupabase())
+    c = TestClient(create_app(db_path, backend="llm", accounts=fake_acc))
+
+    # 1) /meta works without login and degrades gracefully when coachhelper fails
+    monkeypatch.setattr(off_mod, "coach_traits_detail", lambda pos, spid: (_ for _ in ()).throw(RuntimeError("offline")))
+    m_fb = c.get("/api/squad-maker/card/877001625/meta").json()
+    assert m_fb["trait_8"] == [] and m_fb["trait_11"] == [] and m_fb["traits_note"]
+    assert m_fb["ranker_stats"]["position"] == "ST" and m_fb["ranker_stats"]["match_count"] == 20
+    assert any(x["label"] == "득점" and x["value"] == "0.90" for x in m_fb["ranker_stats"]["metrics"])
+
+    monkeypatch.setattr(
+        off_mod,
+        "coach_traits_detail",
+        lambda pos, spid: {
+            "position": pos,
+            "updated": "2026-12-27",
+            "trait_8": [{"id": "65", "name": "트릭스터", "ratio": 0.47, "count": 100, "desc": "", "icon_url": "https://cdn/65.png"}],
+            "trait_11": [{"id": "42", "name": "빠른 템포 공격", "ratio": 0.35, "count": 50, "desc": "", "icon_url": "https://cdn/042.png"}],
+        },
+    )
+    m_ok = c.get("/api/squad-maker/card/877001625/meta?position=ST").json()
+    assert m_ok["trait_8"][0]["name"] == "트릭스터"
+    assert m_ok["trait_11"][0]["icon_url"] == "https://cdn/042.png"
+
+    # 2) /reviews rejects unauthenticated callers before touching Inven/LLM
+    called_inven = []
+    monkeypatch.setattr(ps_mod, "inven_reviews", lambda spid, limit=20: called_inven.append(spid) or {"source": "https://inven/1", "total": 2, "reviews": [{"date": "2026-12-20", "text": "체감이 정말 좋고 침투가 빨라요."}, {"date": "2026-12-19", "text": "약발이 아쉽지만 골 결정력은 확실해요."}]})
+    assert c.get("/api/squad-maker/card/877001625/reviews").status_code == 401
+    assert called_inven == []
+
+    # 3) Authenticated caller gets DeepSeek Eco (thinking off) <=3-line summary, cached on second call
+    llm_payloads = []
+
+    class FakeHttp:
+        def post(self, url, **kw):
+            llm_payloads.append((url, kw.get("json")))
+            content = json.dumps(
+                {"lines": ["<pos>체감</pos>이 정말 좋고 <pos>침투</pos>가 빨라요.", "<neg>약발</neg>이 조금 아쉬워요.", "<pos>잘림", "넷째 줄 잘림."]},
+                ensure_ascii=False,
+            )
+            return httpx.Response(200, json={"choices": [{"message": {"content": content}}]}, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(web_app, "_http", lambda: FakeHttp())
+    r1 = c.get("/api/squad-maker/card/877001625/reviews", headers=bearer(MEMBER))
+    r2 = c.get("/api/squad-maker/card/877001625/reviews", headers=bearer(MEMBER))
+    assert r1.status_code == 200 and r2.status_code == 200
+    d1 = r1.json()
+    assert d1["lines"] == ["<pos>체감</pos>이 정말 좋고 <pos>침투</pos>가 빨라요.", "<neg>약발</neg>이 조금 아쉬워요.", "잘림"]
+    assert d1["total"] == 2 and d1["source"] == "https://inven/1"
+    assert len(called_inven) == 1 and len(llm_payloads) == 1
+    assert "키워드" in llm_payloads[0][1]["messages"][0]["content"]
+    assert "<pos>" in llm_payloads[0][1]["messages"][0]["content"]
+    assert "<neg>" in llm_payloads[0][1]["messages"][0]["content"]
+    assert llm_payloads[0][1]["model"] == web_app.DEEPSEEK_MODEL
+    assert llm_payloads[0][1]["reasoning"] == {"enabled": False}
+
+    # 4) Empty reviews skip LLM call
+    monkeypatch.setattr(ps_mod, "inven_reviews", lambda spid, limit=20: {"source": "https://inven/2", "total": 0, "reviews": []})
+    r_empty = c.get("/api/squad-maker/card/877009999/reviews", headers=bearer(MEMBER))
+    assert r_empty.status_code == 200 and r_empty.json()["lines"] == [] and r_empty.json()["total"] == 0
+    assert len(llm_payloads) == 1
+
+
+def test_custom_team_and_coach_nickname_and_coach_benchmark(db, tmp_path, monkeypatch):  # noqa: F811
+    import fco_meta.web.app as web_app
+    from fco_meta.storage import Storage
+    from fco_meta.web.app import Accounts, _coach_for_model
+
+    fake = FakeSupabase()
+    acc = Accounts("https://x.supabase.co", "anon", per_day=20, client=fake)
+    db_path = tmp_path / "custom.sqlite"
+    st = Storage(db_path)
+    st.conn.executescript("""
+        CREATE TABLE IF NOT EXISTS card (spid INTEGER PRIMARY KEY, pid INTEGER, season_id INTEGER, season_code TEXT, name TEXT, main_position TEXT, ovr INTEGER, salary INTEGER, updated_at TEXT);
+        CREATE TABLE IF NOT EXISTS card_price_latest (spid INTEGER, grade INTEGER, price INTEGER, fetched_at TEXT, PRIMARY KEY (spid, grade));
+        CREATE TABLE IF NOT EXISTS season (season_id INTEGER PRIMARY KEY, img TEXT);
+    """)
+    st.conn.execute("INSERT OR IGNORE INTO card (spid, pid, season_id, season_code, name, main_position, ovr, salary, updated_at) VALUES (877001625, 1625, 877, 'TEST', '테스트선수', 'ST', 120, 28, '2026-12-26')")
+    st.conn.execute("INSERT OR IGNORE INTO card_price_latest (spid, grade, price, fetched_at) VALUES (877001625, 8, 5000000000, '2026-12-26')")
+    st.conn.commit()
+    st.close()
+
+    c = TestClient(create_app(db_path, accounts=acc))
+
+    # 1) POST /api/team/custom rejects empty lineup
+    assert c.post("/api/team/custom", json={"title": "빈 팀", "slots": [{"slot": "ST", "code": 25, "player": None}]}).status_code == 400
+
+    # 2) POST /api/team/custom attaches lineup & fills missing salary/price from DB
+    res = c.post("/api/team/custom", json={
+        "title": "내 커스텀 스쿼드",
+        "formation": "4-2-2-2",
+        "mode": "manager",
+        "team_color": "테스트 컬러 11명",
+        "slots": [{"slot": "ST", "code": 25, "x": 50, "y": 90, "player": {"sp_id": 877001625, "name": "테스트선수", "grade": 8}}],
+    })
+    assert res.status_code == 200
+    body = res.json()
+    assert body["mode"] == "manager" and body["mention"] == "내 커스텀 스쿼드"
+    assert body["view"]["players"][0]["player"] == "테스트선수"
+    assert body["view"]["salary"] == 28
+
+    # 3) Coach nickname endpoints require auth, trim @, reject >30 chars, sync into /api/account
+    assert c.get("/api/account/coach-nickname").status_code == 401
+    assert c.put("/api/account/coach-nickname", json={"nickname": "내구단주"}).status_code == 401
+    assert c.put("/api/account/coach-nickname", json={"nickname": "가" * 31}, headers=bearer(MEMBER)).status_code == 400
+
+    put = c.put("/api/account/coach-nickname", json={"nickname": "  @내구단주  "}, headers=bearer(MEMBER))
+    assert put.status_code == 200 and put.json() == {"ok": True, "coach_nickname": "내구단주"}
+    assert c.get("/api/account/coach-nickname", headers=bearer(MEMBER)).json() == {"coach_nickname": "내구단주"}
+    assert c.get("/api/account", headers=bearer(MEMBER)).json()["coach_nickname"] == "내구단주"
+    assert c.put("/api/account/coach-nickname", json={"nickname": "   "}, headers=bearer(MEMBER)).json()["coach_nickname"] == ""
+
+    # 4) _coach_for_model strips boxscore from recent_matches
+    compact = _coach_for_model({"nickname": "A", "mode": "official", "stats": {"matches": 1, "recent_matches": [{"date": "2026-12-26", "result": "승", "boxscore": {"me": {"possession": 55}}}]}})
+    assert "boxscore" not in compact["stats"]["recent_matches"][0]
+    assert web_app is not None

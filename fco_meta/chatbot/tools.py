@@ -5343,7 +5343,7 @@ class Toolbox:
                 cur = a["usage_rate"] if a else 0.0
                 old = b["usage_rate"] if b else 0.0
                 changes.append({
-                    "player": (a or b)["name"], "season": (a or b)["season"], "main_role": (a or b)["main_role"],
+                    "sp_id": pid, "player": (a or b)["name"], "season": (a or b)["season"], "main_role": (a or b)["main_role"],
                     "usage_rate": cur, "previous_usage_rate": old, "change": round(cur - old, 4),
                 })  # fmt: skip
             out["rising"] = sorted((c for c in changes if c["change"] > 0), key=lambda c: -c["change"])[:5]

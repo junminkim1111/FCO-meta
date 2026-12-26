@@ -7,6 +7,7 @@ snapshot-over-snapshot rank/share changes.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from bisect import bisect_left
 from collections import defaultdict
@@ -364,6 +365,7 @@ def tier_cutlines(
     tiers = [
         {
             "tier_icon": r["tier_icon"],
+            "tier_icon_url": tier_icon_url(r["tier_icon"], mode=("manager" if mode == "manager" else "official")),
             "tier": r["tier"],
             "rankers": r["rankers"],
             "share": r["share"],
@@ -497,6 +499,7 @@ def search_rankers(
             "team_color_count": r[14],
             "squad_value_top_pct": _top_pct_desc(svs, sv_bp),
             "win_rate_top_pct": _top_pct_desc(wrs, wr),
+            "elo_top_pct": round(r[0] / covered, 4) if covered else None,
         })
 
     collected_ranks: set[int] = set()
@@ -699,6 +702,7 @@ def ranker_profile(
             "team_color_count": target_row["team_color_count"],
             "squad_value_top_pct": _top_pct_desc(svs, sv_bp),
             "win_rate_top_pct": _top_pct_desc(wrs, wr),
+            "elo_top_pct": round(target_row["rank"] / covered, 4) if covered else None,
         }
 
     squad_info: dict[str, Any] | None = None
@@ -721,3 +725,119 @@ def ranker_profile(
         "season_history": season_history,
         "squad": squad_info,
     }
+
+
+def ranker_benchmarks(conn: sqlite3.Connection, mode: str = "1vs1") -> dict[str, Any]:
+    """TOP 10,000 랭커 스냅샷 평균 + match_team 기반 경기 평균 지표."""
+    latest = latest_unfiltered_snapshot(conn, mode)
+    out: dict[str, Any] = {
+        "mode": mode,
+        "data_as_of": None,
+        "covered": 0,
+        "avg_elo": None,
+        "avg_win_rate": None,
+        "avg_squad_value": None,
+        "median_squad_value": None,
+        "match_sample": 0,
+        "avg_goals_for": None,
+        "avg_shots": None,
+        "avg_shot_acc": None,
+        "avg_pass_rate": None,
+        "avg_possession": None,
+        "avg_tackle_rate": None,
+        "avg_rating": None,
+    }
+    if latest is not None:
+        as_of, covered = latest
+        out["data_as_of"] = as_of
+        out["covered"] = covered
+        row = conn.execute(
+            "SELECT AVG(elo), SUM(wins), SUM(COALESCE(wins,0)+COALESCE(draws,0)+COALESCE(losses,0)),"
+            " AVG(win_rate), AVG(squad_value)"
+            " FROM ranker_snapshot WHERE data_as_of = ? AND mode = ? AND rank <= ?",
+            (as_of, mode, covered),
+        ).fetchone()
+        if row:
+            avg_elo, sum_w, sum_g, avg_wr, avg_sv = row
+            out["avg_elo"] = round(float(avg_elo), 1) if avg_elo is not None else None
+            if sum_g and sum_g > 0 and sum_w is not None:
+                out["avg_win_rate"] = round(float(sum_w) / float(sum_g), 4)
+            elif avg_wr is not None:
+                out["avg_win_rate"] = round(float(avg_wr), 4)
+            out["avg_squad_value"] = int(round(float(avg_sv), -6)) if avg_sv is not None else None
+        sv_rows = [
+            int(r[0])
+            for r in conn.execute(
+                "SELECT squad_value FROM ranker_snapshot"
+                " WHERE data_as_of = ? AND mode = ? AND rank <= ? AND squad_value IS NOT NULL AND squad_value > 0"
+                " ORDER BY squad_value",
+                (as_of, mode, covered),
+            ).fetchall()
+        ]
+        if sv_rows:
+            out["median_squad_value"] = int(_median_bp(sv_rows))
+
+    match_type = 52 if mode == "manager" else 50
+    try:
+        detail_rows = conn.execute(
+            "SELECT mt.detail FROM match_team mt"
+            " JOIN match m ON m.match_id = mt.match_id"
+            " WHERE m.match_type = ? AND mt.detail IS NOT NULL AND mt.detail LIKE '%possession%'"
+            " LIMIT 5000",
+            (match_type,),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        detail_rows = []
+
+    goals_sum = shots_sum = eff_shots_sum = 0.0
+    pass_try_sum = pass_ok_sum = tackle_try_sum = tackle_ok_sum = 0.0
+    poss_sum = rating_sum = 0.0
+    n_sample = n_goals = n_shots = n_poss = n_rating = 0
+    for (raw,) in detail_rows:
+        try:
+            obj = json.loads(raw)
+        except Exception:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        n_sample += 1
+        sh = obj.get("shoot") or {}
+        pa = obj.get("pass") or {}
+        df = obj.get("defence") or {}
+        md = obj.get("matchDetail") or {}
+        if sh.get("goalTotal") is not None:
+            goals_sum += float(sh["goalTotal"])
+            n_goals += 1
+        if sh.get("shootTotal") is not None:
+            shots_sum += float(sh["shootTotal"])
+            eff_shots_sum += float(sh.get("effectiveShootTotal") or 0)
+            n_shots += 1
+        if pa.get("passTry"):
+            pass_try_sum += float(pa["passTry"])
+            pass_ok_sum += float(pa.get("passSuccess") or 0)
+        if df.get("tackleTry"):
+            tackle_try_sum += float(df["tackleTry"])
+            tackle_ok_sum += float(df.get("tackleSuccess") or 0)
+        if md.get("possession") is not None:
+            poss_sum += float(md["possession"])
+            n_poss += 1
+        if md.get("averageRating") is not None:
+            rating_sum += float(md["averageRating"])
+            n_rating += 1
+
+    out["match_sample"] = n_sample
+    if n_goals:
+        out["avg_goals_for"] = round(goals_sum / n_goals, 2)
+    if n_shots:
+        out["avg_shots"] = round(shots_sum / n_shots, 2)
+    if shots_sum > 0:
+        out["avg_shot_acc"] = round(eff_shots_sum / shots_sum * 100.0, 1)
+    if pass_try_sum > 0:
+        out["avg_pass_rate"] = round(pass_ok_sum / pass_try_sum * 100.0, 1)
+    if n_poss:
+        out["avg_possession"] = round(poss_sum / n_poss, 1)
+    if tackle_try_sum > 0:
+        out["avg_tackle_rate"] = round(tackle_ok_sum / tackle_try_sum * 100.0, 1)
+    if n_rating:
+        out["avg_rating"] = round(rating_sum / n_rating, 2)
+    return out

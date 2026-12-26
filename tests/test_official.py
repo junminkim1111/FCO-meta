@@ -106,3 +106,41 @@ def test_inven_reviews_drop_ads_links_and_one_liners():
 def test_notice_identity_survives_pagination():
     path = "/news/notice/view?n4ArticleSN=6390"
     assert source_url(path + "&n4PageNo=2&emSearchType=Title") == source_url(path)
+
+
+def test_coach_traits_detail_icons():
+    from fco_meta.official import coach_traits_detail
+
+    def fake_get(path, data):
+        assert path == "CoachHelperRecommendCoachListForPlayer"
+        assert data == {"n8SpId": 877001625, "n4PositionNo": 10}
+        return {
+            "PlayerInfo": {"body": "보통"},
+            "updatedate": "2026-12-27T10:00:00+09:00",
+            "TraitList_8": [
+                {"id": "52", "name": "라인 브레이커", "ratio": 0.45, "count": 120, "desc": "라인 침투"},
+                {"id": "5", "name": "예리한 감아차기", "ratio": 0.25, "count": 60, "desc": "감아차기"},
+                {"id": "10", "name": "강철몸", "ratio": 0.12, "count": 30},
+                {"id": "11", "name": "스피드 드리블러", "ratio": 0.035, "count": 10},
+                {"id": "12", "name": "화려한 개인기", "ratio": 0.10, "count": 25},
+                {"id": "13", "name": "제외될 특성", "ratio": 0.034, "count": 8},
+            ],
+            "TraitList_11": [
+                {"id": "42", "name": "빠른 템포 공격", "ratio": 0.34, "count": 88},
+                {"id": "0", "name": "근거리 슛 향상", "ratio": 0.15, "count": 40},
+                {"id": "1", "name": "3퍼센트 특성", "ratio": 0.034, "count": 5},
+                {"id": "2", "name": "2퍼센트 특성", "ratio": 0.02, "count": 3},
+            ],
+        }
+
+    out = coach_traits_detail("DM", 877001625, get=fake_get)
+    assert out["position"] == "CDM"
+    assert len(out["trait_8"]) == 4
+    assert all(round(t["ratio"] * 100) > 3 for t in out["trait_8"])
+    assert out["trait_8"][0]["icon_url"].endswith("/traits/trait_icon_52.png")
+    assert out["trait_8"][1]["icon_url"].endswith("/traits/trait_icon_05.png")
+    assert len(out["trait_11"]) == 2
+    assert all(round(t["ratio"] * 100) > 3 for t in out["trait_11"])
+    assert out["trait_11"][0]["icon_url"].endswith("/trainingTrait/training_trait_s_icon_042.png")
+    assert out["trait_11"][0]["fallback_icon_url"].endswith("/trainingTrait/training_trait_icon_042.png")
+    assert out["trait_11"][1]["icon_url"].endswith("/trainingTrait/training_trait_s_icon_000.png")
