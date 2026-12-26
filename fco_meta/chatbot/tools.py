@@ -59,7 +59,7 @@ from ..analytics import (
 )
 from ..analytics.formation_view import all_formation_matchups
 from ..analytics.query import _card_details, stat_value
-from ..analytics.usage import spend_shares
+from ..analytics.usage import SPEND_GROUP, spend_shares
 from .. import official
 from ..crawler import teamcolor_info
 from ..crawler.dailychart import SCHEMA as DAILY_CHART_SCHEMA
@@ -152,9 +152,11 @@ TOP_GRADE_MIN_RANKERS = 2  # 12·13강은 랭커 이만큼 이상이 그 강화�
 # invest(돈을 몰 자리): 투자 자리들 합계 한도 = 예산 × (90% − 40% × ½^(자리 수 − 1)) → 1자리 50%, 2자리 70%, 3자리 80%, 4자리 85% …
 INVEST_CEILING, INVEST_FIRST_GAP = 0.90, 0.40
 INVEST_TRIES = 4  # 투자 자리 하나에 시도할 후보 수 (나머지를 예산 안에 다시 못 맞추면 다음 후보)
-# 남은 예산은 랭커가 총액을 나누는 비율(analytics.spend_shares)에 못 미친 자리부터, 한 자리에 그 비율의 이 배까지 쓴다.
-# 그러고도 남으면 한도 없이 한 번 더 (똑같이 맞추지는 않는다)
+# 남은 예산은 랭커가 총액을 나누는 비율(analytics.spend_shares)에 돈이 많이 모자란 자리부터, 한 자리에 그 비율의 이 배까지 쓴다.
+# 그러고도 남으면 SHARE_CAP배까지. 예산의 SPARE_SHARE 이상 남으면 몫에 못 미친 자리만 한도를 푼다 (키퍼는 언제나 SHARE_CAP_GK배까지)
 SHARE_SLACK = 1.5
+SHARE_CAP, SHARE_CAP_GK = 3, 2
+MAX_RAISE_SLOTS, MAX_RAISE_CARDS = 3, 2  # 그래도 남은 돈으로 챗봇이 골라 올릴 자리 수, 자리마다 카드 수 (_raise_options)
 # 12·13강으로 올려 보는 자리 순서 (비율이 아직 없을 때만): 키퍼 → 풀백 → 윙어 → 볼란치 → 나머지 (돈이 남는 동안 한 자리씩)
 TOP_GRADE_ORDER = (("GK",), ("RB", "LB", "RWB", "LWB"), ("RW", "LW", "RM", "LM", "RAM", "LAM"), ("DM", "CDM"))
 # 신규특성(금특·신특): 8강(금카) 이상이면 어떤 카드든 하나를 더 달 수 있다. 줄임말 → 카드 상세의 특성 이름
@@ -825,7 +827,8 @@ TOOLS: list[dict[str, Any]] = [
             "자리별 대안, 카드 시세·급여, 총액·총 급여를 준다. max_total_price·max_total_salary를 주면 그 한도 안에서 "
             "사용률 합이 가장 큰 조합을 고른다 (자리가 적으면 모든 조합을 비교). '두 명 급여 합 54 미만' = slots ['DM', 'DM'], max_total_salary 53. "
             f"선발 11명은 max_total_salary를 안 주면 게임 급여 상한 {SALARY_CAP} 안에서 고른다 (사용자가 더 크게 말하면 그 값, 결과에 상한 초과 경고). "
-            "예산을 줬으면 leftover(남은 예산·급여)와 upgrades(남은 예산으로 올릴 수 있는 강화·시즌)를 준다"
+            "예산을 줬으면 leftover(남은 예산·급여)와 upgrades(남은 예산으로 올릴 수 있는 강화·시즌)를 준다. "
+            "lineup의 most_used_grade와 시세는 이 스쿼드에 넣은 강화와 그 강화의 시세다. ranker_grade가 있으면 랭커들이 주로 쓰는 강화는 그 값이다"
         ),
         "input_schema": _schema(
             {
@@ -1484,6 +1487,8 @@ _KNOBS = {
                    "roles": {"type": "array", "items": {"type": "string"}}, "traits": {"type": "array", "items": {"type": "string"}}}}},
     "spend": {"type": "boolean", "description": "예산(max_total_price, 안 주면 기본 스쿼드 총액)을 비슷한 금액대 랭커들이 자리마다 나누는 비율에 느슨하게 맞춰, 8강에서 시작해 덜 쓴 자리부터 강화를 올린다 "
               "(기본 true, 아끼라고 하면 false). 결과의 lowered·upgraded에 랭커가 주로 쓰는 강화와 달라진 카드"},
+    "raise_to": {"type": "array", "items": {"type": "string"},
+                 "description": "앞 결과의 budget.raise_options에서 고른 카드의 raise_to 값 그대로. 그 스쿼드에서 그 자리만 이 카드로 바꾸고 남은 돈을 이어서 쓴다"},
 }  # fmt: skip
 _HARD_SQUAD_ARGS = {k: _KNOBS[k] for k in ("exclude", "owned", "min_grade", "min_salary", "min_total_salary", "trait_rules")}
 for _tool in TOOLS:
@@ -1827,7 +1832,7 @@ class Toolbox:
         normalized = {_arg_name(k, accepted): v for k, v in tool_input.items()}
         tool_input = {aliases.get(k, k): v for k, v in normalized.items()}
         if name in ("check_squad", "squad_candidates"):  # callers may reuse the recommendation arguments
-            tool_input = {k: v for k, v in tool_input.items() if k not in ("spend", "prefer", "high_salary", "save", "invest")}
+            tool_input = {k: v for k, v in tool_input.items() if k not in ("spend", "prefer", "high_salary", "save", "invest", "raise_to")}
         try:
             for k, v in tool_input.items():  # 금액은 '20억'처럼 받아 도구가 바꾼다 (모델이 0을 하나 더 붙이던 실수: 20억 → 200억)
                 if k.endswith("_bp") and isinstance(v, str):
@@ -2360,7 +2365,7 @@ class Toolbox:
         return val
 
     def _at_grade(self, card: dict[str, Any], grade: int) -> dict[str, Any]:
-        return {**card, "most_used_grade": grade, "price_at_most_used_grade": self._price(card["sp_id"], grade)}
+        return {"ranker_grade": card["most_used_grade"], **card, "most_used_grade": grade, "price_at_most_used_grade": self._price(card["sp_id"], grade)}
 
     # --- tools -------------------------------------------------------------
 
@@ -2902,6 +2907,7 @@ class Toolbox:
         high_salary: list[str] | None = None,
         min_salary: list[dict[str, Any]] | None = None,
         min_total_salary: int | None = None,
+        raise_to: list[str] | None = None,
     ) -> dict[str, Any]:
         knobs = self._squad_knobs(exclude, owned, min_grade, save, invest, prefer, trait_rules, high_salary, min_salary, min_total_salary)
         requested_floor = knobs.get("min_total_salary", 0)
@@ -2949,6 +2955,16 @@ class Toolbox:
         invested = None
         if knobs.get("invest") and budget and spend is not False:  # 짠 뒤에 투자 자리를 한도 안의 더 좋은 카드로 고정하고 나머지를 다시
             sq, chosen, invested = self._invest(sq, base if moved is not None else chosen, knobs)  # 예산 없으면 진짜 기본 스쿼드에서
+        offers = self._raise_options(sq, chosen, knobs) if budget and spend is not False and moved is None else []
+        raised = []
+        for i, cards in offers if raise_to else []:  # 챗봇이 raise_options에서 고른 카드: 다시 짜지 않고 그 자리만 바꾼다
+            role = sq.slot_options[i][0]
+            new = next((o for o in cards if self._raise_key(role, o) in _items(raise_to)), None)
+            if new and new["entry"]["pid"] not in {c["entry"]["pid"] for j, c in enumerate(chosen) if c and j != i} and self._upgrade_fits(sq, chosen, i, new, knobs):
+                raised.append((i, chosen[i]))
+                chosen = chosen[:i] + [{**new, "fixed_grade": True}] + chosen[i + 1:]  # 이어지는 _use_leftover가 원래 카드로 되돌리지 않게
+        if raised:
+            chosen = self._use_leftover(sq, chosen, knobs)
         split = moved is not None and not knobs.get("invest")
         if split:  # 사용자가 말한 예산이 아니니 결과에 예산·남은 금액을 싣지 않는다
             del sq.limits["price"]
@@ -2968,6 +2984,20 @@ class Toolbox:
                                                  " 사용자가 예산을 말하지 않았으니 답에 예산·남은 금액을 쓰지 말 것")  # fmt: skip
         if budget and spend is not False and out["budget"]["within_budget"] and (stuck := self._not_raised(sq, chosen, knobs)):
             out["budget"]["not_raised"] = stuck  # 돈이 남았는데 11강 아래인 카드: 다음 강화가 남은 돈보다 비싸다
+        if raise_to:
+            out["raised"] = {
+                "cards": [self._raise_view(sq, i, was, chosen[i]) for i, was in raised],
+                "note": "이 자리만 바꾼 결과. 무엇을 무엇으로 바꿨는지와 낮아진 사용률을 이 값 그대로 한 줄로 밝히고, 더 올리려고 다시 부르지 말 것" if raised
+                        else "raise_to의 카드는 지금 조건의 raise_options에 없어 바꾸지 않음",
+            }  # fmt: skip
+        elif offers and out["budget"]["within_budget"]:
+            out["budget"]["raise_options"] = {
+                "slots": [[self._raise_view(sq, i, chosen[i], o) for o in cards] for i, cards in offers],
+                "note": f"예산의 {SPARE_SHARE:.0%} 이상이 남았고, 이 자리들은 랭커들이 쓰는 돈보다 덜 쓴 자리. 사용자는 이 예산을 쓰려는 것이니 답하기 전에 여기서 올리는 것이 기본"
+                        " (사용률이 낮아지는 것만으로 그만두지 말 것). 사용률·OVR·값을 비교해 자리마다 가장 나은 카드를 판단해 고르고(extra 합이 leftover를 넘지 않게),"
+                        " 그 raise_to 값들을 앞 호출의 인자에 더해 recommend_squad를 한 번만 다시 부를 것(팀컬러·포메이션을 안 줬으면 결과의 값을 넣는다)."
+                        " 여기 없는 자리는 올리지 말 것(키퍼는 돈이 남아도 올리지 않는다)",
+            }  # fmt: skip
         if top := [f"{role} {c['entry']['name']} {c['card']['most_used_grade']}강 (랭커 {c['top_grade_rankers']}명이 그 강화로 씀)"
                    for (role, _), c in zip(sq.slot_options, chosen) if c and c.get("top_grade_rankers")]:  # fmt: skip
             out["top_grades"] = {"cards": top, "note": "11강까지 올리고도 예산이 남아, 랭커 스쿼드에 실제로 있는 12·13강으로 올림."
@@ -3215,7 +3245,8 @@ class Toolbox:
 
     def _share_options(self, sq: _Squad, knobs: dict[str, Any]) -> list[list[tuple[str, list[dict[str, Any]]]]]:
         """Slot options to try in turn. First without the cards that do not suit their slot's share of the budget: too cheap
-        even at SQUAD_MAX_GRADE (1000억 스쿼드의 88억 톱), or over it at the lowest grade. Then with all cards back one role at
+        even at SQUAD_MAX_GRADE (1000억 스쿼드의 88억 톱), or over it at the lowest grade; for ST·CAM also those with no grade
+        near it (목표 92억에 10강 29억·11강 180억 → 29억에서 멈춘다. 싼 자리는 남은 돈으로 다음 강화를 산다). Then with all cards back one role at
         a time, the smallest share first; last sq.slot_options as they are (the only one without targets). A role the user
         ranks another way, or with too few players left to fill its slots, keeps all its cards."""
         slots, suited = Counter(role for role, _ in sq.slot_options), {}
@@ -3227,21 +3258,33 @@ class Toolbox:
                 top = self._price(o["card"]["sp_id"], SQUAD_MAX_GRADE)
                 if top and top["price_bp"] >= sq.targets[role] * SWAP_FLOOR and not self._over_share(sq, role, o["price"] or 0, knobs):
                     left.append(o)
+            near = [o for o in left if o.get("owned") or self._near_share(sq, role, o, knobs)] if SPEND_GROUP.get(role, role) in ("ST", "CAM") else left
             players = lambda opts: len({o["entry"]["pid"] for o in opts})  # noqa: E731
-            if players(left) >= min(slots[role], players(options)):  # 넣을 선수로 고정한 자리는 그 선수 한 명이면 된다
-                suited[i] = left
+            for kept in (near, left):
+                if players(kept) >= min(slots[role], players(options)):  # 넣을 선수로 고정한 자리는 그 선수 한 명이면 된다
+                    suited[i] = kept
+                    break
         roles = sorted({sq.slot_options[i][0] for i in suited}, key=sq.targets.get)
         return [[(role, suited.get(i, options) if role in roles[k:] else options) for i, (role, options) in enumerate(sq.slot_options)]
                 for k in range(len(roles) + 1)]  # fmt: skip
 
+    def _near_share(self, sq: _Squad, role: str, o: dict[str, Any], knobs: dict[str, Any]) -> bool:
+        """Whether some grade _spend can bring this card to costs about its slot's share of the budget."""
+        prices = (self._price(o["card"]["sp_id"], grade) for grade in range(o["card"]["most_used_grade"] or 0, SQUAD_MAX_GRADE + 1))
+        return any(p and p["price_bp"] >= sq.targets[role] * SWAP_FLOOR and not self._over_share(sq, role, p["price_bp"], knobs) for p in prices)
+
     @staticmethod
     def _over_share(sq: _Squad, role: str, price: int, knobs: dict[str, Any]) -> bool:
         """Whether a card at this price takes too much of the budget for its slot (never in a slot the user invests in)."""
-        return role in sq.targets and role not in knobs.get("invest", ()) and price > sq.targets[role] * sq.slack
+        return (role in sq.targets and role not in knobs.get("invest", ())
+                and price > sq.targets[role] * (min(sq.slack, SHARE_CAP_GK) if role == "GK" else sq.slack))
 
     def _use_leftover(self, sq: _Squad, chosen: list[dict[str, Any] | None], knobs: dict[str, Any], *, top: bool = True) -> list[dict[str, Any] | None]:
-        """Leftover budget → higher grades, then better cards, then 12·13강 (top): within the rankers' shares first, then without."""
-        for slack in (sq.slack, float("inf")) if sq.targets else (sq.slack,):
+        """Leftover budget → higher grades, then better cards, then 12·13강 (top): within SHARE_SLACK of the rankers' shares first, then up to
+        SHARE_CAP, then without a limit for the slots below their share (but GK) if SPARE_SHARE of the budget is still left."""
+        for slack in (sq.slack, SHARE_CAP, float("inf")) if sq.targets else (sq.slack,):
+            if slack == float("inf") and sum(c["price"] or 0 for c in chosen if c) > sq.limits["price"] * (1 - SPARE_SHARE):
+                break
             now = replace(sq, slack=slack)
             chosen = self._spend(now, chosen, knobs)
             chosen = self._better_cards(now, chosen, knobs)  # 다 11강인데도 남으면 더 좋은 카드로
@@ -3250,7 +3293,7 @@ class Toolbox:
         return chosen
 
     def _spend(self, sq: _Squad, chosen: list[dict[str, Any] | None], knobs: dict[str, Any]) -> list[dict[str, Any] | None]:
-        """Leftover budget → higher grades of the picked cards, one grade at a time: the step that leaves its slot furthest
+        """Leftover budget → higher grades of the picked cards, one grade at a time: the slot the most BP
         below the rankers' share (targets), or without shares the one that buys the most OVR per BP (GRADE_OVR); the more
         used slot on a tie; never the save slots, owned or pinned cards. Stops when no step fits the budget."""
         chosen = list(chosen)
@@ -3265,7 +3308,7 @@ class Toolbox:
                 role = sq.slot_options[i][0]
                 if price is None or price["price_bp"] - c["price"] > left or self._over_share(sq, role, price["price_bp"], knobs):
                     continue
-                value = (-price["price_bp"] / sq.targets[role] if sq.targets
+                value = (sq.targets[role] - c["price"] if sq.targets
                          else (GRADE_OVR[grade + 1] - GRADE_OVR[grade]) / max(price["price_bp"] - c["price"], 1))  # fmt: skip
                 if best is None or value > best[0]:
                     best = (value, i, price)
@@ -3298,10 +3341,12 @@ class Toolbox:
         return sorted(out, key=lambda f: -f["usage_rate"])[:3]
 
     def _free_slots(self, sq: _Squad, chosen: list[dict[str, Any] | None], knobs: dict[str, Any]) -> list[int]:
-        """Slots the leftover budget may change: priced, not owned, not saved, not pinned (fixed_grade: include 강화, invest 카드)."""
+        """Slots the leftover budget may change: priced, not owned, not saved, not pinned (fixed_grade: include 강화, invest 카드);
+        without a limit (_use_leftover's last pass) only those below the rankers' share."""
         save = knobs.get("save", set())
         return [i for i, ((role, _), c) in enumerate(zip(sq.slot_options, chosen))
-                if c and c["price"] is not None and not c.get("owned") and not c.get("fixed_grade") and role not in save]  # fmt: skip
+                if c and c["price"] is not None and not c.get("owned") and not c.get("fixed_grade") and role not in save
+                and (not sq.targets or sq.slack < float("inf") or c["price"] < sq.targets[role])]  # fmt: skip
 
     def _spare(self, sq: _Squad, chosen: list[dict[str, Any] | None], slots: list[int]) -> bool:
         """Whether the leftover budget may go past 11강 (better cards, 12·13강): every card is at 11강 (or has no higher
@@ -3324,6 +3369,51 @@ class Toolbox:
                 out.append({"role": sq.slot_options[i][0], "card": f"{c['entry']['name']} {(c['card'].get('season') or '').split(' (')[0]} {grade}강",
                             "next": f"{grade + 1}강 {format_bp(nxt['price_bp'])} (+{format_bp(nxt['price_bp'] - c['price'])}, 남은 돈 {format_bp(left)})"})  # fmt: skip
         return out
+
+    def _raise_options(self, sq: _Squad, chosen: list[dict[str, Any] | None], knobs: dict[str, Any]) -> list[tuple[int, list[dict[str, Any]]]]:
+        """SPARE_SHARE of the budget still left → (slot, cards to raise it to) for the roles furthest below the rankers' share
+        (never GK; of two such slots of a role the less used card): the most used cards of a higher OVR that cost about that
+        share and fit every limit. Fewer rankers use them than the card picked, so the chatbot weighs it (raise_to)."""
+        left = sq.limits["price"] - sum(c["price"] or 0 for c in chosen if c)
+        if not sq.targets or left < sq.limits["price"] * SPARE_SHARE:
+            return []
+        slots: dict[str, int] = {}
+        for i in self._free_slots(sq, chosen, knobs):
+            role = sq.slot_options[i][0]
+            if role != "GK" and chosen[i]["price"] < sq.targets[role] * SWAP_FLOOR:
+                slots[role] = min(i, slots.get(role, i), key=lambda j: _card_usage(chosen[j]))
+        out = []
+        for role, i in sorted(slots.items(), key=lambda s: chosen[s[1]]["price"] - sq.targets[s[0]]):
+            now, target = chosen[i], sq.targets[role]
+            now_ovr = self._ovr(now["card"]["sp_id"], role, now["card"]["most_used_grade"] or 0) or 0
+            others = {c["entry"]["pid"] for j, c in enumerate(chosen) if c and j != i}
+            cards = []
+            for o in sorted(sq.slot_options[i][1], key=_card_usage, reverse=True):
+                if o["entry"]["pid"] in others or o.get("owned") or o.get("fixed_grade"):
+                    continue
+                for grade in range(SQUAD_MAX_GRADE, max(BUDGET_MIN_GRADE, knobs.get("min_grade", 0)) - 1, -1):  # 몫 안의 가장 높은 강화
+                    price, ovr = self._price(o["card"]["sp_id"], grade), self._ovr(o["card"]["sp_id"], role, grade)
+                    if not price or (ovr or 0) <= now_ovr or not target * SWAP_FLOOR <= price["price_bp"] <= min(now["price"] + left, target * SHARE_SLACK):
+                        continue
+                    new = {**o, "price": price["price_bp"], "card": {**o["card"], "most_used_grade": grade, "price_at_most_used_grade": price}}
+                    if self._upgrade_fits(sq, chosen, i, new, knobs):
+                        cards.append(new)
+                        break
+            if cards:
+                out.append((i, cards[:MAX_RAISE_CARDS]))
+        return out[:MAX_RAISE_SLOTS]
+
+    @staticmethod
+    def _raise_key(role: str, o: dict[str, Any]) -> str:
+        return f"{role}:{o['entry']['name']}:{(o['card']['season'] or '').split(' (')[0]}:{o['card']['most_used_grade']}"
+
+    def _raise_view(self, sq: _Squad, i: int, was: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
+        """One slot's card before and after, for raise_options and raised. OVR only as a difference: the lineup's OVR has the team bonus."""
+        role = sq.slot_options[i][0]
+        name = lambda o: f"{o['entry']['name']} {(o['card']['season'] or '').split(' (')[0]} {o['card']['most_used_grade']}강"  # noqa: E731
+        ovr = [self._ovr(o["card"]["sp_id"], role, o["card"]["most_used_grade"] or 0) or 0 for o in (was, new)]
+        return {"raise_to": self._raise_key(role, new), "role": role, "from": name(was), "to": name(new), "price": f"{format_bp(was['price'])} → {format_bp(new['price'])}",
+                "extra": format_bp(new["price"] - was["price"]), "usage_rate": f"{_card_usage(was):.1%} → {_card_usage(new):.1%}", "ovr_change": f"{ovr[1] - ovr[0]:+d}"}  # fmt: skip
 
     @staticmethod
     def _upgrade_fits(sq, chosen, i, new, knobs) -> bool:
@@ -3548,18 +3638,20 @@ class Toolbox:
         ]  # fmt: skip
         return out
 
-    def _upgrades(self, slot_options, chosen, left_bp: int, left_salary: int | None) -> dict[str, dict[str, Any]]:
+    def _upgrades(self, sq: _Squad, chosen, left_bp: int, left_salary: int | None) -> dict[str, dict[str, Any]]:
         """What the leftover budget could buy per lineup card: the next grades of the same card and the player's other
-        cards rankers used there (price and salary changes). Only what fits the leftover budget, a few per slot."""
+        cards rankers used there (price and salary changes). Only what fits the leftover budget, a few per slot; for GK only
+        up to SHARE_CAP_GK (the chatbot took a keeper from this list: 첼시 20억 → 10강 3억)."""
         out: dict[str, dict[str, Any]] = {}
-        for (role, options), c in zip(slot_options, chosen):
+        for (role, options), c in zip(sq.slot_options, chosen):
             if c is None or c["price"] is None:
                 continue
             card, base = c["card"], c["price"]
+            most = base + left_bp if role != "GK" or role not in sq.targets else min(base + left_bp, sq.targets[role] * SHARE_CAP_GK)
             grades = []
             for g in range((card["most_used_grade"] or 0) + 1, SQUAD_MAX_GRADE + 1):
                 price = self._price(card["sp_id"], g)
-                if price is None or price["price_bp"] - base > left_bp or len(grades) == MAX_UPGRADES:
+                if price is None or price["price_bp"] > most or len(grades) == MAX_UPGRADES:
                     break
                 if price["price_bp"] <= base:  # 시세가 거꾸로인 강화(매물 차이)는 올리는 비용이 아니라 건너뛴다
                     continue
@@ -3570,7 +3662,7 @@ class Toolbox:
                  "salary": o["salary"], "extra_salary": (o["salary"] or 0) - (c["salary"] or 0)}
                 for o in options
                 if o["entry"]["pid"] == c["entry"]["pid"] and o["card"]["sp_id"] != card["sp_id"]
-                and o["price"] is not None and 0 < o["price"] - base <= left_bp
+                and o["price"] is not None and base < o["price"] <= most
             ][:MAX_UPGRADES]  # fmt: skip
             if grades or seasons:
                 key = f"{role} {c['entry']['name']}"
@@ -4199,6 +4291,7 @@ class Toolbox:
                 lineup.append({"role": role, "player": None, "note": "이 자리에 쓸 후보가 부족함"})
                 continue
             e, card = c["entry"], c["card"]
+            ranker_grade = card.get("ranker_grade") or c.get("ranker_grade")  # most_used_grade는 이 스쿼드에 넣은 강화라, 다르면 랭커들이 주로 쓰는 강화도 준다
             if c["price"] is None:
                 unpriced.append(e["name"])
             if c["salary"] is None:
@@ -4209,8 +4302,9 @@ class Toolbox:
                 "role": role, "player": e["name"], "pid": e["pid"], "season": card["season"], "rankers": card["rankers"], "usage_rate": _card_usage(c),
                 "ovr": self._ovr(card["sp_id"], role, _grade(card)),
                 "rating": round(e["avg_rating_in_match"], 1) if e.get("avg_rating_in_match") is not None else None,
-                "card": {k: card[k] for k in ("sp_id", "season", "season_img", "rankers", "most_used_grade",
-                                              "price_at_most_used_grade", "salary", "new_traits", "addable_trait") if k in card},
+                "card": {**{k: card[k] for k in ("sp_id", "season", "season_img", "rankers", "most_used_grade",
+                                                 "price_at_most_used_grade", "salary", "new_traits", "addable_trait") if k in card},
+                         **({"ranker_grade": ranker_grade} if ranker_grade and ranker_grade != card["most_used_grade"] else {})},
             })  # fmt: skip
         picked = {c["entry"]["pid"] for c in chosen if c}
         alternatives: dict[str, list[dict[str, Any]]] = {}
@@ -4354,7 +4448,7 @@ class Toolbox:
                                "salary": limits["salary"] - total("salary") if "salary" in limits else None}  # fmt: skip
             if not checking and "price" in limits and limits["price"] > total("price"):
                 left_salary = limits["salary"] - total("salary") if "salary" in limits else None
-                if ups := self._upgrades(slot_options, chosen, limits["price"] - total("price"), left_salary):
+                if ups := self._upgrades(sq, chosen, limits["price"] - total("price"), left_salary):
                     out["upgrades"] = ups
         if not slots and total("salary") > SALARY_CAP:
             out["warnings"] = [f"총 급여 {total('salary')}: 게임 급여 상한 {SALARY_CAP} 초과 (사용자가 요청한 값)"]
