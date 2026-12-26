@@ -3745,6 +3745,9 @@ class _SessionTools(_LockedTools):
         return content, False
 
 
+COMMON_FORMATIONS = 4  # 빈 캔버스의 포메이션이 팀컬러 랭커 순위에서 이 안이면 묻지 않고 짠다
+
+
 def _play(formation: str) -> str:
     return f"{formation}{'으로' if formation[-1] in '036' else '로'} 짜기"
 
@@ -3808,21 +3811,35 @@ class _SquadMakerTools(_LockedTools):
     _db_lock = _SessionTools._db_lock
 
     def _formation_card(self, result: dict[str, Any], args: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
-        """(말풍선 글, 선택 카드) when the formation this team color's rankers play most, filled under the same conditions,
-        is not the empty canvas's (`result`). None when they are the same."""
+        """(말풍선 글, 선택 카드) when the canvas's formation (`result`) is not among the COMMON_FORMATIONS this team color's
+        rankers play most: their first one, filled under the same conditions, or the canvas's. None when it is.
+        No lineup = nobody plays the canvas's formation in this mode (감독모드의 4-2-2-2): only formations they do play."""
+        canvas, playable = result["formation"], bool(result.get("lineup"))
+        mode = {"mode": args["mode"]} if args.get("mode") else {}
+        content, failed = super().run("list_formations", {"team_color": "전체 랭커" if result.get("ranking_scope") else result["team_color"], **mode})
+        rankers = {} if failed else {f["formation"]: f["rankers"] for f in json.loads(content)["formations"]}
+        own = rankers.get(canvas, 0)
+        if playable and own and sum(n > own for n in rankers.values()) < COMMON_FORMATIONS:  # 같은 수면 같은 순위
+            return None
         args = {k: v for k, v in args.items() if k != "formation"}
-        if result.get("picked"):  # 뽑은 팀컬러를 다시 뽑지 않는다
+        if result.get("picked") or not playable:  # 뽑은 팀컬러를 다시 뽑지 않는다
             args["team_color"] = result["team_color"]
         content, failed = super().run("recommend_squad", args)
         top = {} if failed else json.loads(content)
-        fm, canvas = top.get("formation"), result["formation"]
+        fm = top.get("formation")
         if top.get("formation_source") != "most_used" or top.get("unfilled") or fm == canvas or fm not in SLOTS:
             return None
         who = "전체 랭커가" if top.get("ranking_scope") else f"{result['team_color']} 랭커가"  # 시즌 단일은 전체 랭커 기록으로 고른다
-        return f"{who} 가장 많이 쓰는 포메이션({fm})이 지금 캔버스({canvas})와 달라요. 어떤 포메이션으로 짤까요?", {
-            "title": "포메이션 선택", "multi": False,
-            "choices": [{"label": _play(fm), "desc": f"{who} 가장 많이 써요"}, {"label": _play(canvas), "desc": "지금 캔버스 포메이션"}],
-        }  # fmt: skip
+        choices = [{"label": _play(fm), "desc": f"{who} 가장 많이 써요"}]
+        if playable:
+            why = f"{who} 잘 쓰지 않아요."
+            choices.append({"label": _play(canvas), "desc": "지금 캔버스 포메이션"})
+        else:
+            why = f"{'감독모드 ' if mode.get('mode') == 'manager' else ''}랭커 기록이 없어서 짤 수 없어요. {who}"
+            others = [f for f in rankers if f in SLOTS and f != fm][:2]  # 많이 쓰는 순
+            choices += [{"label": _play(f), "desc": f"랭커 {rankers[f]}명이 써요"} for f in others]
+        return (f"지금 캔버스의 {canvas} 포메이션은 {why} 가장 많이 쓰는 건 {fm} 포메이션인데, 어떤 포메이션으로 짤까요?",
+                {"title": "포메이션 선택", "choices": choices, "multi": False})  # fmt: skip
 
     def run(self, name: str, tool_input: dict[str, Any]) -> tuple[str, bool]:
         self.last_db_wait_ms = None
@@ -3951,14 +3968,19 @@ class _SquadMakerTools(_LockedTools):
             tool_input = dict(tool_input)
             apply_to_canvas = tool_input.pop("apply_to_canvas", False) is True
             keep_gaps = tool_input.pop("keep_gaps", False) is True
-            ask_formation = False
+            from_canvas = ask_formation = False
             if name == "recommend_squad" and not tool_input.get("slots") and (canvas := self.state.get("formation")) in SLOTS:
                 tool_input["formation"] = tool_input.get("formation") or canvas  # 말하지 않은 포메이션은 캔버스 그대로
                 # 빈 캔버스의 포메이션은 사용자가 고른 것이 아닐 수 있다. 모델은 말하지 않은 캔버스 포메이션도 직접 넘긴다
-                ask_formation = (apply_to_canvas and not self.formation_named and normalize_formation(tool_input["formation"]) == canvas
-                                 and not any(s.get("player") for s in self.state.get("slots") or []))  # fmt: skip
+                from_canvas = not self.formation_named and normalize_formation(tool_input["formation"]) == canvas
+                ask_formation = from_canvas and apply_to_canvas and not any(s.get("player") for s in self.state.get("slots") or [])
             args = keep_other_starters(self.state, tool_input) if name == "recommend_squad" else tool_input
             content, is_error = super().run(name, args)
+            if from_canvas and not is_error and not (result := json.loads(content)).get("lineup") and result.get("formation"):
+                if apply_to_canvas and (card := self._formation_card(result, args)):  # 이 모드에서 아무도 안 쓰는 포메이션
+                    self.turn_choices.append(card[1])
+                    return json.dumps({**result, "terminal_reply": card[0]}, ensure_ascii=False), False
+                content, is_error = super().run(name, {k: v for k, v in args.items() if k != "formation"})
             if name == "recommend_squad" and not is_error:
                 gap = json.loads(content).get("unfilled")
                 if gap or not tool_input.get("slots"):  # 두세 자리만 다시 짠 결과로는 앞 스쿼드의 빈자리를 지우지 않는다

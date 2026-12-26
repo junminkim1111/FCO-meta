@@ -2269,10 +2269,11 @@ def test_squad_maker_keeps_the_canvas_formation_unless_told(toolbox, monkeypatch
     assert formation() == most_used
 
 
-def test_an_empty_canvas_asks_when_rankers_play_another_formation(toolbox):  # noqa: F811
-    """빈 캔버스 + 포메이션을 말하지 않음: 팀컬러 1위 포메이션이 캔버스와 다르면 묻고, 같으면 짠다. 선수가 있으면 캔버스 그대로."""
+def test_an_empty_canvas_asks_when_rankers_rarely_play_its_formation(toolbox, monkeypatch):  # noqa: F811
+    """빈 캔버스 + 포메이션을 말하지 않음: 캔버스가 팀컬러 랭커의 4위 안이 아니면 묻고, 안이면 짠다. 선수가 있으면 캔버스 그대로."""
     from types import SimpleNamespace
 
+    from fco_meta.web import app as web_app
     from fco_meta.web.app import _names_formation, _SquadMakerTools
 
     toolbox.conn.executemany("INSERT OR IGNORE INTO meta_spid VALUES (?, ?)",
@@ -2290,16 +2291,25 @@ def test_an_empty_canvas_asks_when_rankers_play_another_formation(toolbox):  # n
         out = json.loads(tools.run("recommend_squad", {"team_color": "아스널", "apply_to_canvas": True, **args})[0])
         return out.get("terminal_reply"), [c["label"].split()[0] for t in tools.turn_choices for c in t["choices"]], len(tools.turn_updates), out["formation"]
 
+    built = (None, [], 1)
+    assert build(top) == (*built, top) and build(other) == (*built, other)  # 랭커 3명·1명: 1위와 2위
+    pending = {"user": f"{other.replace('-', '')}로 짜고 싶어", "assistant": "어느 팀으로 할까요?", "applied": False}
+    monkeypatch.setattr(web_app, "COMMON_FORMATIONS", 1)
     for args in ({}, {"formation": other}):  # 모델이 말하지 않은 캔버스 포메이션을 직접 넘겨도 묻는다
         reply, labels, applied, _ = build(other, **args)
-        assert f"({top})" in reply and [x.rstrip("으로") for x in labels] == [top, other] and applied == 0
-    built = (None, [], 1)
+        assert f"가장 많이 쓰는 건 {top}" in reply and [x.rstrip("으로") for x in labels] == [top, other] and applied == 0
     assert build(top) == (*built, top)
     assert build(other, starters=[3]) == (*built, other)
     assert build(other, message=f"{other}로 짜기", formation=other) == (*built, other)  # 선택 카드의 답: 다시 묻지 않는다
-    pending = {"user": f"{other.replace('-', '')}로 짜고 싶어", "assistant": "어느 팀으로 할까요?", "applied": False}
     assert build(other, turns=[pending]) == (*built, other)
     assert build(other, turns=[{**pending, "applied": True}])[2] == 0  # 이미 올린 스쿼드의 포메이션은 끝난 조건
+
+    # 아무도 안 쓰는 포메이션 (감독모드의 4-2-2-2): 선수가 있어도 짤 수 없으니 쓰는 포메이션 중에서 고르게, 조회면 가장 많이 쓰는 것으로
+    monkeypatch.setattr(web_app, "COMMON_FORMATIONS", 4)
+    for starters in ((), [3]):
+        reply, labels, applied, _ = build("4-2-2-2", starters=starters)
+        assert "랭커 기록이 없어서 짤 수 없어요" in reply and [x.rstrip("으로") for x in labels] == [top, other] and applied == 0
+    assert build("4-2-2-2", apply_to_canvas=False) == (None, [], 0, top)
     assert _names_formation("4 2 2 2로") and not _names_formation("433억으로 2026년 팀")
 
 
