@@ -24,6 +24,7 @@ const hash = (x, y, seed) => {
 
 export function pixelSwap(host, {
   cover = null,
+  from = null, // 우리 추가: 빈 칸에 이 그림 조각이 찍히고 → 조각 색이 새 얼굴로 번진 뒤 → 걷힌다
   gridSize = 10,
   pixelColor = '#ffffff',
   mosaic = 0,
@@ -62,7 +63,7 @@ export function pixelSwap(host, {
   probe.width = 1;
   probe.height = 1;
   const probeCtx = probe.getContext('2d', { willReadFrequently: true });
-  const state = { progress: 0, seed: Math.floor(Math.random() * 65536), originX: 0.5, originY: 0.5, edge: 'left', tones: ['#ffffff'], toneKey: '', dpr: 1 };
+  const state = { progress: 0, time: 0, blend: 1, seed: Math.floor(Math.random() * 65536), originX: 0.5, originY: 0.5, edge: 'left', tones: ['#ffffff'], toneKey: '', dpr: 1 };
 
   const resolveTones = () => {
     canvas.style.color = s.pixelColor;
@@ -86,7 +87,7 @@ export function pixelSwap(host, {
   };
 
   // 사진을 cols×rows 칸으로 줄여 둔 캔버스 (Nexon CDN은 CORS가 없어 픽셀은 못 읽지만, 줄여 그린 걸 다시 키워 그리는 건 된다)
-  const oldImg = cover instanceof HTMLImageElement ? cover : cover?.querySelector?.('img');
+  const oldImg = from ?? (cover instanceof HTMLImageElement ? cover : cover?.querySelector?.('img'));
   const newImg = [...host.querySelectorAll('img')].find(img => !layer.contains(img));
   const mosaics = new Map();
   const mosaicOf = (img, cols, rows) => {
@@ -101,6 +102,7 @@ export function pixelSwap(host, {
       const g = c.getContext('2d');
       g.fillStyle = getComputedStyle(host).backgroundColor;
       g.fillRect(0, 0, cols, rows);
+      g.globalAlpha = Number(img.style.opacity || 1); // 연하게 깐 그림은 조각도 같은 색으로
       g.drawImage(img, (img.naturalWidth - sw) / 2, 0, sw, sh, 0, 0, cols, rows);
       mosaics.set(key, c);
     }
@@ -188,7 +190,8 @@ export function pixelSwap(host, {
     }
 
     // 우리 추가: 칸을 단색 대신 사진의 모자이크 색으로 채운다 (덮을 땐 이전 얼굴, 걷을 땐 새 얼굴)
-    const tiles = mosaicOf(covering ? oldImg : newImg, cols, rows);
+    // 새 얼굴이 아직 안 받아졌으면 이전 그림 색으로 걷는다
+    const tiles = (!covering && mosaicOf(newImg, cols, rows)) || ((covering || newImg) && mosaicOf(oldImg, cols, rows));
     if (tiles) {
       const all = new Path2D();
       paths.forEach(path => all.addPath(path));
@@ -196,6 +199,11 @@ export function pixelSwap(host, {
       ctx.clip(all);
       ctx.imageSmoothingEnabled = false;
       ctx.drawImage(tiles, 0, top, cols * cell, rows * cell);
+      const old = state.blend < 1 && !covering && mosaicOf(oldImg, cols, rows);
+      if (old) {
+        ctx.globalAlpha = 1 - smooth(state.blend);
+        ctx.drawImage(old, 0, top, cols * cell, rows * cell);
+      }
       ctx.restore();
       return;
     }
@@ -218,7 +226,12 @@ export function pixelSwap(host, {
       if (!host.isConnected) return resolve(); // 그사이 경기장이 다시 그려지면 그냥 끝
       const dt = last ? Math.min(0.1, (now - last) / 1000) : 1 / 60;
       last = now;
-      state.progress = Math.min(1, state.progress + dt / (2 * s.duration));
+      const t = state.time = Math.min(1, state.time + dt / (2 * s.duration));
+      if (from) { // 찍기 40% → 색 번지기 30% → 걷기 30%
+        state.blend = clamp((t - 0.4) / 0.3, 0, 1);
+        state.progress = t < 0.4 ? t / 0.8 : t < 0.7 ? 0.5 : 0.5 + (t - 0.7) / 0.6;
+        if (t === 1) state.progress = 1; // 소수 오차로 안 끝나는 일 방지
+      } else state.progress = t;
       if (state.progress >= 0.5) layer.style.visibility = 'hidden'; // 다 덮인 순간 이전 얼굴을 치운다
       draw();
       if (state.progress < 1) requestAnimationFrame(frame);

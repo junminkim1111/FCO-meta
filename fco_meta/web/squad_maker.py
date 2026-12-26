@@ -1460,9 +1460,14 @@ def evaluate_team_colors(
     adap: int = DEFAULT_ADAP,
     selected_aff: str | None = None,
     selected_rel: str | None = None,
+    season_names: dict[int, str] | None = None,
 ) -> dict[str, Any]:
-    """Compute affiliation, enhancement, relation team colors + adapt/bonus OVR for each starter."""
+    """Compute affiliation, enhancement, relation team colors + adapt/bonus OVR for each starter.
+    `season_names`: season id → "WG (Warriors of Glory)". 선수 칸에는 약칭만 있어 시즌 팀컬러 이름과 맞추려면 필요하다."""
     catalog = _load_teamcolor_catalog()
+    seasons = [
+        (season_names or {}).get(p.get("season_id"), p.get("season") or "").partition(" (") if (p := s.get("player")) else None for s in slots
+    ]
     adap_lv = max(1, min(5, int(adap or DEFAULT_ADAP)))
     adapt_bonus = adap_lv - 1
 
@@ -1506,13 +1511,7 @@ def evaluate_team_colors(
                 aff_near.append({**item, "need_more": 1})
 
     for spec in catalog["special"]:
-        members = [
-            i
-            for i, s in enumerate(slots)
-            if (p := s.get("player"))
-            and p.get("season")
-            and season_matches(spec["name"], p["season"], p.get("season_full") or p["season"])
-        ]
+        members = [i for i, s in enumerate(seasons) if s and s[0] and season_matches(spec["name"], s[0], s[2].rstrip(")") or s[0])]
         if not members:
             continue
         cnt = len(members)
@@ -1806,6 +1805,7 @@ def _finalize_state(
         adap=adap,
         selected_aff=selected_aff,
         selected_rel=selected_rel,
+        season_names=dict(conn.execute("SELECT season_id, class_name FROM meta_season").fetchall()),
     )
     return {
         "title": title or "FCLM 스쿼드",

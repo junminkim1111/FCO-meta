@@ -628,6 +628,8 @@ export function mountSquadMakerView(container, deps) {
 
   // AI가 바꾼 자리마다: 이전 얼굴을 새 선수 강화 색 픽셀로 덮었다가 걷으면 새 얼굴 (0.09초 간격으로 차례로)
   const GRADE_COLOR = (g) => (g >= 11 ? "#dfe3f5" : g >= 8 ? "#f9dd62" : g >= 5 ? "#d8d9dc" : g >= 2 ? "#de946b" : "#ffffff");
+  const EMPTY_COVER = "/static/favicon-144.png";
+  new Image().src = EMPTY_COVER; // 미리 받아 둬야 첫 픽셀부터 로고 색이 나온다
   function playPixelSwaps(prevPlayers) {
     const nodes = pitchBox.querySelectorAll(".sm-slot");
     let n = 0;
@@ -636,13 +638,13 @@ export function mountSquadMakerView(container, deps) {
       if ((before?.sp_id ?? null) === (now?.sp_id ?? null) && (before?.grade ?? null) === (now?.grade ?? null)) return;
       const host = nodes[i]?.querySelector(".ph, .sm-empty-circle");
       if (!host) return;
-      let cover = null;
+      let cover = null, from = null;
       if (before) {
         const srcs = [`${IMG}/playersAction/p${before.sp_id}.png`, `${IMG}/players/p${before.pid}.png`];
         cover = el("img", { alt: "", src: srcs.shift() });
         cover.onerror = () => { const s = srcs.shift(); if (s) cover.src = s; else cover.remove(); };
-      }
-      pixelSwap(host, { cover, pixelColor: GRADE_COLOR((now || before)?.grade || 1), gridSize: 14, animationStepDuration: 0.35, delay: n++ * 90 });
+      } else from = el("img", { src: EMPTY_COVER, style: "opacity: .5" }); // 빈 칸은 연한 회색 FCLM 로고 조각이 얼굴로 변한다
+      pixelSwap(host, { cover, from, pixelColor: GRADE_COLOR((now || before)?.grade || 1), gridSize: from ? 22 : 14, animationStepDuration: 0.35, delay: n++ * 90 });
     });
   }
 

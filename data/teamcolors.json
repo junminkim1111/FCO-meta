@@ -5160,6 +5160,18 @@
   "group_id": 30018
  },
  {
+  "id": 40147,
+  "name": "19 New Generation",
+  "category": "special",
+  "group_id": 40147
+ },
+ {
+  "id": 40148,
+  "name": "20 New Generation",
+  "category": "special",
+  "group_id": 40148
+ },
+ {
   "id": 40149,
   "name": "19 UEFA Champions League",
   "category": "special",
@@ -5172,16 +5184,154 @@
   "group_id": 40150
  },
  {
+  "id": 40151,
+  "name": "Competitors Of Continents",
+  "category": "special",
+  "group_id": 40151
+ },
+ {
+  "id": 40152,
+  "name": "Golden Rookies",
+  "category": "special",
+  "group_id": 40152
+ },
+ {
+  "id": 40153,
+  "name": "Heroes Of the Team",
+  "category": "special",
+  "group_id": 40153
+ },
+ {
+  "id": 40154,
+  "name": "ICON",
+  "category": "special",
+  "group_id": 40154
+ },
+ {
+  "id": 40156,
+  "name": "Loyal Heroes",
+  "category": "special",
+  "group_id": 40156
+ },
+ {
+  "id": 40157,
+  "name": "Man City Icon",
+  "category": "special",
+  "group_id": 40157
+ },
+ {
+  "id": 40158,
+  "name": "Moments of Glory",
+  "category": "special",
+  "group_id": 40158
+ },
+ {
+  "id": 40159,
+  "name": "Multi-League Champions",
+  "category": "special",
+  "group_id": 40159
+ },
+ {
+  "id": 40160,
+  "name": "National Hero Debut",
+  "category": "special",
+  "group_id": 40160
+ },
+ {
   "id": 40161,
   "name": "Ones To Watch",
   "category": "special",
   "group_id": 40161
  },
  {
+  "id": 40162,
+  "name": "Team K League",
+  "category": "special",
+  "group_id": 40162
+ },
+ {
+  "id": 40163,
+  "name": "Team Korea Icon",
+  "category": "special",
+  "group_id": 40163
+ },
+ {
+  "id": 40164,
+  "name": "Top Transfer",
+  "category": "special",
+  "group_id": 40164
+ },
+ {
+  "id": 40165,
+  "name": "Tournament Best",
+  "category": "special",
+  "group_id": 40165
+ },
+ {
+  "id": 40166,
+  "name": "Tournament Champions",
+  "category": "special",
+  "group_id": 40166
+ },
+ {
+  "id": 40167,
+  "name": "Veteran",
+  "category": "special",
+  "group_id": 40167
+ },
+ {
   "id": 40168,
   "name": "20 UEFA Champions League",
   "category": "special",
   "group_id": 40168
+ },
+ {
+  "id": 40175,
+  "name": "Nostalgia",
+  "category": "special",
+  "group_id": 40175
+ },
+ {
+  "id": 40176,
+  "name": "Unsung Players",
+  "category": "special",
+  "group_id": 40176
+ },
+ {
+  "id": 40287,
+  "name": "21 KFA",
+  "category": "special",
+  "group_id": 40287
+ },
+ {
+  "id": 40288,
+  "name": "2012 KOREAN HEROES",
+  "category": "special",
+  "group_id": 40288
+ },
+ {
+  "id": 40289,
+  "name": "European Best Stars",
+  "category": "special",
+  "group_id": 40289
+ },
+ {
+  "id": 40290,
+  "name": "Best of Europe 21",
+  "category": "special",
+  "group_id": 40290
+ },
+ {
+  "id": 40296,
+  "name": "Back to Back",
+  "category": "special",
+  "group_id": 40296
+ },
+ {
+  "id": 40297,
+  "name": "Captain",
+  "category": "special",
+  "group_id": 40297
  },
  {
   "id": 40302,
@@ -5196,16 +5346,118 @@
   "group_id": 40303
  },
  {
+  "id": 40304,
+  "name": "21 NEW GENERATION",
+  "category": "special",
+  "group_id": 40304
+ },
+ {
+  "id": 40306,
+  "name": "Free Agent",
+  "category": "special",
+  "group_id": 40306
+ },
+ {
+  "id": 40307,
+  "name": "Legend of the Loan",
+  "category": "special",
+  "group_id": 40307
+ },
+ {
+  "id": 40344,
+  "name": "Legendary Numbers",
+  "category": "special",
+  "group_id": 40344
+ },
+ {
+  "id": 40345,
+  "name": "Spotlight",
+  "category": "special",
+  "group_id": 40345
+ },
+ {
+  "id": 40348,
+  "name": "World Cup 2022",
+  "category": "special",
+  "group_id": 40348
+ },
+ {
+  "id": 40349,
+  "name": "Best of World Cup",
+  "category": "special",
+  "group_id": 40349
+ },
+ {
+  "id": 40350,
+  "name": "22 KFA",
+  "category": "special",
+  "group_id": 40350
+ },
+ {
   "id": 40385,
   "name": "22 K LEAGUE BEST",
   "category": "special",
   "group_id": 40385
  },
  {
+  "id": 40386,
+  "name": "22 New Generation",
+  "category": "special",
+  "group_id": 40386
+ },
+ {
   "id": 40391,
   "name": "22 UEFA Champions League",
   "category": "special",
   "group_id": 40391
+ },
+ {
+  "id": 40394,
+  "name": "Returnees",
+  "category": "special",
+  "group_id": 40394
+ },
+ {
+  "id": 40395,
+  "name": "Home Grown",
+  "category": "special",
+  "group_id": 40395
+ },
+ {
+  "id": 40399,
+  "name": "ICON The Moment",
+  "category": "special",
+  "group_id": 40399
+ },
+ {
+  "id": 40465,
+  "name": "Century Club",
+  "category": "special",
+  "group_id": 40465
+ },
+ {
+  "id": 40466,
+  "name": "23 Hard Worker",
+  "category": "special",
+  "group_id": 40466
+ },
+ {
+  "id": 40478,
+  "name": "FC Ambassador",
+  "category": "special",
+  "group_id": 40478
+ },
+ {
+  "id": 40480,
+  "name": "Decade",
+  "category": "special",
+  "group_id": 40480
+ },
+ {
+  "id": 40481,
+  "name": "23 New Generation",
+  "category": "special",
+  "group_id": 40481
  },
  {
   "id": 40482,
@@ -5226,6 +5478,30 @@
   "group_id": 40486
  },
  {
+  "id": 40504,
+  "name": "Journeyman",
+  "category": "special",
+  "group_id": 40504
+ },
+ {
+  "id": 40505,
+  "name": "Unexpected Transfer",
+  "category": "special",
+  "group_id": 40505
+ },
+ {
+  "id": 40507,
+  "name": "UEFA EURO 2024",
+  "category": "special",
+  "group_id": 40507
+ },
+ {
+  "id": 40532,
+  "name": "Medalist",
+  "category": "special",
+  "group_id": 40532
+ },
+ {
   "id": 40535,
   "name": "Champions of Europe",
   "category": "special",
@@ -5236,6 +5512,12 @@
   "name": "24 Energetic Player",
   "category": "special",
   "group_id": 40574
+ },
+ {
+  "id": 40584,
+  "name": "Ballon d'Or",
+  "category": "special",
+  "group_id": 40584
  },
  {
   "id": 40585,
@@ -5334,6 +5616,18 @@
   "group_id": 40672
  },
  {
+  "id": 40674,
+  "name": "Korea Heroes Debut",
+  "category": "special",
+  "group_id": 40674
+ },
+ {
+  "id": 40676,
+  "name": "TEAM KOREA",
+  "category": "special",
+  "group_id": 40676
+ },
+ {
   "id": 40677,
   "name": "Path to Glory",
   "category": "special",
@@ -5364,9 +5658,171 @@
   "group_id": 40813
  },
  {
+  "id": 40819,
+  "name": "26 K LEAGUE BEST",
+  "category": "special",
+  "group_id": 40819
+ },
+ {
+  "id": 40820,
+  "name": "Derby Rivals",
+  "category": "special",
+  "group_id": 40820
+ },
+ {
+  "id": 40823,
+  "name": "EVO-Champions of Europe",
+  "category": "special",
+  "group_id": 40823
+ },
+ {
   "id": 40825,
   "name": "EVO-Energetic Player",
   "category": "special",
   "group_id": 40825
+ },
+ {
+  "id": 900300,
+  "name": "26 LIVE",
+  "category": "special",
+  "group_id": 900300
+ },
+ {
+  "id": 900317,
+  "name": "17 LIVE",
+  "category": "special",
+  "group_id": 900317
+ },
+ {
+  "id": 900318,
+  "name": "18 LIVE",
+  "category": "special",
+  "group_id": 900318
+ },
+ {
+  "id": 900319,
+  "name": "19 LIVE",
+  "category": "special",
+  "group_id": 900319
+ },
+ {
+  "id": 900320,
+  "name": "20 LIVE",
+  "category": "special",
+  "group_id": 900320
+ },
+ {
+  "id": 900321,
+  "name": "21 LIVE",
+  "category": "special",
+  "group_id": 900321
+ },
+ {
+  "id": 900322,
+  "name": "22 LIVE",
+  "category": "special",
+  "group_id": 900322
+ },
+ {
+  "id": 900323,
+  "name": "23 LIVE",
+  "category": "special",
+  "group_id": 900323
+ },
+ {
+  "id": 900324,
+  "name": "24 LIVE",
+  "category": "special",
+  "group_id": 900324
+ },
+ {
+  "id": 900325,
+  "name": "25 LIVE",
+  "category": "special",
+  "group_id": 900325
+ },
+ {
+  "id": 900500,
+  "name": "18 PLA",
+  "category": "special",
+  "group_id": 900500
+ },
+ {
+  "id": 900501,
+  "name": "18 PLS",
+  "category": "special",
+  "group_id": 900501
+ },
+ {
+  "id": 900502,
+  "name": "19 PLA",
+  "category": "special",
+  "group_id": 900502
+ },
+ {
+  "id": 900503,
+  "name": "19 PLS",
+  "category": "special",
+  "group_id": 900503
+ },
+ {
+  "id": 900506,
+  "name": "20 PLA",
+  "category": "special",
+  "group_id": 900506
+ },
+ {
+  "id": 900508,
+  "name": "21 PL",
+  "category": "special",
+  "group_id": 900508
+ },
+ {
+  "id": 900511,
+  "name": "22 PL",
+  "category": "special",
+  "group_id": 900511
+ },
+ {
+  "id": 900513,
+  "name": "23 PL",
+  "category": "special",
+  "group_id": 900513
+ },
+ {
+  "id": 900515,
+  "name": "24 PL",
+  "category": "special",
+  "group_id": 900515
+ },
+ {
+  "id": 900517,
+  "name": "25 PL",
+  "category": "special",
+  "group_id": 900517
+ },
+ {
+  "id": 900519,
+  "name": "26 PL",
+  "category": "special",
+  "group_id": 900519
+ },
+ {
+  "id": 900850,
+  "name": "25FSL",
+  "category": "special",
+  "group_id": 900850
+ },
+ {
+  "id": 900868,
+  "name": "26FSL",
+  "category": "special",
+  "group_id": 900868
+ },
+ {
+  "id": 900894,
+  "name": "EVO-25FSL",
+  "category": "special",
+  "group_id": 900894
  }
 ]

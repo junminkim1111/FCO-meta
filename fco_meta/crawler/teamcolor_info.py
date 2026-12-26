@@ -25,7 +25,7 @@ from selectolax.parser import HTMLParser
 
 from ..market.roles import POSITION_GROUPS
 from .client import DatacenterClient
-from .teamcolors import WG_TEAM_COLOR
+from .teamcolors import WG_TEAM_COLOR, TeamColorCatalog
 
 log = logging.getLogger(__name__)
 
@@ -64,6 +64,19 @@ def parse_detail(html: str) -> dict[str, Any]:
     return {"description": desc.text(strip=True) if desc else None, "levels": levels}
 
 
+def season_colors(client: DatacenterClient, clubs: set[str]) -> list[tuple[int, str]]:
+    """Every team color of a card class (시즌 단일): the 스페셜 list, plus the ones Nexon files under 클럽 (ICON, TEAM KOREA, Derby Rivals …)
+    — 구단 이름(`clubs`)이 아니고 설명이 "… 클래스 선수들로"인 것."""
+    out = dict(parse_list(client.get("/datacenter/teamcolor", {"strTeamColorType": ",special,"})))
+    for tc_id, name in parse_list(client.get("/datacenter/teamcolor", {"strTeamColorType": ",club,"})):
+        if tc_id in out or name in clubs or name in out.values():  # 스페셜 목록의 팀컬러가 다른 번호로 한 번 더 나온다
+            continue
+        detail = parse_detail(client.get("/datacenter/TeamColorDetail", {"teamcolorid": str(tc_id)}, referer="/datacenter/teamcolor"))
+        if "클래스 선수" in (detail["description"] or ""):
+            out[tc_id] = name
+    return list(out.items())
+
+
 def _player_cards(
     client: DatacenterClient, team_color_id: int, positions: tuple[int, ...] = (), order: str = "descending"
 ) -> list[dict]:
@@ -98,7 +111,9 @@ def collect(client: DatacenterClient, path: Path | None = None) -> list[dict[str
     done = {(e["type"], e["id"]) for e in out}
     for kind in TYPES:
         items = parse_list(client.get("/datacenter/teamcolor", {"strTeamColorType": f",{kind},"}))
-        if kind == "special":
+        if kind == "special":  # 클럽 목록에 섞인 시즌 팀컬러는 catalog 명령이 가려 둔 것 (먼저 실행한다)
+            known = {t.id for t in TeamColorCatalog.load().entries if t.category == "special"} - {tc_id for tc_id, _ in items}
+            items += [x for x in parse_list(client.get("/datacenter/teamcolor", {"strTeamColorType": ",club,"})) if x[0] in known - {WG_TEAM_COLOR.id}]
             items.append((WG_TEAM_COLOR.id, WG_TEAM_COLOR.name))
         log.info("%s: %d team colors", kind, len(items))
         for n, (tc_id, name) in enumerate(items, 1):

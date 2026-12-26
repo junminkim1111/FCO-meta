@@ -69,7 +69,7 @@
   & :is(.rk-tier.tier-0, .shop-badge.partial) { color: #735006; }
   & :is(.rk-tier.tier-1, .rk-tier.tier-2, .compare-role.df) { color: #36536e; }
   & :is(.compare-role.fw, .shop-badge.pending, .rec-match-row.is-loss .rec-res-pill) { color: var(--loss); }
-  & :is(.compare-label, .cl-fold p, .tip, .g-block li, .g-copy p, .g-copy li) { color: var(--muted); }
+  & :is(.compare-label, .cl-fold p, .tip, .g-block li, .g-copy p, .g-copy li, .g-keys dd, .g-parts dd) { color: var(--muted); }
   & :is(#tip, .pm-head) :is(.pos-fw, .pos-mf, .pos-df, .pos-gk) { color: var(--text); }
   & .pitch, & .drag-player-ghost { --text: #faf4e7; --muted: #ded8cd; color: var(--text); }
   & .pitch { --pitch-1: #1e1e1c; }

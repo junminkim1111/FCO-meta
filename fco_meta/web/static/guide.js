@@ -104,6 +104,43 @@ async function attach(t, mark, value, chip) { // @·#: 칸을 열고 값을 넣�
   await t.wait(500);
 }
 
+// ---------- 스쿼드메이커 조각: 실제 화면과 같은 경기장에 2026-12-26 데이터로 짠 첼시 10억 스쿼드 ----------
+const CDN = "https://fco.dn.nexoncdn.co.kr/live/externalAssets/common";
+const SPOTS = { ST: [50, 12], LAM: [18, 29], CAM: [50, 34], RAM: [82, 29], LDM: [33, 53], RDM: [67, 53], LB: [10, 65], LCB: [33, 72], RCB: [67, 72], RB: [90, 65], GK: [50, 90.5] };
+const card = (id, name, g, ovr, price, sal) => ({ id, name, g, ovr, price, sal });
+const CHELSEA = {
+  ST: card(868013128, "셰우첸코", 9, 149, "2,730만", 32), LAM: card(846183277, "아자르", 9, 147, "2,800만", 30), CAM: card(868005471, "램파드", 9, 149, "1억 4,500만", 31),
+  RAM: card(848189505, "페드로", 9, 148, "4억 400만", 30), LDM: card(868045674, "에시앙", 8, 146, "1,050만", 29), RDM: card(863238074, "제임스", 9, 148, "1억 8,800만", 27),
+  LB: card(863239231, "쿠쿠레야", 8, 146, "1,820만", 26), LCB: card(867001116, "드사이", 9, 150, "2,660만", 32), RCB: card(848232756, "토모리", 9, 146, "2,960만", 29),
+  RB: card(863259307, "귀스토", 9, 144, "817만", 25), GK: card(863202811, "마르티네스", 9, 146, "927만", 24),
+};
+const NEW8 = { CAM: { ...CHELSEA.CAM, g: 8, ovr: 147, price: "1,640만" }, ST: { ...CHELSEA.ST, g: 8, ovr: 147, price: "2,060만" } }; // 목록에서 넣으면 +8
+const UP10 = { LDM: { ...CHELSEA.LDM, g: 10, ovr: 150, price: "10억 3,000만" }, RDM: { ...CHELSEA.RDM, g: 10, ovr: 150, price: "8억 1,000만" },
+               LCB: { ...CHELSEA.LCB, g: 10, ovr: 152, price: "3억 5,200만" }, RCB: { ...CHELSEA.RCB, g: 10, ovr: 148, price: "6억 3,700만" } };
+const DROGBA = card(867031432, "드로그바", 8, 151, "8억 6,500만", 34);
+const line = (k) => (k === "GK" ? "gk" : /B$/.test(k) ? "df" : /M$/.test(k) ? "mf" : "fw");
+const grade = (g) => `<b class="m-gr">${g}</b>`;
+const face = (p) => `<span class="m-face"><img src="${CDN}/playersAction/p${p.id}.png" data-next="${CDN}/players/p${p.id % 1e6}.png" alt=""></span>`;
+const man = (k, p) => `<span class="m-ovr">${p.ovr}</span>${face(p)}<span class="nm">${p.name}${grade(p.g)}</span><b class="m-price"><em class="pos-${line(k)}">${k}</em> ${p.price}</b>`;
+const smPitch = (empty = []) => `<div class="m-pitch m-smpitch"><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path d="M3 3H97V97H3ZM3 50H97M27 3V18H73V3M27 97V82H73V97"/></svg><i class="m-circle"></i>
+  ${Object.entries(SPOTS).map(([k, [x, y]]) => `<div class="m-slot${empty.includes(k) ? "" : " filled"}" data-k="${k}" style="left:${x}%;top:${y}%">${empty.includes(k) ? `<i>+</i><b class="pos-${line(k)}">${k}</b>` : man(k, CHELSEA[k])}</div>`).join("")}</div>`;
+const smTiles = (sal, ovr, val) => `<div class="m-stats m-smtiles"><div><small>급여</small><b class="sal">${sal}/315</b></div><div><small>OVR</small><b class="ovr">${ovr}</b></div><div><small>스쿼드 가치</small><b class="val">${val}</b></div></div>`;
+const at = (t, k) => t.q(`.m-slot[data-k="${k}"]`);
+function place(t, k, p, extra = "") { const s = at(t, k); s.className = `m-slot filled land ${extra}`; s.innerHTML = man(k, p); }
+function smSum(t, sal, ovr, val) { t.q(".sal").textContent = `${sal}/315`; t.q(".ovr").textContent = ovr; t.q(".val").textContent = val; }
+function smMenu(t, slot, title, items) { // 누른 선수 옆에. 아래로 넘치면 위로 올린다
+  const a = t.stage.getBoundingClientRect(), b = slot.getBoundingClientRect();
+  const menu = t.put(t.stage, `<div class="m-dmenu"><div class="m-dhead">${title}<span>✕</span></div>${items}</div>`, "m-pop");
+  menu.style.left = `${Math.min(b.left - a.left + b.width / 2 - 8, a.width - 182)}px`;
+  menu.style.top = `${Math.min(b.top - a.top + 4, a.height - 178)}px`;
+  return menu;
+}
+document.addEventListener("error", (e) => { // 액션 사진이 없으면 기본 사진, 그것도 없으면 빈 원
+  const img = e.target;
+  if (!(img instanceof HTMLImageElement) || !img.closest(".m-face")) return;
+  if (img.dataset.next) { img.src = img.dataset.next; delete img.dataset.next; } else img.remove();
+}, true);
+
 // ---------- 장면 ----------
 const FALLBACK = { // API를 못 쓰면 (2026-11-11 기준 값)
   formations: [["4-2-2-2", .388], ["4-2-2-1-1", .233], ["4-2-3-1", .207], ["4-1-4-1", .052], ["4-1-2-3", .031]],
@@ -302,40 +339,98 @@ const SCENES = {
   },
 
   async squad(t) { // 스쿼드메이커: 자리 고르기 → 목록에서 누르면 그 자리에 → 선수를 누르면 메뉴
-    const SLOTS = [["LS", 38, 14, "fw"], ["RS", 62, 14, "fw"], ["LM", 14, 38, "mf"], ["RM", 86, 38, "mf"], ["LDM", 38, 54, "mf"], ["RDM", 62, 54, "mf"],
-                   ["LB", 12, 72, "df"], ["LCB", 36, 78, "df"], ["RCB", 64, 78, "df"], ["RB", 88, 72, "df"], ["GK", 50, 93, "gk"]];
-    const PICKS = [["티에리 앙리", "ST", 147, "14억 2,000만", 34], ["이언 라이트", "ST", 141, "8억 100만", 33]];
-    t.stage.innerHTML = `<div class="m-split m-sm"><div class="m-col">
-        <div class="m-stats"><div><small>급여</small><b class="sal">0/315</b></div><div><small>OVR</small><b class="ovr">–</b></div><div><small>스쿼드 가치</small><b class="val">–</b></div></div>
-        <div class="m-pitch m-smpitch">${SLOTS.map(([n, x, y, l]) => `<div class="m-slot" style="left:${x}%;top:${y}%"><i>+</i><b class="pos-${l}">${n}</b></div>`).join("")}</div></div>
+    t.stage.innerHTML = `<div class="m-split m-sm"><div class="m-col">${smTiles(252, 147, "7억 2,234만")}${smPitch(["CAM", "ST"])}</div>
       <div class="m-panel"><div class="m-h">선수 검색</div><div class="m-field m-sfield"><span class="ph">선수 이름을 검색하세요.</span></div>
-        <div class="m-cards">${PICKS.map(([n, pos, ovr, price]) => `<div class="m-card"><i></i><span><b>${n}</b> <span class="info">ⓘ</span><br><small><em class="pos-fw">${pos}</em> ${ovr} · ${price}</small></span></div>`).join("")}
-          <div class="m-card dim"><i></i><span><b>호나우두</b><br><small><em class="pos-fw">ST</em> 146</small></span></div></div></div></div>`;
-    const slots = t.stage.querySelectorAll(".m-slot"), cards = t.stage.querySelectorAll(".m-card"), ph = t.q(".m-sfield .ph");
-    let sal = 0;
-    for (const i of [0, 1]) {
+        <div class="m-cards">${[["CAM", "프랭크 램파드"], ["ST", "안드리 셰우첸코"]].map(([k, name]) => `<div class="m-card">${face(NEW8[k])}<span><b>${name}</b> ${grade(8)}<br><small><em class="pos-${line(k)}">${k}</em> 급여 ${NEW8[k].sal} · ${NEW8[k].price}</small></span></div>`).join("")}
+          <div class="m-card dim">${face(DROGBA)}<span><b>디디에 드로그바</b> ${grade(8)}<br><small><em class="pos-fw">ST</em> 급여 34 · 8억 6,500만</small></span></div></div></div></div>`;
+    const cards = t.stage.querySelectorAll(".m-card"), ph = t.q(".m-sfield .ph");
+    for (const [i, k, ...sum] of [[0, "CAM", 283, 147, "7억 3,874만"], [1, "ST", 315, 147, "7억 5,934만"]]) {
       await t.wait(500);
-      await t.point(slots[i]); await t.click();
-      slots.forEach((s) => s.classList.remove("on")); slots[i].classList.add("on");
-      ph.textContent = `${SLOTS[i][0]}에 넣을 선수 이름을 검색하세요.`;
+      await t.point(at(t, k), 0.5, 0.35); await t.click();
+      at(t, k).classList.add("on");
+      ph.textContent = `${k}에 넣을 선수 이름을 검색하세요.`;
       await t.wait(500);
       if (cards[i].offsetParent) { await t.point(cards[i], 0.4); await t.click(); } // 폰에선 목록이 숨어 있다
-      const [n, , ovr, price, s] = PICKS[i];
-      slots[i].classList.remove("on"); slots[i].classList.add("filled");
-      slots[i].innerHTML = `<span class="m-ovr">${ovr}</span><i class="ph-in"></i><span class="nm">${n.split(" ").pop()}</span><b class="pos-fw">${SLOTS[i][0]} ${price.split(" ")[0]}</b>`;
-      sal += s;
-      t.q(".sal").textContent = `${sal}/315`; t.q(".ovr").textContent = i ? "144" : "147"; t.q(".val").textContent = i ? "22억" : "14억";
+      place(t, k, NEW8[k]); smSum(t, ...sum);
     }
     ph.textContent = "선수 이름을 검색하세요.";
     await t.wait(700);
-    await t.point(slots[0]); await t.click(); t.hideCursor();
-    const a = t.stage.getBoundingClientRect(), b = slots[0].getBoundingClientRect();
-    const menu = t.put(t.stage, `<div class="m-dmenu" style="left:${b.left - a.left + b.width / 2 - 8}px;top:${b.top - a.top + 4}px"><div class="m-dhead">앙리<span>✕</span></div><p>챗봇에게 물어보기</p><p>상세 스탯 보기</p><p>변경하기 <small>›</small></p></div>`, "m-pop");
-    await t.wait(1200);
+    await t.point(at(t, "ST"), 0.5, 0.35); await t.click();
+    const menu = smMenu(t, at(t, "ST"), "셰우첸코", `<p>챗봇에게 물어보기</p><p>상세 스탯 보기</p><p>변경하기 <small>›</small></p>`);
+    await t.wait(1000);
     await t.point(menu.querySelectorAll("p")[2], 0.3); await t.click();
     menu.innerHTML = `<div class="m-dhead">변경하기<span>✕</span></div><p>다른 선수로 변경하기</p><p>강화 단계 변경하기 <small>+8</small></p><p>시즌 변경하기</p>`;
     t.hideCursor();
     await t.wait(2000);
+  },
+
+  async multi(t) { // 빈 곳을 끌어 네 명을 고르고, 한 명을 눌러 강화를 한꺼번에 +10으로
+    const picked = ["LDM", "RDM", "LCB", "RCB"];
+    t.stage.innerHTML = `<div class="m-col m-full">${smTiles(315, 147, "8억 9,464만")}${smPitch()}</div>`;
+    const pitch = t.q(".m-smpitch");
+    await t.wait(700);
+    const X = [21, 79], Y = [43, 84]; // 상자의 시작·끝 (경기장 %)
+    await t.point(pitch, X[0] / 100, Y[0] / 100);
+    if (!REDUCE) {
+      const box = t.put(pitch, `<div class="m-marquee" style="left:${X[0]}%;top:${Y[0]}%"></div>`, null);
+      box.getBoundingClientRect(); // 0에서 커지게
+      box.style.width = `${X[1] - X[0]}%`; box.style.height = `${Y[1] - Y[0]}%`;
+      t.point(pitch, X[1] / 100, Y[1] / 100).catch(() => {}); // 상자 모서리를 따라간다
+      for (const k of picked) { await t.wait(170); at(t, k).classList.add("hit"); }
+      await t.wait(420);
+      box.remove();
+    }
+    picked.forEach((k) => { at(t, k).classList.remove("hit"); at(t, k).classList.add("picked"); });
+    await t.wait(600);
+    await t.point(at(t, "RDM"), 0.5, 0.35); await t.click();
+    const menu = smMenu(t, at(t, "RDM"), "선수 4명", `<p>챗봇에게 물어보기</p><p>강화 단계 일괄 변경 <small>›</small></p>`);
+    await t.wait(700);
+    await t.point(menu.querySelectorAll("p")[1], 0.3); await t.click();
+    menu.innerHTML = `<div class="m-dhead">+8</div><div class="m-grades">${Array.from({ length: 13 }, (_, i) => `<span${i === 7 ? ' class="on"' : ""}>+${i + 1}</span>`).join("")}</div>`;
+    await t.wait(400);
+    await t.point(menu.querySelectorAll(".m-grades span")[9]); await t.click();
+    menu.remove(); t.hideCursor();
+    for (const k of picked) { place(t, k, UP10[k], "picked"); await t.wait(90); }
+    smSum(t, 315, 148, "34억 6,894만");
+    await t.wait(1600);
+  },
+
+  async send(t) { // 챗봇 추천 스쿼드 → 스쿼드메이커로 보내기 → 같은 자리 그대로 놓인다
+    const url = t.stage.parentElement.querySelector(".m-bar span");
+    url.textContent = "fclm.kr";
+    t.stage.innerHTML = `<div class="m-split m-sendsplit"><div class="m-panel m-col"><div class="m-h">추천 스쿼드</div>${smPitch()}</div>${chat("")}</div>`;
+    const pitch = t.q(".m-smpitch"), log = t.q(".m-log");
+    const btn = t.put(pitch, `<span class="m-send-btn">스쿼드메이커로 보내기</span>`, null);
+    t.put(log, `<div class="m-me">첼시 10억 4-2-3-1 짜줘</div>`, null);
+    t.put(log, `<div class="m-bot"><p><b>총 급여 315 / 315<br>총액 8억 9,464만</b></p><p><span class="m-pill">스쿼드 열기</span></p></div>`, null);
+    await t.wait(1100);
+    await t.point(btn); await t.click(); t.hideCursor();
+    btn.textContent = "보내는 중…";
+    await t.wait(500);
+    url.textContent = "fclm.kr/squad-maker";
+    t.stage.innerHTML = `<div class="m-col m-full">${smTiles(0, "–", "–")}${smPitch(Object.keys(SPOTS))}</div>`;
+    await t.wait(350);
+    for (const k of Object.keys(SPOTS)) { place(t, k, CHELSEA[k]); await t.wait(70); }
+    smSum(t, 315, 147, "8억 9,464만");
+    await t.wait(1500);
+  },
+
+  async bot(t) { // 스쿼드 봇: 말한 대로 바꾸고, 카드의 되돌리기로 취소 (2026-12-26 실제 답)
+    t.stage.innerHTML = `<div class="m-split m-sm m-botsplit"><div class="m-col">${smTiles(315, 147, "8억 9,464만")}${smPitch()}</div>${chat("")}</div>`;
+    t.q(".m-title").textContent = "스쿼드 봇"; t.q(".m-input .ph").textContent = "메시지 보내기";
+    await t.wait(500);
+    const log = await ask(t, "드로그바 넣어줘");
+    place(t, "ST", DROGBA, "fresh"); smSum(t, 317, 147, "17억 3,234만"); t.q(".sal").classList.add("over");
+    t.put(log, `<div class="m-bot"><p>ST에 SPT 디디에 드로그바 +8을 넣었어요. 셰우첸코 2,730만에서 8억 6,500만으로 오르면서 총액이 17억 3,234만이 됐고, 급여도 317로 상한 315를 2 넘었어요.</p></div>`);
+    await t.wait(300);
+    const card = t.put(log, `<div class="m-swap"><div class="m-swapfaces">${face(CHELSEA.ST)}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>${face(DROGBA)}</div>
+      <b>선수 1명 교체</b><small>[ST] 26FSL 셰우첸코 +9 → SPT 드로그바 +8</small><span class="m-undo">되돌리기</span></div>`);
+    await t.wait(2600);
+    const undo = card.querySelector(".m-undo");
+    await t.point(undo); await t.click(); t.hideCursor();
+    undo.textContent = "적용하기";
+    place(t, "ST", CHELSEA.ST, "fresh"); smSum(t, 315, 147, "8억 9,464만"); t.q(".sal").classList.remove("over");
+    await t.wait(1400);
   },
 
   async etc(t) { // 수수료 계산기 → 강화 효율 순위
@@ -409,5 +504,18 @@ document.body.append(html(`<footer class="foot">
     <a href="mailto:fclmdev@gmail.com" style="color: inherit" title="이메일로 문의하기"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor"
       stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/></svg>fclmdev@gmail.com</a></p>
 </footer>`));
+
+// ---------- 스쿼드 이미지 디자인: 이름을 누르면 그 견본이 맨 앞으로 ----------
+const deck = document.querySelector(".g-deck");
+if (deck) {
+  const shots = [...deck.querySelectorAll("img")], picks = [...document.querySelectorAll(".g-picks button")];
+  const show = (n) => {
+    shots.forEach((im, i) => im.style.setProperty("--o", (i - n + shots.length) % shots.length));
+    picks.forEach((b, i) => b.setAttribute("aria-pressed", i === n));
+  };
+  picks.forEach((b, i) => b.addEventListener("click", () => show(i)));
+  deck.addEventListener("click", () => show((picks.findIndex((b) => b.ariaPressed === "true") + 1) % shots.length));
+  show(1); // 카드형부터
+}
 
 document.querySelectorAll(".m-window[data-scene]").forEach((w) => SCENES[w.dataset.scene] && play(w, SCENES[w.dataset.scene]));

@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>스쿼드메이커 | FCLM</title>
-<meta name="description" content="FCLM 스쿼드메이커: 선수 검색·배치, 가격 표시, 선수 메뉴, 스쿼드 봇, 보관함과 스쿼드 이미지 저장">
+<meta name="description" content="FCLM 스쿼드메이커: 선수 배치, 여러 명 한 번에 바꾸기, 추천 스쿼드 불러오기, 스쿼드 봇, 스쿼드 이미지 저장">
 <link rel="canonical" href="https://fclm.kr/guide/squad">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="FCLM">
 <meta property="og:title" content="스쿼드메이커 | FCLM">
-<meta property="og:description" content="FCLM 스쿼드메이커: 선수 검색·배치, 가격 표시, 선수 메뉴, 스쿼드 봇, 보관함과 스쿼드 이미지 저장">
+<meta property="og:description" content="FCLM 스쿼드메이커: 선수 배치, 여러 명 한 번에 바꾸기, 추천 스쿼드 불러오기, 스쿼드 봇, 스쿼드 이미지 저장">
 <meta property="og:url" content="https://fclm.kr/guide/squad">
 <meta property="og:image" content="https://fclm.kr/static/og.png">
 <meta name="twitter:card" content="summary_large_image">
@@ -65,60 +65,74 @@
   <nav class="crumb" aria-label="현재 위치"><a href="/">홈</a> / <a href="/guide">가이드</a> / 스쿼드메이커</nav>
 
   <h1>스쿼드메이커</h1>
-  <p class="lead">경기장에 선수를 직접 놓아 보며 급여·OVR·스쿼드 가치와 팀컬러를 바로 확인하는 화면이에요. 오른쪽에서 선수를 찾고, 스쿼드 봇에게 물어볼 수도 있어요.</p>
-  <div class="m-window hero" data-scene="squad" role="img" aria-label="경기장의 빈 자리를 고르고 검색 목록에서 선수를 누르자 그 자리에 들어가고 급여·스쿼드 가치가 바뀐 뒤, 선수를 눌러 메뉴가 열리는 모습"><div class="m-bar"><i></i><i></i><i></i><span>fclm.kr</span></div><div class="m-stage tall"></div></div>
+  <p class="lead">선수를 놓는 대로 급여·OVR·스쿼드 가치와 팀컬러가 바로 계산돼요.</p>
+  <div class="m-window hero" data-scene="squad" role="img" aria-label="경기장의 빈 자리를 고르고 검색 목록에서 선수를 누르자 그 자리에 들어가고 급여·스쿼드 가치가 바뀐 뒤, 선수를 눌러 메뉴가 열리는 모습"><div class="m-bar"><i></i><i></i><i></i><span>fclm.kr/squad-maker</span></div><div class="m-stage tall"></div></div>
   <div class="g-sec solo">
     <div class="g-copy">
       <h2>선수 넣기</h2>
-      <ol>
-        <li>경기장의 빈 자리(또는 후보석 칸)를 눌러 고르면, 검색창에 "LS에 넣을 선수 이름을 검색하세요."처럼 그 자리가 표시돼요.</li>
-        <li>오른쪽 <b>선수 검색</b>에서 이름이나 <b>상세 필터</b>(시즌·팀컬러·급여·OVR·약발·개인기·체형·키·신규특성)로 찾아요.</li>
-        <li>목록의 선수 줄을 누르면 고른 자리에 바로 들어가요. 이름 옆 <b>ⓘ</b>를 누르면 상세 능력치와 강화별 시세를 볼 수 있어요.</li>
-      </ol>
-      <p>선수를 경기장이나 후보석으로 끌어다 놓아도 되고, 경기장 선수끼리 끌어서 자리를 바꿀 수도 있어요.</p>
-      <p class="tip">골키퍼는 GK 자리에만, 필드 선수는 GK가 아닌 자리에만 들어가요. GK 자리를 고르면 검색 목록에 골키퍼만 나와요.</p>
+      <p>빈 자리를 누르고 오른쪽 목록에서 선수를 누르면 들어가요. 끌어다 놓아도 되고, 경기장 선수끼리 끌면 자리가 바뀌어요. 골키퍼는 GK 자리에만 들어가요.</p>
     </div>
   </div>
-  <div class="g-sec solo">
+  <div class="g-sec">
     <div class="g-copy">
-      <h2>선수를 누르면</h2>
-      <p>경기장이나 후보석의 선수를 누르면 그 자리에서 메뉴가 열려요.</p>
-      <ul>
-        <li><b>챗봇에게 물어보기</b>: 그 선수를 스쿼드 봇 입력창에 붙여요.</li>
-        <li><b>상세 스탯 보기</b>: 능력치·프로필·강화별 시세를 보여 줘요.</li>
-        <li><b>변경하기</b>: 다른 선수로 변경, 강화 단계 변경, 시즌 변경 중에서 골라요.</li>
+      <h2>여러 명을 한 번에 <a class="g-when" href="/changelog#2026-12-24">12월 24일 추가</a></h2>
+      <p>PC에서 경기장 빈 곳을 드래그하면 상자 안의 선수가 모두 골라져요. 그중 한 명을 누르면 강화 단계를 같이 바꾸거나 챗봇에게 한꺼번에 물어볼 수 있어요. 두 명을 골랐다면 비교도 할 수 있어요.</p>
+      <dl class="g-keys">
+        <dt><kbd>←</kbd> <kbd>↑</kbd> <kbd>↓</kbd> <kbd>→</kbd></dt><dd>같이 옮기기 (<kbd>Shift</kbd>를 누르면 크게)</dd>
+        <dt><kbd>Ctrl</kbd> + 드래그</dt><dd>고른 선수에 더하기</dd>
+        <dt><kbd>Delete</kbd></dt><dd>고른 선수 빼기</dd>
+        <dt><kbd>Ctrl</kbd> + <kbd>Z</kbd></dt><dd>되돌리기</dd>
+      </dl>
+      <p class="g-note">맥에서는 Ctrl 대신 ⌘를 눌러요.</p>
+    </div>
+    <div class="m-window" data-scene="multi" role="img" aria-label="경기장 빈 곳을 드래그해 네 명을 고르고, 메뉴에서 강화 단계를 한꺼번에 10강으로 바꾸는 모습"><div class="m-bar"><i></i><i></i><i></i><span>fclm.kr/squad-maker</span></div><div class="m-stage tall"></div></div>
+  </div>
+  <div class="g-sec wide flip">
+    <div class="g-copy">
+      <h2>스쿼드 불러오기</h2>
+      <ul class="g-plain">
+        <li><b>챗봇 추천</b> 추천 스쿼드에서 <b>스쿼드메이커로 보내기</b>를 누르면 그 자리 그대로 옮겨져요. <a class="g-when" href="/changelog#2026-12-24">12월 24일 추가</a></li>
+        <li><b>구단주명·피드 ID</b> 톱니 메뉴나 스쿼드 봇의 <b>+</b>에서 가져와요. 전적검색에서 바로 보낼 수도 있어요.</li>
+        <li><b>스크린샷</b> 스쿼드 화면을 찍어 올리면 선수·시즌·강화를 알아봐요. 로그인하면 쓸 수 있어요.</li>
       </ul>
-      <p>사진에 마우스를 올리면 오른쪽 위에 <b>✕</b>가 나와 선수를 뺄 수 있어요. 강화 숫자나 시즌 아이콘을 직접 눌러 바꿔도 돼요.</p>
+      <p>불러오면 지금 스쿼드가 바뀌지만, 되돌리기로 돌아갈 수 있어요.</p>
     </div>
+    <div class="m-window" data-scene="send" role="img" aria-label="챗봇이 추천한 스쿼드에서 스쿼드메이커로 보내기를 누르자 11명이 스쿼드메이커 경기장에 그대로 놓이는 모습"><div class="m-bar"><i></i><i></i><i></i><span>fclm.kr/squad-maker</span></div><div class="m-stage tall"></div></div>
   </div>
-  <div class="g-sec solo">
-    <div class="g-copy">
-      <h2>위쪽 도구</h2>
-      <ul>
-        <li><b>되돌리기 · 삭제</b>: 방금 한 일을 되돌리거나 스쿼드를 비워요.</li>
-        <li><b>톱니(설정)</b>: <b>일괄 강화</b>로 모든 선수의 강화를 한 번에 바꾸고, <b>가격 표시</b>를 켜면 선수 아래에 시세(만 단위까지)가, 사진 왼쪽 위에 OVR이 보여요.</li>
-        <li><b>포메이션</b>: 고르면 선수들이 새 자리로 옮겨가요.</li>
-        <li><b>저장</b>: <b>보관함에 저장하기</b>와 <b>스쿼드 이미지 저장하기</b>.</li>
-      </ul>
-      <p>위의 요약 칸에서 팀컬러·급여(315 상한)·OVR·스쿼드 가치를 보고, <b>팀컬러</b> 탭에서 소속·강화·특성 팀컬러가 어떻게 잡혔는지, <b>보관함</b> 탭에서 저장한 스쿼드를 다시 불러올 수 있어요.</p>
-    </div>
-  </div>
-  <div class="g-sec solo">
-    <div class="g-copy">
-      <h2>스쿼드 이미지 저장</h2>
-      <p><b>저장 → 스쿼드 이미지 저장하기</b>를 누르면 세 단계로 스쿼드 포스터를 만들어요.</p>
-      <ol>
-        <li><b>시안 선택</b>: 기본·카드형·매거진·Y2K 페이스 체크·픽셀 XI·수묵화 중에서 골라요.</li>
-        <li><b>미니페이스온</b>: 경기장 선수를 눌러 들어갈 사진을 다른 시즌 사진으로 바꿀 수 있어요.</li>
-        <li><b>꾸미기·저장</b>: 제목과 색을 바꾸고 PNG로 저장해요.</li>
-      </ol>
-    </div>
-  </div>
-  <div class="g-sec solo">
+  <div class="g-sec wide">
     <div class="g-copy">
       <h2>스쿼드 봇</h2>
-      <p>둥근 봇 아바타(PC는 오른쪽 아래, 휴대폰은 제목 옆)를 누르면 스쿼드 봇이 열려요. 스쿼드 진단, 선수 추천·평가, 자리 바꾸기를 물어볼 수 있고, 입력창의 <b>+</b>로 <b>@구단주명</b>이나 <b>#스쿼드 피드 ID</b>의 스쿼드를 불러올 수 있어요.</p>
-      <p>스쿼드를 짜 달라고 하면 답에 라인업을 보여 주고, 캔버스에 적용해 달라고 할 때만 경기장에 넣어요. 아래 화살표를 누르면 봇이 내려가고 선수 검색이 다시 보여요.</p>
+      <p>"드로그바 넣어줘"처럼 말하면 경기장을 바로 바꿔요. 바뀐 선수는 카드로 남고, 카드에서 되돌리거나 다시 적용할 수 있어요.</p>
+      <p>"이 조합 어때?"처럼 묻기만 하면 스쿼드는 그대로 두고 답만 해요.</p>
+      <p>로그인한 뒤 계정 창의 <b>AI 맞춤 지침</b>에 좋아하는 팀컬러나 포메이션을 적어 두면 봇이 참고해요. <a class="g-when" href="/changelog#2026-12-24">12월 24일 추가</a></p>
+    </div>
+    <div class="m-window" data-scene="bot" role="img" aria-label="스쿼드 봇에게 드로그바를 넣어 달라고 하자 톱이 바뀌고, 변경 카드의 되돌리기를 눌러 원래 선수로 돌아오는 모습"><div class="m-bar"><i></i><i></i><i></i><span>fclm.kr/squad-maker</span></div><div class="m-stage tall"></div></div>
+  </div>
+  <div class="g-sec">
+    <div class="g-copy">
+      <h2>스쿼드 이미지로 저장</h2>
+      <p><b>저장 → 스쿼드 이미지 저장하기</b>에서 디자인을 고르고, 선수 사진과 제목·색을 바꿔 PNG로 저장해요.</p>
+      <div class="g-picks" role="group" aria-label="디자인 견본 고르기">
+        <button type="button">기본</button><button type="button" aria-pressed="true">카드형</button><button type="button">매거진</button><button type="button">Y2K 페이스 체크</button><button type="button">픽셀 XI</button><button type="button">수묵화</button>
+      </div>
+      <p class="g-note">카드형과 수묵화는 <a href="/changelog#2026-12-24">12월 24일</a>에 추가됐어요.</p>
+    </div>
+    <div class="g-deck">
+      <img src="/static/poster/sample-basic.webp" alt="기본 디자인 견본" width="768" height="960" loading="lazy" decoding="async"><img src="/static/poster/sample-cards.webp" alt="카드형 디자인 견본" width="768" height="960" loading="lazy" decoding="async"><img src="/static/poster/sample-magazine.webp" alt="매거진 디자인 견본" width="768" height="960" loading="lazy" decoding="async"><img src="/static/poster/sample-y2k.webp" alt="Y2K 페이스 체크 디자인 견본" width="768" height="960" loading="lazy" decoding="async"><img src="/static/poster/sample-pixel.webp" alt="픽셀 XI 디자인 견본" width="768" height="960" loading="lazy" decoding="async"><img src="/static/poster/sample-ink.webp" alt="수묵화 디자인 견본" width="768" height="960" loading="lazy" decoding="async">
+    </div>
+  </div>
+  <div class="g-sec solo">
+    <div>
+      <h2>버튼과 탭</h2>
+      <dl class="g-parts">
+        <div><dt>선수를 누르면</dt><dd>챗봇에게 물어보기, 상세 스탯 보기, 변경하기(다른 선수·강화·시즌)가 나와요. 사진에 마우스를 올리면 ✕로 뺄 수 있어요.</dd></div>
+        <div><dt>상세 필터</dt><dd>시즌·팀컬러·급여·OVR·약발·개인기·체형·키·신규특성으로 선수를 찾아요. 이름 옆 ⓘ에는 능력치와 강화별 시세가 있어요.</dd></div>
+        <div><dt>톱니</dt><dd>일괄 강화, 스쿼드 가져오기, 가격 표시. 가격 표시를 켜면 선수 아래에 시세가, 사진 위에 OVR이 보여요.</dd></div>
+        <div><dt>포메이션</dt><dd>고르면 선수들이 새 자리로 옮겨 가요.</dd></div>
+        <div><dt>저장</dt><dd>보관함에 저장하기와 스쿼드 이미지 저장하기. 저장한 스쿼드는 <b>보관함</b> 탭에서 다시 불러와요.</dd></div>
+        <div><dt>팀컬러 탭</dt><dd>소속·강화·특성 팀컬러가 어떻게 잡혔는지 보여요.</dd></div>
+        <div><dt>둥근 봇 아바타</dt><dd>스쿼드 봇을 열어요. PC는 오른쪽 아래, 휴대폰은 제목 옆에 있어요.</dd></div>
+      </dl>
     </div>
   </div>
   <p class="g-home"><a href="/guide">가이드 홈으로</a><a href="/">FCLM 메인으로</a></p>
