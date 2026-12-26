@@ -5682,6 +5682,72 @@
   "group_id": 40825
  },
  {
+  "id": 900111,
+  "name": "ICONS MATCH",
+  "category": "special",
+  "group_id": 900111
+ },
+ {
+  "id": 900222,
+  "name": "20 TOTY-N",
+  "category": "special",
+  "group_id": 900222
+ },
+ {
+  "id": 900236,
+  "name": "LA",
+  "category": "special",
+  "group_id": 900236
+ },
+ {
+  "id": 900241,
+  "name": "21 TOTY-N",
+  "category": "special",
+  "group_id": 900241
+ },
+ {
+  "id": 900254,
+  "name": "CFA",
+  "category": "special",
+  "group_id": 900254
+ },
+ {
+  "id": 900259,
+  "name": "22 TOTY-N",
+  "category": "special",
+  "group_id": 900259
+ },
+ {
+  "id": 900274,
+  "name": "RMCF",
+  "category": "special",
+  "group_id": 900274
+ },
+ {
+  "id": 900279,
+  "name": "23 TOTY-N",
+  "category": "special",
+  "group_id": 900279
+ },
+ {
+  "id": 900295,
+  "name": "19 KFA",
+  "category": "special",
+  "group_id": 900295
+ },
+ {
+  "id": 900297,
+  "name": "MCFC",
+  "category": "special",
+  "group_id": 900297
+ },
+ {
+  "id": 900298,
+  "name": "18 KFA",
+  "category": "special",
+  "group_id": 900298
+ },
+ {
   "id": 900300,
   "name": "26 LIVE",
   "category": "special",
@@ -5766,10 +5832,22 @@
   "group_id": 900503
  },
  {
+  "id": 900504,
+  "name": "20KLeague",
+  "category": "special",
+  "group_id": 900504
+ },
+ {
   "id": 900506,
   "name": "20 PLA",
   "category": "special",
   "group_id": 900506
+ },
+ {
+  "id": 900507,
+  "name": "21KLeague",
+  "category": "special",
+  "group_id": 900507
  },
  {
   "id": 900508,
@@ -5778,10 +5856,22 @@
   "group_id": 900508
  },
  {
+  "id": 900510,
+  "name": "22KLeague",
+  "category": "special",
+  "group_id": 900510
+ },
+ {
   "id": 900511,
   "name": "22 PL",
   "category": "special",
   "group_id": 900511
+ },
+ {
+  "id": 900512,
+  "name": "23KLeague",
+  "category": "special",
+  "group_id": 900512
  },
  {
   "id": 900513,
@@ -5790,10 +5880,22 @@
   "group_id": 900513
  },
  {
+  "id": 900514,
+  "name": "24KLeague",
+  "category": "special",
+  "group_id": 900514
+ },
+ {
   "id": 900515,
   "name": "24 PL",
   "category": "special",
   "group_id": 900515
+ },
+ {
+  "id": 900516,
+  "name": "25KLeague",
+  "category": "special",
+  "group_id": 900516
  },
  {
   "id": 900517,
@@ -5802,10 +5904,58 @@
   "group_id": 900517
  },
  {
+  "id": 900518,
+  "name": "26KLeague",
+  "category": "special",
+  "group_id": 900518
+ },
+ {
   "id": 900519,
   "name": "26 PL",
   "category": "special",
   "group_id": 900519
+ },
+ {
+  "id": 900801,
+  "name": "JVA",
+  "category": "special",
+  "group_id": 900801
+ },
+ {
+  "id": 900806,
+  "name": "23 KFA",
+  "category": "special",
+  "group_id": 900806
+ },
+ {
+  "id": 900808,
+  "name": "24 TOTY-N",
+  "category": "special",
+  "group_id": 900808
+ },
+ {
+  "id": 900812,
+  "name": "LKI",
+  "category": "special",
+  "group_id": 900812
+ },
+ {
+  "id": 900818,
+  "name": "LD",
+  "category": "special",
+  "group_id": 900818
+ },
+ {
+  "id": 900832,
+  "name": "25 TOTY-N",
+  "category": "special",
+  "group_id": 900832
+ },
+ {
+  "id": 900849,
+  "name": "HRT",
+  "category": "special",
+  "group_id": 900849
  },
  {
   "id": 900850,
@@ -5814,15 +5964,39 @@
   "group_id": 900850
  },
  {
+  "id": 900855,
+  "name": "26 TOTY-N",
+  "category": "special",
+  "group_id": 900855
+ },
+ {
   "id": 900868,
   "name": "26FSL",
   "category": "special",
   "group_id": 900868
  },
  {
+  "id": 900879,
+  "name": "LKI2",
+  "category": "special",
+  "group_id": 900879
+ },
+ {
+  "id": 900884,
+  "name": "LKI3",
+  "category": "special",
+  "group_id": 900884
+ },
+ {
   "id": 900894,
   "name": "EVO-25FSL",
   "category": "special",
   "group_id": 900894
+ },
+ {
+  "id": 900895,
+  "name": "EVO-25HR",
+  "category": "special",
+  "group_id": 900895
  }
 ]

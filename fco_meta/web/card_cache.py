@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from ..analytics.training import OVR_INCREASE_VALUE, POSITION_ALIASES
+from ..analytics.training import OVR_INCREASE_VALUE, POSITION_ALIASES, position_ovrs
 from ..chatbot.tools import NEW_TRAITS
 from ..market.models import Card, CardDetail
 
@@ -117,6 +117,11 @@ def parse_positions(raw: str | None) -> dict[str, int]:
         if isinstance(v, (int, float)):
             out[str(k).upper()] = int(v)
     return out
+
+
+def slot_ovrs(positions: str | None, stats: str | None) -> dict[str, int]:
+    """어느 자리에 놓아도 그 자리의 1강 OVR을 보여 주려고, 카드에 적힌 포지션 말고 나머지 자리까지 채운다."""
+    return {**position_ovrs(json.loads(stats or "{}")), **parse_positions(positions)}
 
 
 def parse_traits(raw: str | None) -> tuple[list[str], list[str]]:
@@ -395,7 +400,7 @@ class LiveCardCache:
             ).fetchall()
             detail_rows = self.conn.execute(
                 f"SELECT spid, positions, traits, clubs, nation, height, weight, body_type,"
-                f" skill_moves, left_foot, right_foot"
+                f" skill_moves, left_foot, right_foot, stats"
                 f" FROM card_detail WHERE spid IN ({marks})",
                 uniq,
             ).fetchall()
@@ -460,11 +465,12 @@ class LiveCardCache:
             skill_moves,
             left_foot,
             right_foot,
+            stats_raw,
         ) in detail_rows:
             sp = int(sp_raw)
             entry = out.setdefault(sp, _blank(sp, False))
             all_traits, new_traits = parse_traits(traits_raw)
-            entry["positions"] = parse_positions(pos_raw)
+            entry["positions"] = slot_ovrs(pos_raw, stats_raw)
             entry["traits"] = all_traits
             entry["new_traits"] = new_traits
             entry["clubs"] = parse_club_names(clubs_raw)

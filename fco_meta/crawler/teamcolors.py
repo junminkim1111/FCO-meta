@@ -15,15 +15,7 @@ _CATEGORY_PRIORITY = {"club": 0, "nationality": 1, "special": 2}
 
 # Nexon lists WG under clubs, but its official eligibility is the card class.
 WG_TEAM_COLOR = TeamColor(id=40672, name="Warriors of Glory", category="special", group_id=40672)
-# 공식 목록에는 없지만 게임에서 발동하는 시즌 팀컬러: 랭킹에는 이름 없이 "단일 팀 8명"으로 나온다 (26FSL 8명 이상 651팀 중 632팀, 2026-12-26 확인).
-# EVO-25FSL·LIVE·PL(PLA·PLS)은 랭커 기록에 8명 이상 쓴 팀이 없어 사용자가 게임에서 켜진다고 확인해 준 것 (2026-12-26).
-# id는 900000 + 시즌 id. 단계는 다른 시즌 팀컬러와 같다고 보고 teamcolor_info.json에 손으로 넣었다.
-UNLISTED_TEAM_COLORS = tuple(TeamColor(id=900_000 + season, name=name, category="special", group_id=900_000 + season) for season, name in (
-    (317, "17 LIVE"), (318, "18 LIVE"), (500, "18 PLA"), (501, "18 PLS"), (319, "19 LIVE"), (502, "19 PLA"), (503, "19 PLS"),
-    (320, "20 LIVE"), (506, "20 PLA"), (321, "21 LIVE"), (508, "21 PL"), (322, "22 LIVE"), (511, "22 PL"), (323, "23 LIVE"),
-    (513, "23 PL"), (324, "24 LIVE"), (515, "24 PL"), (325, "25 LIVE"), (517, "25 PL"), (850, "25FSL"), (300, "26 LIVE"),
-    (519, "26 PL"), (868, "26FSL"), (894, "EVO-25FSL"),
-))  # fmt: skip
+UNLISTED_ID = 900_000  # 공식 목록에 없는 시즌 팀컬러의 id = 이 값 + 시즌 id (unlisted_season_colors)
 _SEASON_CODES = {"ICON": "ICON", "Competitors Of Continents": "COC", "2012 KOREAN HEROES": "2012 KH"}  # 이름으로는 못 맞추는 팀컬러의 시즌 약칭
 
 
@@ -39,6 +31,17 @@ def season_matches(name: str, code: str, long_name: str) -> bool:
     if name in _SEASON_CODES:
         return code == _SEASON_CODES[name]
     return _normalize(name) in (_normalize(code), _normalize(long_name)) or name.upper() in code.upper().split()
+
+
+def unlisted_season_colors(seasons: dict[int, str], official: list[str]) -> list[TeamColor]:
+    """Every season (id → "26FSL (26 FCO Superchampions League)") without a team color in the official lists: 게임에서는 이런 시즌(FSL·LIVE·PL …)도
+    같은 시즌 카드끼리 똑같이 발동하고, 랭킹에는 이름 없이 "단일 팀 8명"으로 나온다."""
+    out = []
+    for season_id, cls in seasons.items():
+        code, _, long_name = cls.partition(" (")
+        if not any(season_matches(name, code, long_name.rstrip(")")) for name in official):
+            out.append(TeamColor(UNLISTED_ID + season_id, code, "special", UNLISTED_ID + season_id))
+    return out
 
 
 def highest_stage_players(entry: dict) -> int:

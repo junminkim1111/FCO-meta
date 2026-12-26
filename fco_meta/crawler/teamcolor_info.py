@@ -25,13 +25,16 @@ from selectolax.parser import HTMLParser
 
 from ..market.roles import POSITION_GROUPS
 from .client import DatacenterClient
-from .teamcolors import WG_TEAM_COLOR, TeamColorCatalog
+from .models import TeamColor
+from .teamcolors import UNLISTED_ID, WG_TEAM_COLOR, TeamColorCatalog
 
 log = logging.getLogger(__name__)
 
 DEFAULT_PATH = Path(__file__).resolve().parents[2] / "data" / "teamcolor_info.json"
 LEVELS_PATH = DEFAULT_PATH.with_name("teamcolor_levels.json")  # 클럽·국가 팀컬러 단계별 효과
 TYPES = {"relation": "관계", "special": "스페셜"}
+# 시즌 팀컬러의 단계 (공식 89개 중 88개가 이렇고 11명 단계는 없다): 공식 목록에 없는 시즌도 같다
+SEASON_LEVELS = [{"level": i, "players": n, "effects": [f"전체 능력치 +{i}"]} for i, n in enumerate((3, 6, 8), 1)]
 PLAYER_CAP = 100  # 적용 선수 응답 한 번의 최대 카드 수
 _ID_RE = re.compile(r"GetTeamColorDetail\((\d+)\)")
 _NUM_RE = re.compile(r"(\d+)")
@@ -130,6 +133,14 @@ def collect(client: DatacenterClient, path: Path | None = None) -> list[dict[str
             if n % 50 == 0:
                 log.info("%s: %d/%d", kind, n, len(items))
     return out
+
+
+def with_unlisted(entries: list[dict[str, Any]], catalog: list[TeamColor]) -> list[dict[str, Any]]:
+    """`entries` plus the catalog's seasons that have no official page (unlisted_season_colors)."""
+    return [e for e in entries if e["id"] < UNLISTED_ID] + [
+        {"id": t.id, "name": t.name, "type": "special", "description": f"{t.name} 클래스 선수들로 구성된 팀컬러입니다.", "levels": SEASON_LEVELS}
+        for t in catalog if t.id >= UNLISTED_ID
+    ]  # fmt: skip
 
 
 def collect_levels(client: DatacenterClient, catalog: list[dict[str, Any]], path: Path = LEVELS_PATH) -> dict[str, dict]:

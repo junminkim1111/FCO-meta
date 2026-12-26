@@ -1625,7 +1625,7 @@ def create_app(
         sv_max: int | None = Query(default=None, ge=1, le=100_000),
     ) -> dict[str, Any]:
         """팀컬러 분포 (랭킹 상위 10,000명, 랭커 많은 순 30개; groups = 전체 팀컬러 수).
-        icon = 랭킹 화면의 엠블럼·국기·특수 아이콘 (넥슨 CDN externalAssets/common 아래 경로, 모르면 없음)."""
+        icon = 랭킹 화면의 엠블럼·국기·특수 아이콘 (넥슨 CDN externalAssets/common 아래 경로, 시즌 엠블럼은 전체 주소, 모르면 없음)."""
         out = tool("query_rankers", {"group_by": "team_color", "limit": 30, **_panel_args(mode, squad_value, sv_min, sv_max)})
         icon_of = team_color_icons()
         for r in out["rows"]:
