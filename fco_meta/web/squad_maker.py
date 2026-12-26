@@ -17,7 +17,7 @@ import time
 from typing import Any
 
 from ..analytics.query import card_name as _card_name
-from ..analytics.training import OVR_INCREASE_VALUE, POSITION_ALIASES
+from ..analytics.training import OFF_POSITION_DROP, OVR_INCREASE_VALUE, POSITION_ALIASES
 from ..chatbot import player_search
 from ..chatbot.tools import NEW_TRAITS, PREFER_FAMILIES, SALARY_CAP, _name_exact, _name_hit, _typo_close, normalize_formation, swap_range
 from ..crawler import teamcolor_info
@@ -33,6 +33,7 @@ from .card_cache import (
     parse_club_names as _parse_club_names,
     parse_positions as _parse_positions,
     parse_traits as _parse_traits,
+    slot_ovrs,
 )
 from .squadfeed import SLOTS
 from .team import POSITION_CODE, ROLE_OF
@@ -312,15 +313,16 @@ def enrich_cards(
             skill_moves,
             left_foot,
             right_foot,
+            stats_raw,
         ) in conn.execute(
-            f"SELECT spid, positions, traits, clubs, nation, height, weight, body_type, skill_moves, left_foot, right_foot"
+            f"SELECT spid, positions, traits, clubs, nation, height, weight, body_type, skill_moves, left_foot, right_foot, stats"
             f" FROM card_detail WHERE spid IN ({marks})",
             uniq,
         ):
             sp_i = int(sp)
             if sp_i in out:
                 all_traits, new_traits = _parse_traits(traits_raw)
-                out[sp_i]["positions"] = _parse_positions(pos_raw)
+                out[sp_i]["positions"] = slot_ovrs(pos_raw, stats_raw)
                 out[sp_i]["traits"] = all_traits
                 out[sp_i]["new_traits"] = new_traits
                 out[sp_i]["clubs"] = _parse_club_names(clubs_raw)
@@ -1546,9 +1548,8 @@ def evaluate_team_colors(
 
     aff_active.sort(key=lambda x: (-x["bonus"], -x["count"], x["name"]))
     aff_near.sort(key=lambda x: (-x["count"], x["name"]))
-    chosen_aff = next((a for a in aff_active if selected_aff and a["name"] == selected_aff), None)
-    if chosen_aff is None and aff_active:
-        chosen_aff = aff_active[0]
+    # 대표로 보여 줄 소속 팀컬러: 화면에 고르는 칸이 없으므로 늘 가장 높은 것 (같으면 지금 보여 주던 것)
+    chosen_aff = max(aff_active, key=lambda a: (a["bonus"], a["count"], a["name"] == selected_aff), default=None)
 
     # 2. Enhancement team color
     tier_defs = (
@@ -1636,18 +1637,25 @@ def evaluate_team_colors(
     if chosen_rel is None and rel_active:
         chosen_rel = rel_active[0]
 
-    # 4. Apply bonuses onto each starter
-    aff_set = set(chosen_aff["member_indices"]) if chosen_aff else set()
-    rel_set = set(chosen_rel["member_indices"]) if chosen_rel else set()
+    # 4. Apply bonuses onto each starter: 게임처럼 선수마다 소속·특성 팀컬러를 하나씩 받는다.
+    # 소속은 그 선수가 받을 수 있는 가장 높은 것(같으면 대표), 특성은 고른 것에 들면 그것, 아니면 그 선수의 가장 좋은 것
+    aff_applied: dict[tuple[str, str], dict[str, Any]] = {}
+    rel_applied: dict[str, dict[str, Any]] = {}
     for i, s in enumerate(slots):
         p = s.get("player")
         if not p:
             continue
-        aff_b = chosen_aff["bonus"] if i in aff_set else 0
+        aff = max((a for a in aff_active if i in a["member_indices"]), key=lambda a: (a["bonus"], a is chosen_aff), default=None)
+        rel = next((r for r in sorted(rel_active, key=lambda r: r is not chosen_rel) if i in r["member_indices"]), None)
+        if aff:
+            aff_applied.setdefault((aff["kind"], aff["name"]), {"name": aff["name"], "bonus": aff["bonus"], "effects": aff["effects"], "players": 0})["players"] += 1
+        if rel:
+            rel_applied.setdefault(rel["name"], {"name": rel["name"], "effects": rel["effects"], "players": 0})["players"] += 1
+        aff_b = aff["bonus"] if aff else 0
         g = int(p.get("grade") or 1)
         enh_b = max((t["bonus"] for t in enh_active if g >= t["min_grade"]), default=0)
-        rel_all_b = chosen_rel["all_stat_bonus"] if i in rel_set else 0
-        rel_stats = dict(chosen_rel["stat_bonuses"]) if i in rel_set else {}
+        rel_all_b = rel["all_stat_bonus"] if rel else 0
+        rel_stats = dict(rel["stat_bonuses"]) if rel else {}
         total_b = adapt_bonus + aff_b + enh_b + rel_all_b
         p["bonus_detail"] = {
             "adapt": adapt_bonus,
@@ -1665,6 +1673,7 @@ def evaluate_team_colors(
         "affiliation": {
             "selected": chosen_aff["name"] if chosen_aff else None,
             "current": chosen_aff,
+            "applied": sorted(aff_applied.values(), key=lambda a: -a["bonus"]),  # 선수들이 실제로 받는 팀컬러와 받는 선수 수
             "active": aff_active,
             "near": aff_near[:5],
         },
@@ -1675,6 +1684,7 @@ def evaluate_team_colors(
         "relation": {
             "selected": chosen_rel["name"] if chosen_rel else None,
             "current": chosen_rel,
+            "applied": list(rel_applied.values()),
             "active": rel_active,
             "near": rel_near[:6],
         },
@@ -2863,6 +2873,8 @@ def format_squad_state_for_model(state: dict[str, Any], mode: str = "official") 
         tc_parts.append(f"강화 {enh['name']} ({enh['count']}명 +{enh['bonus']})")
     if rel:
         tc_parts.append(f"특성 {rel['name']} ({rel['count']}명)")
+    for kind, cur in (("affiliation", aff), ("relation", rel)):  # 대표 팀컬러 말고 다른 선수들이 받는 것
+        tc_parts += [f"{a['name']} ({a['players']}명 적용: {', '.join(a['effects'])})" for a in (tc.get(kind) or {}).get("applied") or () if a["name"] != cur["name"]]
     tc_str = " / ".join(tc_parts) or "적용된 팀컬러 없음"
 
     mode_label = "감독모드" if mode == "manager" else "공식경기"
@@ -2882,6 +2894,9 @@ def format_squad_state_for_model(state: dict[str, Any], mode: str = "official") 
             sal = f"급여 {p['salary']}" if p.get("salary") is not None else "급여 -"
             ovr_val = p.get("final_ovr") if p.get("final_ovr") is not None else p.get("ovr")
             ovr = f"OVR {ovr_val}" if ovr_val is not None else "OVR -"
+            here = (p.get("positions") or {}).get(POSITION_ALIASES.get(s["slot"], s["slot"]))
+            if here is not None and p.get("base_ovr") is not None and p["base_ovr"] - here >= OFF_POSITION_DROP:
+                ovr += f"(주 포지션 {p.get('main_position')}보다 {p['base_ovr'] - here} 낮음)"
             pr = p.get("price") or "시세 미수집"
             lines.append(f"[{s['index']}] {s['slot']}: {ss} {p['name']} +{p.get('grade', 8)} ({sal}, {ovr}, {pr}, sp_id={p['sp_id']})")
     subs_filled = [f"후보{s['index'] + 1} {s['player'].get('season') or ''} {s['player']['name']}+{s['player'].get('grade', 8)}".strip() for s in (state.get("subs") or ()) if s.get("player")]

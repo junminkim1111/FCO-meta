@@ -689,9 +689,18 @@ function makePlayerPickable(node, rawPlayer, rawTeamCtx) {
 // 팀컬러 엠블럼·국기 (넥슨 CDN). 모르거나 못 불러오면 같은 크기 빈 자리로 둬서 이름 줄을 맞춘다
 function logo(path) {
   if (!path) return el("span", { class: "logo" });
-  const img = el("img", { class: "logo", src: `${IMG}/${path}`, alt: "", loading: "lazy" });
-  img.addEventListener("error", () => { img.style.visibility = "hidden"; });
-  return img;
+  return tcImg(path, "logo", (img) => { img.style.visibility = "hidden"; });
+}
+// 시즌 단일은 시즌 엠블럼(…/WG_big.png) 주소가 통째로 온다. 엠블럼이 없는 시즌은 카드에 붙는 작은 배지(…/live.png)로 바꾼다
+function tcImg(path, cls, fail) {
+  return el("img", {
+    class: cls, src: new URL(path, `${IMG}/`).href, alt: "", loading: "lazy",
+    onerror() {
+      const badge = this.src.replace(/(\w+)_big\.png$/, (_, key) => `${key.toLowerCase()}.png`);
+      if (badge !== this.src) this.src = badge;
+      else fail(this);
+    },
+  });
 }
 
 async function loadChart(rm = rankMode, { closePanels = false, selectKey = null, highlightKey = null } = {}) {
@@ -3694,7 +3703,7 @@ for (const [rm, f] of Object.entries(FACES)) {
 
 // --- 사이드바 네비게이션 + 왼쪽 칸 뷰 전환 (홈 / 전적검색 / 편의 기능 / 효율) ---
 const sharedDeps = {
-  api, el, pct, toEok, plain, tile, pitch, photo, IMG,
+  api, el, pct, toEok, plain, tile, pitch, photo, IMG, tcImg,
   renderSparkline, attachRankerTeam, sendToSquadMaker, requestCoachCoaching, rankerMenu, TIER_SHORT,
 };
 function getPanel(id) {

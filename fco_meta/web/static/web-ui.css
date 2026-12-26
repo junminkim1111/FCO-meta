@@ -3002,7 +3002,7 @@
   }
   /* Soft Bubble Chat + Typing Indicator + Streaming Reply (Muse/Dot aesthetic) */
   .sm-msg {
-    flex: 0 0 auto; border-radius: 20px; font-size: 13.8px; line-height: 1.55; letter-spacing: -.01em;
+    flex: 0 0 auto; border-radius: 20px; font-size: 14.5px; line-height: 1.55; letter-spacing: -.01em;
     will-change: transform, opacity; word-break: keep-all; overflow-wrap: anywhere;
   }
   .sm-msg.me {
@@ -3179,7 +3179,7 @@
   .sm-cc-opt-text { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
   .sm-cc-label { font-size: 14px; font-weight: 600; line-height: 1.3; letter-spacing: -.008em; color: #111216; }
   .sm-cc-opt.is-picked .sm-cc-label { font-weight: 700; }
-  .sm-cc-desc { font-size: 12px; line-height: 1.35; color: #52545c; }
+  .sm-cc-desc { font-size: 13px; line-height: 1.35; color: #52545c; }
   .sm-cc-meta { font-size: 12px; font-weight: 600; color: #52545c; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .sm-cc-check { width: 20px; height: 20px; flex: none; border-radius: 6px; border: 1.5px solid rgba(17, 18, 22, .22);
     background: rgba(255, 255, 255, .55); display: grid; place-items: center; color: transparent; transition: background .14s, border-color .14s, color .12s; }
@@ -3292,7 +3292,7 @@
   .sm-send-btn svg { width: 16px; height: 16px; display: block; }
   .sm-send-btn .i-stop { display: none; }
   .sm-send-btn.is-stop .i-send { display: none; } .sm-send-btn.is-stop .i-stop { display: block; }
-  .sm-chat-input { flex: 1; min-width: 0; font: inherit; font-size: 14px; color: var(--text); background: transparent; border: 0; padding: 0 2px; }
+  .sm-chat-input { flex: 1; min-width: 0; font: inherit; font-size: 16px; color: var(--text); background: transparent; border: 0; padding: 0 2px; }
   .sm-chat-input:focus { outline: none; }
 
   .sm-confirm { position: absolute; inset: 0; z-index: 12; display: grid; place-items: center; background: rgba(0, 0, 0, .5); }

@@ -859,9 +859,44 @@ def test_squad_skips_rarely_used_cards_unless_it_must():
     st, cheap = option(4, 40, 30), option(5, 5, 10)
     slots = [("GK", [dehea, romero]), ("ST", [st, cheap])]
     # 급여 40: 하한 안에서 맞출 수 있다 (데헤아 23 + 싼 ST 10) — 점수가 더 높은 로메로+1위 ST(39)보다 랭커가 쓰는 카드로
-    assert _choose_floored(slots, {"salary": 40}, {}) == ([dehea, cheap], False)
+    assert _choose_floored(slots, {"salary": 40}, {}) == ([dehea, cheap], 0)
     # 급여 32: 하한 안에서는 못 맞춘다 → 하한 없이 다시 (로메로 9 + 싼 ST 10), 하한을 풀었다고 알린다
-    assert _choose_floored(slots, {"salary": 32}, {}) == ([romero, cheap], True)
+    assert _choose_floored(slots, {"salary": 32}, {}) == ([romero, cheap], 2)
+
+    # 시즌 단일의 카드도 4명 이상이 쓴 것만: LB에 1명이 쓴 시즌 카드 대신 다른 자리의 시즌 카드로 인원을 채운다
+    rare, back = option(6, 1, 31, ("season",)), option(7, 199, 20)
+    kaka, garrincha = option(8, 48, 30, ("season",)), option(9, 108, 32)
+    slots = [("LB", [back, rare]), ("RM", [garrincha, kaka])]
+    assert _choose_floored(slots, {}, {"season": 1}) == ([back, kaka], 0)
+    # 그 카드가 있어야만 인원이 차면 넣되 알린다
+    assert _choose_floored(slots, {}, {"season": 2}) == ([rare, kaka], 1)
+
+
+def test_ovr_follows_the_slot_not_the_cards_main_position(toolbox):  # noqa: F811
+    """LW 카드 아자르가 LB에서도 LW의 OVR로 보여 문제를 못 알아채던 것. 능력치·자리별 OVR은 넥슨 선수 상세(아자르 26FSL 1강)의 값."""
+    from fco_meta.analytics.training import position_ovrs
+    from fco_meta.web.squad_maker import format_squad_state_for_model
+
+    stats = {
+        "속력": 120, "가속력": 126, "골 결정력": 120, "슛 파워": 120, "중거리 슛": 112, "위치 선정": 114, "발리슛": 110, "페널티 킥": 123, "짧은 패스": 115,
+        "시야": 122, "크로스": 123, "긴 패스": 122, "프리킥": 115, "커브": 123, "드리블": 128, "볼 컨트롤": 117, "민첩성": 126, "밸런스": 128, "반응 속도": 122,
+        "대인 수비": 59, "태클": 62, "가로채기": 60, "헤더": 101, "슬라이딩 태클": 57, "몸싸움": 104, "스태미너": 122, "적극성": 89, "점프": 99, "침착성": 128,
+        "GK 다이빙": 25, "GK 핸들링": 24, "GK 킥": 23, "GK 반응속도": 23, "GK 위치 선정": 23,
+    }  # fmt: skip
+    official = {"ST": 116, "LW": 120, "CF": 119, "RW": 120, "CAM": 119, "LM": 120, "CM": 113, "RM": 120, "CDM": 93, "LWB": 97, "CB": 80,
+                "RWB": 97, "LB": 92, "SW": 80, "RB": 92, "GK": 34}  # fmt: skip
+    assert position_ovrs(stats) == official and position_ovrs({}) == {}
+
+    _name_twins(toolbox.conn)
+    toolbox.conn.execute("UPDATE card_detail SET stats = ?, positions = ? WHERE spid = 845000005", (json.dumps(stats), json.dumps({"LW": 120})))
+    toolbox.conn.execute("UPDATE card SET main_position = 'LW', ovr = 120 WHERE spid = 845000005")
+    assert [toolbox._ovr(845000005, role, 8) for role in ("LW", "LB", "DM", "LAM")] == [135, 107, 108, 134]
+    assert toolbox._off_position(845000005, "LB") == "주 포지션 LW보다 OVR 28 낮음 (ovr에 반영됨)"
+    assert toolbox._off_position(845000005, "LAM") is None
+    # 캔버스도 같은 수치, 모델이 읽는 캔버스 글에도
+    tools = _live_canvas(toolbox, LB=("조 콜", "CH"))
+    assert next(s["player"]["ovr"] for s in tools.state["slots"] if s["slot"] == "LB") == 107
+    assert "주 포지션 LW보다 28 낮음" in format_squad_state_for_model(tools.state)
 
 
 def test_squad_knobs_turn_wishes_into_the_search(toolbox):  # noqa: F811
@@ -1948,15 +1983,15 @@ def test_a_season_name_is_never_swapped_for_a_similar_one():
     tb = Toolbox(sqlite3.connect(":memory:"))
     tb.conn.executemany("INSERT INTO meta_season (season_id, class_name) VALUES (?, ?)", list(enumerate((
         "26KB (26 K-League Best)", "26FSL (26 FCO Superchampions League)", "TK (Team Korea)", "ICON TM (ICON The Moment)", "ICON (ICON)",
-        "DR (Derby Rivals)", "EVO-CU (EVO-Champions of Europe)", "COC (Competitor Of Continents)", "26UP (26 Undroppable Player)", "26 PL (26 Premium Live)", "26 LIVE (26 LIVE)", "EVO-25FSL (EVO-25 FCO Superchampions League)", "LD (Last Dance)",
+        "DR (Derby Rivals)", "EVO-CU (EVO-Champions of Europe)", "COC (Competitor Of Continents)", "26UP (26 Undroppable Player)", "26 PL (26 Premium Live)", "26 LIVE (26 LIVE)", "EVO-25FSL (EVO-25 FCO Superchampions League)", "LD (Last Dance)", "99NEW (99 New)",
     ))))  # fmt: skip
     for text, name in (("26KB 단일", "26 K LEAGUE BEST"), ("26fsl단일", "26FSL"), ("TK 단일 팀", "TEAM KOREA"), ("ICON", "ICON"), ("ICON TM", "ICON The Moment"),
                        ("DR", "Derby Rivals"), ("EVO-CU", "EVO-Champions of Europe"), ("COC", "Competitors Of Continents"),
-                       ("26PL 단일", "26 PL"), ("26LIVE", "26 LIVE"), ("EVO-25FSL", "EVO-25FSL")):  # fmt: skip
+                       ("26PL 단일", "26 PL"), ("26LIVE", "26 LIVE"), ("EVO-25FSL", "EVO-25FSL"), ("LD 단일", "LD")):  # fmt: skip
         assert tb._team_color(text).name == name and tb._special_need(name) == 8
     assert not tb._team_color_cards(tb._team_color("ICON"))(3_000_001) and tb._team_color_cards(tb._team_color("ICON"))(4_000_001)
-    content, failed = tb.run("recommend_squad", {"team_color": "LD 단일"})
-    assert failed and "LD은(는) 시즌 팀컬러가 확인되지 않은 시즌" in json.loads(content)["error"]
+    content, failed = tb.run("recommend_squad", {"team_color": "99NEW 단일"})
+    assert failed and "99NEW은(는) 아직 팀컬러 목록에 없는 새 시즌" in json.loads(content)["error"]
 
 
 def test_eight_cards_of_26fsl_turn_its_team_color_on(tmp_path, fixture_html):
@@ -1969,10 +2004,29 @@ def test_eight_cards_of_26fsl_turn_its_team_color_on(tmp_path, fixture_html):
     tb.conn.execute("INSERT OR REPLACE INTO meta_season (season_id, class_name) VALUES (999, 'LH (Loyal Heroes)')")
     r = run(tb, "recommend_squad", {"team_color": "26FSL 단일"})
     rule = r["season_rule"]
-    assert r["team_color"] == "26FSL" and rule["players"] >= rule["need"] == 8 and rule["active"] and "problems" not in r
+    assert r["team_color"] == "26FSL" and rule["players"] >= rule["need"] == 8 and rule["active"] and rule["effect"] == "전체 능력치 +3" and "problems" not in r
     assert f"해당 시즌 {rule['players']}명" in RuleBot(tb).ask("26FSL 단일 짜줘").text
     content, failed = tb.run("recommend_squad", {"team_color": "LH"})
     assert failed and "Loyal Heroes 단일은 짤 수 없음" in json.loads(content)["error"]
+
+
+def test_each_starter_gets_their_own_best_team_color(toolbox):  # noqa: F811
+    """시즌 8명 스쿼드의 나머지 세 명도 같은 클럽·국가·시즌 3명이면 +1 (캔버스와 같은 계산)."""
+    toolbox.conn.executemany("INSERT OR REPLACE INTO meta_season (season_id, class_name) VALUES (?, ?)",
+                             [(868, "26FSL (26 FCO Superchampions League)"), *((700 + i, f"X{i} (X{i})") for i in range(8, 11))])  # fmt: skip
+    ids = [(868 if i < 8 else 700 + i) * 1_000_000 + i for i in range(11)]
+
+    def bonuses(club, nation):
+        toolbox.conn.execute("DELETE FROM card_detail")
+        toolbox.conn.executemany("INSERT INTO card_detail (spid, clubs, nation, grade, positions, traits, summary, stats, fetched_at)"
+                                 " VALUES (?, ?, ?, 1, '{}', '[]', '{}', '{}', '')",
+                                 [(sp, json.dumps([{"club": club}] if i > 7 and club else []), nation if i > 7 else None) for i, sp in enumerate(ids)])  # fmt: skip
+        lineup = [{"player": f"p{sp}", "card": {"sp_id": sp, "most_used_grade": 1}} for sp in ids]
+        toolbox._add_bonuses(lineup, _squad_state([], [], None))
+        return [p["bonus"] - 4 for p in lineup]
+
+    assert bonuses(None, None) == [3] * 8 + [0] * 3
+    assert bonuses("바이에른 뮌헨", None) == bonuses(None, "브라질") == [3] * 8 + [1] * 3
 
 
 def test_season_cards_reach_their_maximum_under_the_salary_cap():

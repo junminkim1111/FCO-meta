@@ -216,7 +216,7 @@ function refreshPlayerStats(player, slotName, slotCode, grade) {
 
 export function mountSquadMakerView(container, deps) {
   const {
-    api, el, photo, eyeTracker, rubberSegment, roll, IMG,
+    api, el, photo, eyeTracker, rubberSegment, roll, IMG, tcImg,
     POS, POS_LINE, playerTip, hover, betaHeaders, sendToMainChat, TRAIT_IMG, TRAIT_ICON,
     isScreenshotEnabled = () => false, onScreenshotAccessChange, screenshotLocked = () => false, askScreenshotLogin, onAuthRequired,
   } = deps;
@@ -1925,7 +1925,7 @@ export function mountSquadMakerView(container, deps) {
         const lc = POS_LINE[slotName] || "mf";
         const bEl = badge.querySelector("b");
         if (bEl) { bEl.className = `pos-${lc}`; bEl.textContent = slotName; }
-        const ovrEl = badge.querySelector("span");
+        const ovrEl = node.querySelector(".sm-slot-ovr") || badge.querySelector("span"); // 가격을 보이는 중이면 OVR은 얼굴 옆 숫자다
         if (ovrEl && ovrVal != null) ovrEl.textContent = String(ovrVal);
       };
 
@@ -2018,7 +2018,7 @@ export function mountSquadMakerView(container, deps) {
             zoneHighlight.style.width = `${(displayZone.width * 0.88).toFixed(2)}%`;
             zoneHighlight.style.height = `${(displayZone.height * 0.67).toFixed(2)}%`;
             zoneHighlight.textContent = swapIdx != null ? `${zoneLabel} 교체` : zoneLabel;
-            const previewOvr = slot.player ? slotOvrForGrade(slot.player, zoneLabel, slot.player.grade) : null;
+            const previewOvr = slot.player ? refreshPlayerStats(slot.player, zoneLabel).final_ovr : null;
             setBadgePreview(zoneLabel, previewOvr);
           }
         } else {
@@ -2215,7 +2215,7 @@ export function mountSquadMakerView(container, deps) {
       let art = null;
       if (cur && kind === "aff") {
         const path = meta.team_color_icons?.[cur.kind === "nation" ? `${cur.name}(국가)` : cur.name];
-        if (path) art = el("img", { src: `${IMG}/${path}`, alt: "", loading: "lazy", onerror() { this.replaceWith(el("span", { class: "sm-tc-initial", text: cur.name.slice(0, 1) })); } });
+        if (path) art = tcImg(path, "", (img) => img.replaceWith(el("span", { class: "sm-tc-initial", text: cur.name.slice(0, 1) })));
         else art = el("span", { class: "sm-tc-initial", text: cur.name.slice(0, 1) });
       } else if (cur && kind === "enh") {
         art = el("span", { class: `gr ${tierOf(cur.min_grade)}`, text: String(cur.min_grade) });
@@ -2544,7 +2544,7 @@ export function mountSquadMakerView(container, deps) {
       m.pill.b.className = `pos-${POS_LINE[label] || "mf"}`;
       m.pill.b.textContent = label;
       const pl = state.slots[m.j].player;
-      if (m.pill.o && pl && !showPrice) m.pill.o.textContent = String(slotOvrForGrade(pl, label, pl.grade));
+      if (m.pill.o && pl && !showPrice) m.pill.o.textContent = String(refreshPlayerStats(pl, label).final_ovr);
     };
     const clearMarks = () => {
       nodes.forEach((n) => n.classList.remove("is-swap-target"));
@@ -2878,14 +2878,14 @@ export function mountSquadMakerView(container, deps) {
     const mark = (kind, it) => { // 팀 마크: 소속=엠블럼·국기, 강화=등급 배지, 특성=기본 그림
       if (kind === "enh") return el("span", { class: `gr sm-tc-mark-gr ${tierOf(it.min_grade)}`, text: String(it.min_grade) });
       const path = kind === "aff" ? iconOf(it) : null;
-      if (path) return el("img", { class: "sm-tc-mark", src: `${IMG}/${path}`, alt: "", loading: "lazy", onerror() { this.replaceWith(el("span", { class: "sm-tc-mark sm-tc-initial", text: it.name.slice(0, 1) })); } });
+      if (path) return tcImg(path, "sm-tc-mark", (img) => img.replaceWith(el("span", { class: "sm-tc-mark sm-tc-initial", text: it.name.slice(0, 1) })));
       const g = el("span", { class: "sm-tc-mark sm-tc-glyph" });
       g.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${TC_GLYPH[kind]}</svg>`;
       return g;
     };
     const effectLines = (it) => (it.effects && it.effects.length ? it.effects : (it.bonus ? [`전체 능력치 +${it.bonus}`] : []));
     // 위쪽 세 칸: 마크 · 이름 · 받는 능력치 (여러 개가 발동하면 아래에서 골라 바꾼다)
-    const hero = (label, kind, cur, list, selectedName, onSelect, emptyText) => {
+    const hero = (label, kind, cur, list, selectedName, onSelect, emptyText, applied = []) => {
       const box = el("div", { class: "sm-tc-box " + (kind === "aff" ? "sm-tc-main" : "sm-tc-side") }, el("h4", { text: label }));
       if (!cur) { box.append(el("p", { class: "sm-tc-empty", text: emptyText })); return box; }
       const next = cur.next_players ? `${cur.next_players}명이면 ${cur.next_bonus != null ? `전체 능력치 +${cur.next_bonus}` : "다음 단계"}` : "";
@@ -2898,6 +2898,8 @@ export function mountSquadMakerView(container, deps) {
         el("ul", { class: "sm-tc-eff" }, ...effectLines(cur).map((t2) => el("li", { text: t2 }))),
       );
       if (next) box.append(el("p", { class: "sm-tc-next", text: next }));
+      const others = applied.filter((a) => a.name !== cur.name); // 팀컬러는 선수마다 하나씩: 위 팀컬러 말고 다른 선수들이 받는 것
+      if (others.length) box.append(el("p", { class: "sm-tc-next", text: `다른 선수: ${others.map((a) => `${a.name} ${a.players}명 (${effectLines(a).join(", ")})`).join(" · ")}` }));
       if (onSelect && list.length > 1) {
         box.append(el("div", { class: "sm-tc-alts" }, ...list.map((it) => {
           const b = el("button", { type: "button", class: "sm-tc-alt" + (it.name === selectedName ? " on" : ""), text: it.name, title: effectLines(it).join(" · ") });
@@ -2908,8 +2910,8 @@ export function mountSquadMakerView(container, deps) {
       return box;
     };
     // 근접한 팀컬러: 누르면 챗봇 입력창에 태그로 붙고 "어떻게 하면 만족시킬까?"를 물어볼 수 있다
-    // 소속이 11명으로 덜 찼으면 가장 11명에 가까운 소속 하나, 11명 소속이 있으면 소속은 빼고 강화(5·8장 목표)·특성 중 가까운 3개
-    const affFull = (aff.active || []).some((x) => x.count >= 11);
+    // 소속이 최고 단계(클럽·국가 11명, 시즌 8명)가 아니면 가장 가까운 소속 하나, 최고 단계 소속이 있으면 소속은 빼고 강화(5·8장 목표)·특성 중 가까운 3개
+    const affFull = (aff.active || []).some((x) => !x.next_players);
     const affAll = affFull ? [] : [...(aff.active || []), ...(aff.near || [])].sort((x, y) => y.count - x.count);
     const nearItems = [];
     if (affAll.length) {
@@ -2951,10 +2953,10 @@ export function mountSquadMakerView(container, deps) {
     tcSubView.replaceChildren(
       el("div", { class: "sm-tc-grid" },
         hero("소속 팀컬러", "aff", aff.current || (aff.active || [])[0], aff.active || [], aff.selected,
-          null, "3명 이상 같은 클럽·국가·스페셜 선수가 있으면 발동해요."),
+          null, "3명 이상 같은 클럽·국가·시즌 선수가 있으면 발동해요.", aff.applied),
         hero("강화 팀컬러", "enh", enh.current, enh.active || [], null, null, "5강 이상 선발 5명부터 강화 팀컬러가 적용돼요."),
         hero("특성 팀컬러", "rel", rel.current || (rel.active || [])[0], rel.active || [], rel.selected,
-          (it) => commitState({ ...state, selected_rel: it.name }), "현재 선발에서 발동된 특성 팀컬러가 없어요."),
+          (it) => commitState({ ...state, selected_rel: it.name }), "현재 선발에서 발동된 특성 팀컬러가 없어요.", rel.applied),
         nearBox,
       ),
     );

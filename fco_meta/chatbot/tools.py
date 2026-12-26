@@ -59,6 +59,7 @@ from ..analytics import (
 )
 from ..analytics.formation_view import all_formation_matchups
 from ..analytics.query import _card_details, stat_value
+from ..analytics.training import OFF_POSITION_DROP, position_ovrs
 from ..analytics.usage import SPEND_GROUP, spend_shares
 from .. import official
 from ..crawler import teamcolor_info
@@ -113,16 +114,24 @@ def _grade(card: dict[str, Any]) -> int:
     return (card.get("price_at_most_used_grade") or {}).get("grade") or card.get("most_used_grade") or 1
 
 
+# 팀컬러 단계 (인원, 전체 능력치): 데이터센터 팀컬러 상세. 시즌은 11명 단계가 없다
+CLUB_STAGES = ((11, 4), (6, 3), (3, 1))
+SEASON_STAGES = ((8, 3), (6, 2), (3, 1))
+
+
+def _stage(stages: tuple[tuple[int, int], ...], players: int) -> int:
+    return next((bonus for need, bonus in stages if players >= need), 0)
+
+
 def squad_bonuses(grades: list[int], teams: list[tuple[bool, list[bool]]]) -> list[int]:
     """선발 11명 각자에게 더해지는 능력치 (OVR·세부 스탯 모두): 선발 +4, 팀컬러, 강화 팀케미.
-    teams: (시즌 단일인가, 선수마다 그 팀컬러 카드인가). 클럽·국가는 11명 +4·8명 이상 +3, 시즌 단일은 8명 이상 +3 (그 소속 선수만,
-    여러 팀컬러면 높은 쪽 하나). 강화 팀케미: 백금(11강~) +5 · 금(8강~) +4 · 은(5강~) +3, 그 등급 이상이 8명 이상일 때
+    teams: (시즌 단일인가, 선수마다 그 팀컬러 카드인가). 단계는 CLUB_STAGES·SEASON_STAGES (그 소속 선수만, 여러 팀컬러면 선수마다 높은 쪽 하나). 강화 팀케미: 백금(11강~) +5 · 금(8강~) +4 · 은(5강~) +3, 그 등급 이상이 8명 이상일 때
     그 등급 이상 선수가 받는다 (백금 8명 미만이면 백금카도 금카 팀케미를 받는 식으로 자기 등급 이하 중 가장 높은 것)."""
     tiers = [5 if g >= 11 else 4 if g >= 8 else 3 if g >= 5 else 0 for g in grades]
     out = []
     for i, t in enumerate(tiers):
         chem = next((k for k in (5, 4, 3) if k <= t and sum(x >= k for x in tiers) >= 8), 0)
-        team = max((4 if not special and sum(m) >= 11 else 3 if sum(m) >= 8 else 0 for special, m in teams if m[i]), default=0)
+        team = max((_stage(SEASON_STAGES if special else CLUB_STAGES, sum(m)) for special, m in teams if m[i]), default=0)
         out.append(4 + chem + team)
     return out
 
@@ -437,16 +446,18 @@ CARD_MIN_RANKERS = 4  # 스쿼드 후보 카드: 그 자리에 이만큼 이상 
 CARD_MIN_SHARE_OF_TOP = 0.10  # 그리고 그 자리 1위 카드 사용 수의 이 비율 이상  # ponytail: 실측(팀컬러 34개)으로 고른 값
 
 
-def _card_floor(slot_options: list[tuple[str, list[dict[str, Any]]]]) -> list[tuple[str, list[dict[str, Any]]]]:
+def _card_floor(slot_options: list[tuple[str, list[dict[str, Any]]]], rare_season: bool = False) -> list[tuple[str, list[dict[str, Any]]]]:
     """Each slot's options without the cards hardly any ranker uses there — cheap ones the salary cap would otherwise pick
-    because dropping a 1-ranker card costs almost no score. Cards the user asked for (tags: include, chemistry, season,
-    owned) stay; a slot where no card passes keeps all (팀컬러 랭커가 적은 경우)."""
+    because dropping a 1-ranker card costs almost no score. Cards the user asked for (tags: include, chemistry, owned) stay;
+    a 시즌 단일's own cards need CARD_MIN_RANKERS too (LB에 1명만 쓴 26FSL 아자르), unless `rare_season`;
+    a slot where no card passes keeps all (팀컬러 랭커가 적은 경우)."""
     out, done = [], {}
     for role, options in slot_options:
         if id(options) not in done:  # 같은 역할의 자리들은 후보 목록을 함께 쓴다
             top = max((o["card"]["rankers"] or 0 for o in options), default=0)
             need = max(CARD_MIN_RANKERS, CARD_MIN_SHARE_OF_TOP * top)
-            keep = [o for o in options if (o["card"]["rankers"] or 0) >= need or o["tags"] or o.get("owned")]
+            keep = [o for o in options if (o["card"]["rankers"] or 0) >= (CARD_MIN_RANKERS if "season" in o["tags"] and not rare_season else need)
+                    or o["tags"] - (set() if rare_season else {"season"}) or o.get("owned")]  # fmt: skip
             done[id(options)] = keep if any((o["card"]["rankers"] or 0) >= need for o in keep) else options
         out.append((role, done[id(options)]))
     return out
@@ -483,16 +494,21 @@ def _fits(combo: list[dict[str, Any] | None], limits: dict[str, int], reqs: dict
             and all(sum(1 for c in combo if tag in c["tags"]) >= n for tag, n in reqs.items()))  # fmt: skip
 
 
-def _choose_floored(slot_options, limits: dict[str, int], reqs: dict[str, int], salary_floor: int = 0) -> tuple[list[dict[str, Any] | None], bool]:
+def _choose_floored(slot_options, limits: dict[str, int], reqs: dict[str, int], salary_floor: int = 0) -> tuple[list[dict[str, Any] | None], int]:
     """_choose among the cards rankers actually use there (_card_floor); when that cannot meet the limits or requirements,
-    _choose among all of them. Returns (lineup, whether the floor had to be dropped)."""
-    floored = _card_floor(slot_options)
-    chosen = _choose(floored, limits, reqs, salary_floor)
-    if _fits(chosen, limits, reqs, salary_floor):
-        return chosen, False
-    loose = _choose(slot_options, limits, reqs, salary_floor)
-    better = _fits(loose, limits, reqs, salary_floor) or loose.count(None) < chosen.count(None)  # 한도를 넘어도 빈자리보다는 랭커가 쓴 카드
-    return (loose, True) if better else (chosen, False)
+    first with every card of the 시즌 단일, then among all cards. Returns (lineup, how far the floor was dropped: 0 = not at all,
+    1 = for the season's cards, 2 = for all)."""
+    tries = [(0, _card_floor(slot_options)), (2, slot_options)]
+    if "season" in reqs:
+        tries.insert(1, (1, _card_floor(slot_options, rare_season=True)))
+    done = []
+    for loose, options in tries:
+        chosen = _choose(options, limits, reqs, salary_floor)
+        if _fits(chosen, limits, reqs, salary_floor):
+            return chosen, loose
+        done.append((chosen, loose))
+    # 다 안 맞으면 빈자리가 적은 쪽(한도를 넘어도 빈자리보다는 랭커가 쓴 카드), 그다음 시즌 팀컬러 단계가 높은 쪽 (DR은 6명까지만 된다)
+    return min(done, key=lambda d: (d[0].count(None), -_stage(SEASON_STAGES, sum(1 for c in d[0] if c and "season" in c["tags"]))))
 
 
 def _fill(chosen: list[dict[str, Any] | None], slot_options, overrun: Callable[[Any], float]) -> list[dict[str, Any] | None]:
@@ -720,7 +736,7 @@ def _live_season_card(name, season, wanted, position=None):
         if wanted - {"prices", "coach"}:
             d = player_search.card_preview(card.spid)
             if "stats" in wanted:
-                info.update(stats_grade=d.grade, stats=d.stats, summary=d.summary, positions=d.positions)
+                info.update(stats_grade=d.grade, stats=d.stats, summary=d.summary, positions=d.positions, ovr_by_position=position_ovrs(d.stats))
             if "traits" in wanted:
                 info.update(traits=d.traits, new_traits=[t for t in d.traits if t in NEW_TRAITS])
             if "profile" in wanted:
@@ -753,7 +769,7 @@ def _detail_fields(result, wanted, season):
             if "profile" in wanted:
                 keys.update(PROFILE_KEYS)
             if "stats" in wanted:
-                keys.update(("positions", "stats", "summary"))
+                keys.update(("positions", "ovr_by_position", "stats", "summary"))
             part["card_profiles"] = [{k: v for k, v in c.items() if k in keys} for c in player.get("card_profiles", [])]
         if len(part) > 1:
             players.append(part)
@@ -1015,7 +1031,7 @@ TOOLS: list[dict[str, Any]] = [
                 "team_color": {"type": "string", "description": "팀컬러로 범위 제한. 생략하면 상위 랭커 전체"},
                 "formation": {"type": "string", "description": "포메이션으로 범위 제한. 생략하면 전체 포메이션"},
                 "fields": {"type": "array", "items": {"type": "string", "enum": list(DETAIL_FIELDS)},
-                           "description": "필요한 항목만 선택. 생략·[]는 전체. stats=1강 능력치, usage=랭커 기용, traits=특성, "
+                           "description": "필요한 항목만 선택. 생략·[]는 전체. stats=1강 능력치와 자리마다의 1강 OVR(ovr_by_position), usage=랭커 기용, traits=특성, "
                                           "profile=OVR·급여·신체, prices=강화별 가격, seasons=수집 시즌 목록, history=기용 추이. "
                                           "특정 카드의 능력치·가격은 season도 지정. "
                                           "coach=그 카드에 넥슨 전체 이용자가 많이 단 5·8강 신규특성과 11강 훈련코치 특성(season 필수, 명시할 때만)."},
@@ -1825,6 +1841,7 @@ class Toolbox:
         self._card_ovr_cache: dict[int, int | None] = {}
         self._card_traits_cache: dict[int, list[str] | None] = {}
         self._card_positions_cache: dict[int, dict[str, int] | None] = {}
+        self._position_ovrs_cache: dict[int, dict[str, int]] = {}
         self._price_cache: dict[tuple[int, int], dict[str, Any] | None] = {}
         self._price_loaded_spids: set[int] = set()
         self._season_names_cache: dict[int, str | None] | None = None
@@ -1965,14 +1982,18 @@ class Toolbox:
         return player_search.search_players(**args)
 
     def _season_named(self, text: str) -> tuple[str, Any] | None:
-        """"26FSL 단일" → ("26FSL", its 시즌 단일 team color or None: TOTY-N처럼 시즌 팀컬러가 확인되지 않은 시즌)."""
+        """"26FSL 단일" → ("26FSL", its 시즌 단일 team color or None: 팀컬러 목록을 갱신하기 전의 새 시즌)."""
         code = "".join(re.sub(r"\s*(?:단일\s*(?:팀)?|팀)$", "", text.strip()).split()).casefold()
         for (cls,) in self.conn.execute("SELECT class_name FROM meta_season"):
-            short, _, long_name = cls.partition(" (")
+            short = cls.partition(" (")[0]
             if "".join(short.split()).casefold() == code:
-                return short, next((t for t in self.catalog.entries if t.category == "special"
-                                    and season_matches(t.name, short, long_name.rstrip(")"))), None)  # fmt: skip
+                return short, self._season_color(cls)
         return None
+
+    def _season_color(self, class_name: str):
+        """"WS (Winning Streak)" → its 시즌 단일 team color."""
+        code, _, long_name = class_name.partition(" (")
+        return next((t for t in self.catalog.entries if t.category == "special" and season_matches(t.name, code, long_name.rstrip(")"))), None)
 
     def _lookup_team_color(self, value: str | int):
         """Name / id / alias → TeamColor. "대한민국"처럼 클럽·국가에 같은 이름이 있으면
@@ -1990,7 +2011,7 @@ class Toolbox:
             candidates = self.catalog.find(alias) if alias else []
         if not candidates:  # 시즌 약칭 → 시즌 단일 팀컬러 ("WS" → "WS (Winning Streak)" → Winning Streak)
             if season := self._season_named(text):
-                return season[1]  # 시즌 팀컬러가 없으면 None: 비슷한 이름의 다른 시즌으로 바꾸지 않는다
+                return season[1]  # 아직 목록에 없으면 None: 비슷한 이름의 다른 시즌으로 바꾸지 않는다
         if not candidates:
             # "롬바르디아" → "롬바르디아 FC": 이름 일부가 한 팀컬러 이름에만 들어 있으면 그 팀컬러
             key = "".join(text.split()).casefold()
@@ -2028,7 +2049,7 @@ class Toolbox:
             raise ToolError("team_color가 필요합니다")
         tc = self._lookup_team_color(value)
         if tc is None and (season := self._season_named(str(value))):
-            raise ToolError(f"{season[0]}은(는) 시즌 팀컬러가 확인되지 않은 시즌이라 단일 스쿼드로 짤 수 없음. 다른 시즌으로 바꾸지 말고 그대로 알릴 것")
+            raise ToolError(f"{season[0]}은(는) 아직 팀컬러 목록에 없는 새 시즌이라 단일 스쿼드로 짤 수 없음. 다른 시즌으로 바꾸지 말고 그대로 알릴 것")
         if tc is None:
             hint = self._team_color_candidates(str(value))
             raise ToolError(
@@ -2074,6 +2095,7 @@ class Toolbox:
             self._card_ovr_cache.clear()
             self._card_traits_cache.clear()
             self._card_positions_cache.clear()
+            self._position_ovrs_cache.clear()
             self._price_cache.clear()
             self._price_loaded_spids.clear()
             self._season_names_cache = None
@@ -2111,6 +2133,7 @@ class Toolbox:
             self._card_ovr_cache.clear()
             self._card_traits_cache.clear()
             self._card_positions_cache.clear()
+            self._position_ovrs_cache.clear()
         if len(self._price_cache) > 20_000 or len(self._price_loaded_spids) + len(uniq) > 10_000:
             self._price_cache.clear()
             self._price_loaded_spids.clear()
@@ -2135,13 +2158,15 @@ class Toolbox:
             for sp in chunk:
                 self._card_traits_cache[sp] = None
                 self._card_positions_cache[sp] = None
+                self._position_ovrs_cache[sp] = {}
             marks = ",".join("?" * len(chunk))
             try:
-                for sp, traits_raw, pos_raw in self.conn.execute(
-                    f"SELECT spid, traits, positions FROM card_detail WHERE spid IN ({marks})", chunk
+                for sp, traits_raw, pos_raw, stats_raw in self.conn.execute(
+                    f"SELECT spid, traits, positions, stats FROM card_detail WHERE spid IN ({marks})", chunk
                 ):
                     self._card_traits_cache[sp] = [t for t in json.loads(traits_raw) if t in NEW_TRAITS]
                     self._card_positions_cache[sp] = json.loads(pos_raw) if pos_raw else {}
+                    self._position_ovrs_cache[sp] = position_ovrs(json.loads(stats_raw or "{}"))
             except sqlite3.OperationalError:
                 pass
 
@@ -2265,7 +2290,8 @@ class Toolbox:
 
     def team_color_icons(self) -> dict[str, str]:
         """Team color display name → its icon on the ranking pages (path under the Nexon CDN's externalAssets/common):
-        club crest, special team color icon, or the nation's flag (saved since team_color_flag was added)."""
+        club crest, special team color icon, or the nation's flag (saved since team_color_flag was added).
+        A 시즌 단일 without its own ranking icon gets the full URL of its season's emblem (tcImg in web-ui.js falls back to the card badge)."""
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(ranker_snapshot)")}
         flag_col = "team_color_flag" if "team_color_flag" in cols else "NULL"
         out: dict[str, str] = {}
@@ -2274,7 +2300,7 @@ class Toolbox:
             " WHERE team_color_name IS NOT NULL"
         ):
             found = {t.category: t for t in reversed(self.catalog.find(name))}
-            if boost:
+            if boost and not crest:  # 엠블럼과 함께 있으면 그 랭커의 두 번째 팀컬러 것이다 (WG 이름에 24EP 아이콘)
                 tc, path = found.get("special"), f"teamcolorboost/icon/medium/{boost}.png"
             elif crest:
                 tc, path = found.get("club"), f"crests/light/medium/{crest}.png"
@@ -2284,7 +2310,12 @@ class Toolbox:
                 continue
             if tc:
                 out.setdefault(self._scope_name(tc.id), path)
-        return out
+        emblems = {}
+        for cls, img in self.conn.execute("SELECT class_name, season_img FROM meta_season WHERE season_img IS NOT NULL ORDER BY season_id"):
+            if tc := self._season_color(cls):  # 여러 시즌이 묶인 팀컬러(HEROES 등)는 가장 최근 시즌
+                base, _, file = img.rpartition("/")
+                emblems[self._scope_name(tc.id)] = f"{base}/{file.removesuffix('.png').upper()}_big.png"
+        return emblems | out
 
     def _scope_name(self, team_color_id: int) -> str:
         """Display name that `_scope` resolves back to the same team color."""
@@ -2842,7 +2873,8 @@ class Toolbox:
         if row is None:
             return None
         return {
-            "stats_grade": row["grade"], "positions": json.loads(row["positions"]), "height": row["height"],
+            "stats_grade": row["grade"], "positions": json.loads(row["positions"]),
+            "ovr_by_position": position_ovrs(json.loads(row["stats"])), "height": row["height"],
             "weight": row["weight"], "body_type": row["body_type"], "skill_moves": row["skill_moves"],
             "foot": f"L{row['left_foot']}-R{row['right_foot']}", "reputation": row["reputation"], "birth": row["birth"],
             "traits": json.loads(row["traits"]), "summary": json.loads(row["summary"]), "stats": json.loads(row["stats"]),
@@ -2861,15 +2893,18 @@ class Toolbox:
         return dict(dist)
 
     def _add_bonuses(self, lineup: list[dict[str, Any]], sq: _Squad) -> None:
-        """Each starter's bonus (squad_bonuses) onto its OVR: the squad's team color, and any 시즌 단일 team color 8+ cards share."""
+        """Each starter's bonus (squad_bonuses) onto its OVR: the squad's team color, and every season, club and nation 3+ cards share."""
         picked = [p for p in lineup if p.get("player")]
         ids = [p["card"]["sp_id"] for p in picked]
         teams = [(sq.season_rule, [sq.fits(i) for i in ids])] if sq.fits else []
-        seasons = Counter(i // 1_000_000 for i in ids)
-        if max(seasons.values(), default=0) >= 8 and not sq.season_rule:  # 클럽 팀컬러여도 시즌 단일이 더 높을 수 있다
-            for tc in self.catalog.entries:
-                if tc.category == "special" and (fits := self._team_color_cards(tc)) and sum(map(fits, ids)) >= 8:
-                    teams.append((True, [fits(i) for i in ids]))
+        classes = dict(self.conn.execute("SELECT season_id, class_name FROM meta_season"))
+        color = {s: self._season_color(classes.get(s, "")) or s for s in {i // 1_000_000 for i in ids}}  # 22HR·24HR처럼 여러 시즌이 한 팀컬러이기도 하다
+        colors = [color[i // 1_000_000] for i in ids]
+        teams += [(True, [c == k for c in colors]) for k in set(colors)]
+        marks = ",".join("?" * len(ids))
+        own = {spid: {*_club_keys(clubs), *([("국가", nation)] if nation else [])} for spid, clubs, nation in
+               self.conn.execute(f"SELECT spid, clubs, nation FROM card_detail WHERE spid IN ({marks})", ids)}  # fmt: skip
+        teams += [(False, [k in own.get(i, ()) for i in ids]) for k in set().union(*own.values())]
         grades = [_grade(p["card"]) for p in picked]
         for p, bonus in zip(picked, squad_bonuses(grades, teams)):
             p["bonus"] = bonus
@@ -2883,9 +2918,8 @@ class Toolbox:
         return self._card_positions_cache.get(sp_id) or {}
 
     def _ovr(self, sp_id: int, role: str, grade: int) -> int | None:
-        """The card's OVR in this role at this grade (화면의 FW·MF·DF 평균용): its 1강 OVR at that position, or at its main
-        position when the role isn't one it lists, plus the grade's OVR gain."""
-        # ponytail: 카드가 몇 자리 OVR만 갖고 있어 그 밖의 자리는 주 포지션 OVR로 갈음한다
+        """The card's OVR in this role at this grade: its 1강 OVR at that position (position_ovrs) plus the grade's OVR gain;
+        a card whose stats are not collected counts with its main position's OVR."""
         if not hasattr(self, "_sync_caches"):
             row = self.conn.execute(
                 "SELECT c.ovr, d.positions FROM card c LEFT JOIN card_detail d ON d.spid = c.spid WHERE c.spid = ?",
@@ -2902,10 +2936,20 @@ class Toolbox:
         if sp_id not in self._card_traits_cache or sp_id not in self._card_ovr_cache:
             self._prefetch_cards([sp_id], with_prices=False)
         pos_map = self._card_positions_cache.get(sp_id)
-        base = pos_map.get(POSITION_ALIAS.get(role, role)) if pos_map else None
+        here = POSITION_ALIAS.get(role, role)
+        base = (pos_map or {}).get(here, self._position_ovrs_cache.get(sp_id, {}).get(here))
         if base is None:
             base = self._card_ovr_cache.get(sp_id)
         return None if base is None else base + GRADE_OVR[min(grade, len(GRADE_OVR) - 1)]
+
+    def _off_position(self, sp_id: int, role: str) -> str | None:
+        """"주 포지션 LW보다 28 낮음" when this card loses OFF_POSITION_DROP or more OVR in this role."""
+        listed, here = self._card_positions(sp_id), self._ovr(sp_id, role, 1)
+        if not listed or here is None:
+            return None
+        main = max(listed, key=listed.get)
+        drop = listed[main] - here
+        return f"주 포지션 {main}보다 OVR {drop} 낮음 (ovr에 반영됨)" if drop >= OFF_POSITION_DROP else None
 
     def _salary(self, sp_id: int) -> int | None:
         self._sync_caches()
@@ -3066,12 +3110,12 @@ class Toolbox:
             if not loose and _fits(chosen, sq.limits, sq.reqs, requested_floor):
                 break
         sq.slot_options = options
+        if loose < 2:  # 랭커 사용 수 하한 안에서 맞췄으면 급여·강화 올리기도 그 카드들 안에서
+            sq.slot_options = _card_floor(sq.slot_options, rare_season=loose == 1)
         chosen = self._raise_salary(sq, chosen, knobs)  # 급여 하한: 사용률을 가장 적게 잃는 교체로 급여를 올린다
         if sq.season_rule and not slots and (n := sum("season" in c["tags"] for c in chosen if c)) * 2 <= len(chosen):
             raise ToolError(f"{sq.tc_name} 단일은 짤 수 없음: 랭커가 이 포메이션 자리에 쓴 카드로는 급여·예산 안에서 {len(chosen)}명 중 {n}명까지만 채워짐."
                             " 다른 시즌으로 바꾸지 말고 그대로 알릴 것")  # fmt: skip
-        if not loose:  # 랭커 사용 수 하한 안에서 맞췄으면 강화 올리기도 그 카드들 안에서
-            sq.slot_options = _card_floor(sq.slot_options)
         if budget and spend is not False:  # 예산이 남으면 그대로 두지 않는다
             chosen = self._use_leftover(sq, chosen, knobs, top=moved is None)  # 금액을 말하지 않았으면 구하기 어려운 12·13강은 쓰지 않는다
         invested = None
@@ -3916,7 +3960,7 @@ class Toolbox:
             if spent > cap:
                 problems.append(f"총 급여 {spent} > 상한 {cap}" if kind == "salary" else f"총액 {format_bp(spent)} > 예산 {format_bp(cap)}")
         if (rule := out.get("season_rule")) and not rule["active"]:
-            problems.append(f"{rule['team_color']} 시즌 카드 {rule['players']}명 — 발동 인원 {rule['need']}명 미달")
+            problems.append(f"{rule['team_color']} 시즌 카드 {rule['players']}명 — 최고 단계 {rule['need']}명 미달 (지금 {rule['effect']})")
         if (c := out.get("chemistry")) and not c["active"]:
             problems.append(f"{c['team_color']} 케미 명단 {len(c['players_in_lineup'])}명 — 발동 인원 {c['need']}명 미달")
         problems += [f"'{n}'를 넣어 달라고 했는데 빠짐" for n, got in (out.get("include") or {}).items() if got is None]
@@ -4333,6 +4377,8 @@ class Toolbox:
                     cards = [c for c in cards if all(_cost(c, k) is not None for k in known)] or cards[:1]
                 for card in cards if checking or limits or knobs else cards[:1]:
                     tags = {t for t, ok in (("chem", p.key in members), ("season", season_rule and fits(card["sp_id"]))) if ok} | wanted
+                    if "season" in tags and not wanted and not checking and card["rankers"] < CARD_MIN_RANKERS and self._off_position(card["sp_id"], role):
+                        continue  # 8명을 채우려고 거의 안 쓰인 데다 자리도 안 맞는 카드를 넣지 않는다 (LB 아자르, RB 오언)
                     # 추천 단위는 시즌 카드: 랭커들이 이 자리에 그 카드를 쓴 비율 (신특·체감 같은 메타가 사용 수에 담긴다)
                     o = {"entry": entry, "card": card, "price": _price_bp(card), "salary": card["salary"], "tags": tags,
                          **({"fixed_grade": True} if fixed else {})}
@@ -4444,6 +4490,7 @@ class Toolbox:
                 **({"preferred_stat": c["preferred_stat"]} if "preferred_stat" in c else {}),
                 "role": role, "player": e["name"], "pid": e["pid"], "season": card["season"], "rankers": card["rankers"], "usage_rate": _card_usage(c),
                 "ovr": self._ovr(card["sp_id"], role, _grade(card)),
+                **({"off_position": off} if (off := self._off_position(card["sp_id"], role)) else {}),
                 "rating": round(e["avg_rating_in_match"], 1) if e.get("avg_rating_in_match") is not None else None,
                 "card": {**{k: card[k] for k in ("sp_id", "season", "season_img", "rankers", "most_used_grade",
                                                  "price_at_most_used_grade", "salary", "new_traits", "addable_trait") if k in card},
@@ -4490,8 +4537,8 @@ class Toolbox:
                 "layout": "slots로 준 자리, 아니면 그 포메이션으로 실제 경기한 랭커 스쿼드에서 가장 흔한 역할 구성",
                 "total_price·total_salary": "시세·급여가 수집된 선수만 더한 값. total_price는 새로 살 카드만 (가진 카드 owned는 0)",
                 "total_value": "가진 카드가 있을 때만: 가진 카드의 그 강화 시세까지 더한 스쿼드 전체 시세",
-                "ovr·bonus": "ovr = 그 자리·강화의 OVR에 bonus를 더한 경기 속 OVR. bonus = 선발 +4, 팀컬러(클럽·국가 11명 +4·8명+ +3, "
-                             "시즌 단일 8명+ +3), 강화 팀케미(백금 +5·금 +4·은 +3, 그 등급 이상 8명+)로 모든 능력치에 더해지는 값",
+                "ovr·bonus": "ovr = 그 자리·강화의 OVR에 bonus를 더한 경기 속 OVR. bonus = 선발 +4, 팀컬러(클럽·국가 11명 +4·6명+ +3·3명+ +1, "
+                             "같은 시즌 8명+ +3·6명+ +2·3명+ +1), 강화 팀케미(백금 +5·금 +4·은 +3, 그 등급 이상 8명+)로 모든 능력치에 더해지는 값",
             },
         }
         notes = list(sq.setup_notes)
@@ -4513,9 +4560,9 @@ class Toolbox:
             count = sum(1 for c in chosen if c and "season" in c["tags"])
             least = self._special_need(tc.name)
             out["season_rule"] = {"team_color": tc_name, "players": count, "target": reqs["season"], "need": least,
-                                  "active": count >= least}  # fmt: skip
+                                  "active": count >= least, "effect": f"전체 능력치 +{_stage(SEASON_STAGES, count)}"}  # fmt: skip
             if count < reqs["season"]:
-                notes.append(f"{tc_name} 카드로 {count}명 (발동 인원 {least}명 {'충족' if count >= least else '미달'})")
+                notes.append(f"{tc_name} 카드로 {count}명 (최고 단계 {least}명 {'충족' if count >= least else '미달'}, 지금 전체 능력치 +{_stage(SEASON_STAGES, count)})")
         if assumed := [c["entry"]["name"] for c in chosen if c and c.get("season_assumed")]:
             out["owned_season_assumed"] = {
                 "players": assumed,

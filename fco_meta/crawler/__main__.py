@@ -18,6 +18,8 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
+import httpx
+
 from ..config import load_env
 from ..storage import Storage
 from . import teamcolor_info
@@ -26,7 +28,7 @@ from .jobs import crawl_rankings
 from .models import TeamColor
 from .parser import parse_formation_options, parse_rank_summary, parse_team_color_catalog
 from .query import RankQuery
-from .teamcolors import DEFAULT_CATALOG_PATH, UNLISTED_TEAM_COLORS, WG_TEAM_COLOR, TeamColorCatalog
+from .teamcolors import DEFAULT_CATALOG_PATH, WG_TEAM_COLOR, TeamColorCatalog, unlisted_season_colors
 
 DEFAULT_DB = Path("data/fco_meta.sqlite")
 
@@ -66,7 +68,10 @@ def main(argv: list[str] | None = None) -> int:
             entries = parse_team_color_catalog(shell)
             specials = teamcolor_info.season_colors(client, {t.name for t in entries if t.category == "club"})
             seasons = {i: TeamColor(i, name, "special", i) for i, name in specials}
-            seasons |= {t.id: t for t in (WG_TEAM_COLOR, *UNLISTED_TEAM_COLORS)}
+            seasons[WG_TEAM_COLOR.id] = WG_TEAM_COLOR
+            meta = httpx.get("https://open.api.nexon.com/static/fconline/meta/seasonid.json", timeout=30).json()
+            classes = {int(s["seasonId"]): s["className"] for s in meta}
+            seasons |= {t.id: t for t in unlisted_season_colors(classes, [t.name for t in seasons.values()])}
             catalog = TeamColorCatalog([t for t in entries if t.id not in seasons] + list(seasons.values()))
             catalog.save(args.out)
             print(f"{len(catalog.entries)} team colors → {args.out}")
@@ -75,6 +80,8 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "teamcolor-info":
             entries = teamcolor_info.collect(client, args.out)  # 받는 대로 저장, 다시 실행하면 이어 받음
+            entries = teamcolor_info.with_unlisted(entries, TeamColorCatalog.load().entries)
+            teamcolor_info.save(entries, args.out)
             partial = sum(1 for e in entries if e.get("players_complete") is False)
             print(f"{len(entries)} team colors → {args.out}" + (f" (선수 목록 일부만: {partial}개)" if partial else ""))
             return 0

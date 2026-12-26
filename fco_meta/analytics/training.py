@@ -36,6 +36,8 @@ POSITION_OVR_WEIGHTS: dict[str, dict[str, int]] = {
     "ST": {"골 결정력": 18, "위치 선정": 13, "볼 컨트롤": 10, "슛 파워": 10, "헤더": 10, "반응 속도": 8, "드리블": 7, "몸싸움": 5, "속력": 5, "짧은 패스": 5, "가속력": 4, "중거리 슛": 3, "발리슛": 2},
 }  # fmt: skip
 
+OFF_POSITION_DROP = 5  # 주 포지션보다 OVR이 이만큼 이상 낮은 자리면 챗봇에게 알린다 (랭커 기용의 1.4%뿐)
+
 POSITION_ALIASES: dict[str, str] = {
     "LS": "ST", "RS": "ST",
     "LF": "CF", "RF": "CF",
@@ -60,6 +62,15 @@ def normalize_position(pos: str | None) -> str:
     key = (pos or "ST").strip().upper()
     key = POSITION_ALIASES.get(key, key)
     return key if key in POSITION_OVR_WEIGHTS else "ST"
+
+
+def position_ovrs(stats: dict[str, int]) -> dict[str, int]:
+    """1강 세부 능력치 → 자리마다의 1강 OVR. 넥슨 선수 상세의 포지션별 수치와 같다 (아자르 26FSL: LW 120, LB 92).
+    강화는 모든 자리를 똑같이 올린다."""
+    return {
+        pos: sum(stats[name] * w for name, w in weights.items()) // 100
+        for pos, weights in POSITION_OVR_WEIGHTS.items() if weights.keys() <= stats.keys()
+    }  # fmt: skip
 
 
 def calc_training_ovr(
