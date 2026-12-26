@@ -1258,7 +1258,7 @@ def test_without_a_budget_the_usual_total_is_split_by_the_shares(toolbox, monkey
     total, targets = seen.pop()
     assert total == usual["total_price_bp"] == pytest.approx(11 * next(iter(targets.values()))) and r["total_price_bp"] <= total
     assert "쓰지 말 것" in r["split_from_base"] and r["budget"]["max_total_price"] is None and r["leftover"]["price"] is None  # 말하지 않은 예산은 싣지 않는다
-    assert "not_raised" not in r["budget"]
+    assert "not_raised" not in r["budget"] and "raise_options" not in r["budget"]
     top = []
     monkeypatch.setattr(Toolbox, "_top_grades", lambda self, sq, chosen, knobs: top.append(1) or chosen)
     run(Toolbox(conn), "recommend_squad", args)
@@ -1287,7 +1287,11 @@ def test_leftover_goes_to_slots_below_the_ranker_share_first(toolbox):  # noqa: 
     assert grades({"ST": 90, "GK": 10}, 101) == [10, 9]  # 톱이 먼저 몫(90)을 채우고, 키퍼는 남은 11로
     assert grades({"ST": 90, "GK": 10}, 135) == [10, 10]  # 톱 200·키퍼 40은 몫의 1.5배를 넘는다
     assert grades({"ST": 90, "GK": 10}, 135, {"invest": {"GK"}}) == [10, 11]  # 투자하라고 한 자리는 한도가 없다
-    assert grades({"ST": 90, "GK": 10}, 135, step=toolbox._use_leftover) == [10, 11]  # 그래도 남으면 한도 없이 한 번 더
+    assert grades({"ST": 90, "GK": 10}, 135, step=toolbox._use_leftover) == [10, 10]  # 돈이 남아도 키퍼는 몫의 2배까지
+    assert grades({"ST": 90, "GK": 20}, 135, step=toolbox._use_leftover) == [10, 11]  # 1.5배는 넘고 2배는 안 넘는다
+    assert grades({"ST": 70, "GK": 10}, 500) == [10, 10] and grades({"ST": 70, "GK": 10}, 500, step=toolbox._use_leftover) == [11, 10]  # 다른 자리는 3배까지
+    assert grades({"ST": 60, "GK": 10}, 500, step=toolbox._use_leftover) == [10, 10]
+    assert grades({"ST": 70, "GK": 10}, 44) == [9, 8]  # 몫의 몇 %가 찼는지가 아니라 모자란 금액이 큰 자리부터 (키퍼부터 올리면 톱을 못 올린다)
 
 
 def test_cards_that_do_not_suit_the_slot_share_are_tried_last(toolbox):  # noqa: F811
@@ -1310,6 +1314,104 @@ def test_cards_that_do_not_suit_the_slot_share_are_tried_last(toolbox):  # noqa:
     assert [c["card"]["sp_id"] for c in first[0][1]] == [2] and len(first[1][1]) == 2
 
 
+def test_the_cap_is_lifted_below_the_share_when_a_tenth_is_left_but_never_for_the_keeper(toolbox):  # noqa: F811
+    prices = {1: {8: 12, 9: 40}, 2: {8: 12, 9: 40}, 3: {8: 14, 9: 45}, 4: {8: 300}}  # 다음 강화는 모두 몫(13)의 3배를 넘는다
+    toolbox._price = lambda sp, g: {"grade": g, "price_bp": prices[sp][g]} if g in prices[sp] else None
+    toolbox._ranker_top_grades = lambda: {}
+    toolbox._ovr = lambda sp, role, g: 100 + g
+    cards = {i: _squad_option(i, p) for i, p in prices.items()}
+
+    def grades(budget, *slots, knobs=None):
+        state = _squad_state({"RB": 13, "GK": 13, "ST": 300}, [(role, [cards[i]]) for role, i in slots], budget)
+        return [c["card"]["most_used_grade"] for c in toolbox._use_leftover(state, [cards[i] for _, i in slots], knobs or {})]
+
+    assert grades(350, ("RB", 1), ("ST", 4)) == [9, 8]  # 38 남음 (10% 이상)
+    assert grades(345, ("RB", 1), ("ST", 4)) == [8, 8]  # 33 남음: 살 수는 있어도 10%가 안 된다
+    assert grades(500, ("GK", 2), ("ST", 4)) == [8, 8]  # 키퍼는 잠근다
+    assert grades(500, ("RB", 3), ("ST", 4)) == [8, 8]  # 이미 몫(13)을 채운 자리는 올리지 않는다
+    assert grades(500, ("RB", 1), ("ST", 4), knobs={"save": {"RB"}}) == [8, 8]
+
+
+def test_raise_options_offer_cards_near_the_share_for_lacking_slots(toolbox):  # noqa: F811
+    prices = {1: {8: 10, 11: 20}, 2: {8: 40, 9: 90, 10: 120, 11: 400}, 3: {8: 100}, 4: {8: 95}, 5: {8: 1, 11: 2}, 6: {8: 10}, 7: {8: 100}, 8: {8: 5}}
+    ovr = {1: 100, 2: 110, 3: 90, 4: 105, 5: 100, 6: 120, 7: 105, 8: 80}
+    toolbox._price = lambda sp, g: {"grade": g, "price": str(prices[sp][g]), "price_bp": prices[sp][g]} if g in prices[sp] else None
+    toolbox._ovr = lambda sp, role, g: ovr[sp] + g
+    o = {i: _squad_option(i, p) for i, p in prices.items()}
+    for i, used in enumerate((10, 6, 8, 4, 10, 10, 2, 1), start=1):
+        o[i]["entry"] = {**o[i]["entry"], "rankers": 10}
+        o[i]["card"] = {**o[i]["card"], "rankers": used}
+    slots = [("DM", [o[1], o[2], o[3], o[4], o[6], o[7]]), ("GK", [o[5], o[2]]), ("CB", [o[6]])]
+    targets = {"DM": 100, "GK": 50, "CB": 12}
+
+    def offers(budget, chosen=(1, 5, 6), knobs=None, slots=slots):
+        picked = toolbox._raise_options(_squad_state(targets, slots, budget), [o[i] for i in chosen], knobs or {})
+        return [(i, [(c["entry"]["pid"], c["card"]["most_used_grade"], c["price"]) for c in cards]) for i, cards in picked]
+
+    # 키퍼(1/50)와 몫을 거의 채운 센터백은 빼고. 3은 OVR이 더 낮고 6은 다른 자리에 있다. 많이 쓰는 카드 먼저 두 장, 강화는 몫의 1.5배 안에서 가장 높게
+    assert offers(200) == [(0, [(2, 10, 120), (4, 8, 95)])]
+    assert offers(120) == [(0, [(2, 9, 90), (4, 8, 95)])]  # 남은 돈 99로 살 수 있는 것만
+    pair = [slots[0], ("DM", [o[3], o[8]]), *slots[1:]]
+    assert [i for i, _ in offers(400, (1, 8, 5, 6), slots=pair)] == [1]  # 같은 역할의 두 자리가 다 모자라면 덜 쓰는 카드(8) 자리만
+    locked = _squad_state({"GK": 50}, [("GK", [o[2]])], 500)
+    assert [g["grade"] for g in toolbox._upgrades(locked, [o[2]], 400, None)["GK p2"]["grade_up"]] == [9]  # 남은 돈으로 살 수 있어도 키퍼는 몫의 2배까지만 알린다
+    assert [g["grade"] for g in toolbox._upgrades(_squad_state({"DM": 50}, [("DM", [o[2]])], 500), [o[2]], 400, None)["DM p2"]["grade_up"]] == [9, 10]
+    assert offers(22) == [] and offers(200, knobs={"save": {"DM"}}) == []  # 10%가 안 남았거나 아끼라고 한 자리
+    assert toolbox._raise_options(_squad_state({}, slots, 200), [o[1], o[5], o[6]], {}) == []  # 비율이 없을 때
+    view = toolbox._raise_view(_squad_state(targets, slots, 200), 0, o[1], {**o[2], "price": 120, "card": {**o[2]["card"], "most_used_grade": 10}})
+    assert (view["raise_to"], view["from"], view["to"], view["usage_rate"], view["ovr_change"]) == ("DM:p2:S:10", "p1 S 8강", "p2 S 10강", "50.0% → 30.0%", "+12")
+
+
+def test_raise_to_swaps_only_the_chosen_slot(toolbox, monkeypatch):  # noqa: F811
+    """include로 다시 짜면 같은 역할의 다른 카드가 밀려났다 (첼시 10억: 에시앙 대신 리스 제임스가 빠져 돈이 그대로 남음)."""
+    from fco_meta.chatbot import tools
+    from fco_meta.market.roles import ROLES
+
+    conn, eok = toolbox.conn, 100_000_000
+    conn.execute("DELETE FROM card_price")
+    for (sp,) in conn.execute("SELECT DISTINCT sp_id FROM usage_stats").fetchall():
+        conn.executemany("INSERT INTO card_price (spid, grade, price, fetched_at) VALUES (?, ?, ?, 'x')", [(sp, g, g * eok) for g in range(1, 14)])
+    monkeypatch.setattr(tools, "spend_shares", lambda conn, total, mode: dict.fromkeys(ROLES, 0.1))
+
+    def pick(self, sq, chosen, knobs):
+        """아직 안 쓴 후보가 있는 첫 자리를 그 후보로."""
+        used = {c["entry"]["pid"] for c in chosen}
+        i = next(i for i, (_, options) in enumerate(sq.slot_options) if any(o["entry"]["pid"] not in used for o in options))
+        return [(i, [next(o for o in sq.slot_options[i][1] if o["entry"]["pid"] not in used)])]
+
+    monkeypatch.setattr(Toolbox, "_raise_options", pick)
+    args = {"team_color": "아스널", "formation": "4-2-3-1", "max_total_price": "200억"}
+    first = run(Toolbox(conn), "recommend_squad", args)
+    ((option,),) = first["budget"]["raise_options"]["slots"]
+    r = run(Toolbox(conn), "recommend_squad", {**args, "raise_to": [option["raise_to"]]})
+    before, after = ([s["pid"] for s in x["lineup"]] for x in (first, r))
+    assert sum(a != b for a, b in zip(before, after)) == 1 and r["budget"]["within_budget"]
+    assert r["raised"]["cards"] == [option] and "raise_options" not in r["budget"]  # 남은 돈을 이어서 써도 고른 카드 그대로, 다시 고르게 하지 않는다
+    other = run(Toolbox(conn), "recommend_squad", {**args, "raise_to": ["DM:없는 선수:S:9"]})
+    assert other["raised"]["cards"] == [] and [s["pid"] for s in other["lineup"]] == before
+    assert "raised" not in first
+
+
+def test_st_and_cam_cards_need_a_grade_near_the_slot_share(toolbox):  # noqa: F811
+    """목표 92억인 톱에 펠레 WG(10강 29억, 11강 180억)를 골라 29억에서 멈추던 문제."""
+    prices = {1: {8: 10, 9: 20, 10: 29, 11: 180}, 2: {8: 10, 9: 40, 10: 90, 11: 400}, 3: {8: 20, 9: 50, 10: 110, 11: 500}}
+    toolbox._price = lambda sp, g: {"grade": g, "price_bp": prices[sp][g]} if g in prices[sp] else None
+    gap, near, near2 = (_squad_option(i, p) for i, p in prices.items())
+
+    def first(role, options, knobs=None, n=1):
+        state = _squad_state({role: 92}, [(role, options)] * n, 500)
+        return [o["entry"]["pid"] for o in toolbox._share_options(state, knobs or {})[0][0][1]]
+
+    assert first("ST", [gap, near]) == first("CF", [gap, near]) == first("CAM", [gap, near]) == [2]
+    assert first("CB", [gap, near]) == [1, 2]  # 싼 자리는 남은 돈으로 다음 강화를 살 수 있어 거르지 않는다
+    assert first("ST", [gap, near], {"invest": {"ST"}}) == [1, 2]  # 투자할 자리는 비싸도 된다
+    assert first("ST", [{**gap, "owned": True, "price": 0}, near]) == [1, 2]  # 가진 카드는 그대로
+    cheap = _squad_option(4, {8: 1})
+    prices[4] = {8: 1, 11: 5}
+    assert first("ST", [gap, near, cheap], n=2) == [1, 2]  # 두 자리를 채울 만큼 없으면 예전 조건(너무 싼 카드만 빼기)으로
+    assert first("ST", [gap, near, near2, cheap], n=2) == [2, 3]
+
+
 def test_include_can_fix_a_players_grade(toolbox):  # noqa: F811
     toolbox.conn.executemany(
         "INSERT INTO card_price (spid, grade, price, fetched_at) VALUES (101000011, ?, ?, '2026-09-28T12:00:00+00:00')",
@@ -1321,6 +1423,8 @@ def test_include_can_fix_a_players_grade(toolbox):  # noqa: F811
     r = run(toolbox, "recommend_squad", {**args, "include": "볼란치L:6강"})  # "볼란치L 6카": 그 강화 그대로 (올리지도 내리지도 않음)
     mine = next(s for s in r["lineup"] if s["player"] == "볼란치L")
     assert mine["card"]["most_used_grade"] == 6 and r["include"] == {"볼란치L": "볼란치L"}
+    usual = next(s for s in run(toolbox, "recommend_squad", {"team_color": "아스널", "slots": "DM,DM"})["lineup"] if s["player"] == "볼란치L")["card"]
+    assert "ranker_grade" not in usual and mine["card"]["ranker_grade"] == usual["most_used_grade"] != 6  # 넣은 강화를 랭커들이 가장 많이 쓴 강화로 읽지 않게
 
 
 def test_include_a_player_rankers_did_not_use_there(toolbox):  # noqa: F811
