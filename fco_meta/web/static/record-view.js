@@ -261,15 +261,106 @@ export function mountRecordView(container, deps) {
     if (!scorers.length) return null;
     return el("div", { class: "rec-subbox", "data-section": "scorers" },
       sectionHead("최근 최다 득점자"),
-      el("div", { class: "rec-scorer-chips" },
-        ...scorers.map((s) => el("span", { class: "match-chip" },
-          el("span", { class: "mk", text: s.player }),
-          el("strong", { text: `${s.goals}골` })))));
+      el("ul", { class: "rec-scorer-list" },
+        ...scorers.map((s) => el("li", {},
+          el("span", { class: "nm", text: s.player }),
+          el("span", { class: "dots", ariaHidden: "true" }),
+          el("strong", { class: "gl", text: `${s.goals}골` })))));
   }
 
   function renderRecentMatches(stats) {
     const list = stats.recent_matches || [];
     if (!list.length) return null;
+
+    const parseRate = (v) => (v == null ? null : Number(v));
+    const statBarRow = (label, a, b, { suffix = "", higherBetter = true } = {}) => {
+      if (a == null && b == null) return null;
+      const na = a == null ? 0 : Number(a);
+      const nb = b == null ? 0 : Number(b);
+      const sum = Math.max(na + nb, 0.0001);
+      const pctA = (na / sum) * 100;
+      const pctB = (nb / sum) * 100;
+      const winA = a != null && b != null && (higherBetter ? na > nb : na < nb);
+      const winB = a != null && b != null && (higherBetter ? nb > na : nb < na);
+      const fmt = (v) => (v == null ? "-" : `${Number.isInteger(v) ? v : v.toFixed(1)}${suffix}`);
+      return el("div", { class: "rec-bs-row" },
+        el("strong", { class: "rec-bs-val l" + (winA ? " is-lead" : ""), text: fmt(a) }),
+        el("div", { class: "rec-bs-mid" },
+          el("span", { class: "rec-bs-k", text: label }),
+          el("div", { class: "rec-bs-bars" },
+            el("div", { class: "rec-bs-half l" }, el("i", { class: winA ? "is-lead" : "", style: `width:${Math.min(100, pctA).toFixed(1)}%` })),
+            el("div", { class: "rec-bs-half r" }, el("i", { class: winB ? "is-lead" : "", style: `width:${Math.min(100, pctB).toFixed(1)}%` })))),
+        el("strong", { class: "rec-bs-val r" + (winB ? " is-lead" : ""), text: fmt(b) }));
+    };
+
+    const buildBoxscore = (bs) => {
+      const me = bs?.me;
+      const opp = bs?.opp;
+      const goals = bs?.goals || [];
+      const players = bs?.my_players || [];
+      const wrap = el("div", { class: "rec-boxscore", hidden: true });
+      const blocks = [];
+
+      if (me || opp) {
+        const barRows = [
+          statBarRow("점유율", me?.possession, opp?.possession, { suffix: "%" }),
+          statBarRow("슈팅", me?.shoot, opp?.shoot),
+          statBarRow("유효슈팅", me?.effective_shoot, opp?.effective_shoot),
+          statBarRow("패스 성공률", parseRate(me?.pass_rate), parseRate(opp?.pass_rate), { suffix: "%" }),
+          statBarRow("태클 성공률", parseRate(me?.tackle_rate), parseRate(opp?.tackle_rate), { suffix: "%" }),
+          statBarRow("드리블", me?.dribble, opp?.dribble),
+          statBarRow("코너킥", me?.corner, opp?.corner),
+          statBarRow("파울", me?.foul, opp?.foul, { higherBetter: false }),
+          statBarRow("평균 평점", me?.avg_rating, opp?.avg_rating),
+        ].filter(Boolean);
+        if (barRows.length) blocks.push(el("div", { class: "rec-bs-grid" }, ...barRows));
+      }
+
+      if (goals.length) {
+        blocks.push(
+          el("div", { class: "rec-bs-sec" },
+            el("span", { class: "rec-bs-subhead", text: "득점 타임라인" }),
+            el("div", { class: "rec-bs-goals" },
+              ...goals.map((g) => el("span", { class: `rec-goal-chip ${g.side === "me" ? "is-me" : "is-opp"}` },
+                el("em", { text: g.minute || "골" }),
+                el("strong", { text: g.scorer || (g.side === "me" ? "득점" : "실점") }),
+                g.assist ? el("small", { text: `도움 ${g.assist}` }) : null)))));
+      }
+
+      if (players.length) {
+        const maxRating = Math.max(...players.map((p) => (p.rating != null ? p.rating : -1)));
+        blocks.push(
+          el("div", { class: "rec-bs-sec" },
+            el("span", { class: "rec-bs-subhead", text: "선수별 평점 · 스탯" }),
+            el("div", { class: "rec-bs-players-wrap" },
+              el("table", { class: "rec-bs-players" },
+                el("thead", {}, el("tr", {},
+                  el("th", { text: "포지션" }),
+                  el("th", { text: "선수" }),
+                  el("th", { text: "평점" }),
+                  el("th", { text: "골/도움" }),
+                  el("th", { text: "패스" }),
+                  el("th", { text: "수비" }))),
+                el("tbody", {}, ...players.map((p) => {
+                  const isMom = p.rating != null && maxRating > 0 && p.rating === maxRating;
+                  return el("tr", { class: p.starter ? "" : "is-sub" },
+                    el("td", { class: "pos", text: p.pos || "-" }),
+                    el("td", { class: "nm" },
+                      el("span", { text: p.name || "-" }),
+                      p.grade != null ? el("span", { class: "rec-bs-gr", text: `+${p.grade}` }) : null,
+                      isMom ? el("span", { class: "rec-mom-badge", text: "MOM" }) : null),
+                    el("td", { class: "rt" + (isMom ? " is-mom" : ""), text: p.rating != null ? p.rating.toFixed(1) : "-" }),
+                    el("td", { text: `${p.goal || 0}/${p.assist || 0}` }),
+                    el("td", { text: `${p.pass_success || 0}/${p.pass_try || 0}` }),
+                    el("td", { text: String((p.tackle || 0) + (p.intercept || 0)) }));
+                }))))));
+      }
+
+      if (!blocks.length) blocks.push(el("p", { class: "stat", text: "이 경기의 상세 박스스코어 데이터가 없어요." }));
+      wrap.replaceChildren(...blocks);
+      return wrap;
+    };
+
     return el("div", { class: "rec-subbox", "data-section": "recent_matches" },
       sectionHead(`최근 경기 기록 (${stats.matches}경기 · ${stats.period || ""})`),
       el("div", { class: "rec-match-list" },
@@ -279,12 +370,123 @@ export function mountRecordView(container, deps) {
             ? rankerMenu(m.opponent, `vs ${m.opponent}`, state.mode, "rec-opp-btn")
             : el("span", { class: "stat", text: "상대 정보 없음" });
           const scoreText = (m.score || "-") + (m.shootout ? ` (PK ${m.shootout})` : "");
-          return el("div", { class: `rec-match-row ${resCls}` },
+          const hasBs = Boolean(m.boxscore && (m.boxscore.me || m.boxscore.opp || m.boxscore.my_players?.length || m.boxscore.goals?.length));
+          const chev = hasBs ? el("button", { type: "button", class: "rec-match-chev", ariaExpanded: "false", ariaLabel: "상세 박스스코어 펼치기", text: "▾" }) : null;
+          const row = el("div", { class: `rec-match-row ${resCls}${hasBs ? " has-bs" : ""}` },
             el("span", { class: "rec-res-pill", text: m.result }),
             el("strong", { class: "rec-score", text: scoreText }),
             el("div", { class: "rec-match-opp" }, oppNode),
-            el("span", { class: "rec-match-meta", text: `${m.kind || ""} · ${m.date || ""}` }));
+            el("span", { class: "rec-match-meta", text: `${m.kind || ""} · ${m.date || ""}` }),
+            chev);
+          if (!hasBs) return row;
+
+          const bsEl = buildBoxscore(m.boxscore);
+          const card = el("div", { class: `rec-match-card ${resCls}` }, row, bsEl);
+          const toggle = () => {
+            const open = bsEl.hidden;
+            bsEl.hidden = !open;
+            card.classList.toggle("is-open", open);
+            if (chev) {
+              chev.setAttribute("aria-expanded", String(open));
+              chev.setAttribute("aria-label", open ? "상세 박스스코어 접기" : "상세 박스스코어 펼치기");
+            }
+          };
+          row.addEventListener("click", (ev) => {
+            if (ev.target.closest(".who-wrap, .who-menu, .rec-opp-btn")) return;
+            if (ev.target === chev) return;
+            toggle();
+          });
+          chev?.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            toggle();
+          });
+          return card;
         })));
+  }
+
+  function renderRankerBenchmark(d) {
+    const bm = d.ranker_benchmark;
+    if (!bm) return null;
+    const cur = d.current_tier;
+    const st = d.stats;
+    const parsePct = (s) => {
+      if (s == null) return null;
+      const num = parseFloat(String(s));
+      return Number.isFinite(num) ? num : null;
+    };
+    const pills = [];
+    if (cur?.win_rate_top_pct != null) pills.push(`승률 상위 ${(cur.win_rate_top_pct * 100).toFixed(1)}%`);
+    if (cur?.squad_value_top_pct != null) pills.push(`구단가치 상위 ${(cur.squad_value_top_pct * 100).toFixed(1)}%`);
+
+    const items = [];
+    const pushItem = (label, myVal, avgVal, { fmt, deltaFmt, maxScale, unit = "", higherBetter = true }) => {
+      if (myVal == null || avgVal == null || avgVal === 0) return;
+      const diff = myVal - avgVal;
+      const good = higherBetter ? diff >= 0 : diff <= 0;
+      const scaleMax = maxScale || Math.max(myVal, avgVal) * 1.4 || 1;
+      const myPct = Math.max(4, Math.min(100, (myVal / scaleMax) * 100));
+      const avgPct = Math.max(4, Math.min(100, (avgVal / scaleMax) * 100));
+      items.push(
+        el("div", { class: "rec-bench-row" },
+          el("div", { class: "rec-bench-top" },
+            el("span", { class: "rec-bench-k", text: label }),
+            el("span", { class: "rec-bench-vals" },
+              el("strong", { text: fmt(myVal) }),
+              el("small", { text: `평균 ${fmt(avgVal)}` })),
+            el("span", { class: `rec-bench-delta ${Math.abs(diff) < 0.05 ? "flat" : good ? "pos" : "neg"}`, text: deltaFmt ? deltaFmt(diff) : `${diff > 0 ? "+" : ""}${diff.toFixed(1)}${unit}` })),
+          el("div", { class: "rec-bench-track" },
+            el("i", { class: `rec-bench-fill ${good ? "pos" : "neg"}`, style: `width:${myPct.toFixed(1)}%` }),
+            el("span", { class: "rec-bench-marker", style: `left:${avgPct.toFixed(1)}%`, title: `랭커 평균 ${fmt(avgVal)}` }))));
+    };
+
+    const hasMatches = st && st.matches > 0;
+    if (hasMatches) {
+      const wr = parsePct(st.record?.["승률"]);
+      const passR = parsePct(st.passing?.["패스 성공률"]);
+      const tackleR = parsePct(st.defence?.["태클 성공률"]);
+      const gf = st.goals?.["경기당 득점"];
+      const poss = st.possession_avg;
+      pushItem("최근 승률", wr, bm.avg_win_rate != null ? bm.avg_win_rate * 100 : null, { fmt: (v) => `${v.toFixed(1)}%`, unit: "%p", maxScale: 100 });
+      pushItem("경기당 득점", gf != null ? Number(gf) : null, bm.avg_goals_for, { fmt: (v) => `${v.toFixed(2)}골`, deltaFmt: (d) => `${d > 0 ? "+" : ""}${d.toFixed(2)}골`, maxScale: Math.max(gf || 0, bm.avg_goals_for || 0, 4) * 1.3 });
+      pushItem("평균 점유율", poss != null ? Number(poss) : null, bm.avg_possession, { fmt: (v) => `${v.toFixed(1)}%`, unit: "%p", maxScale: 100 });
+      pushItem("패스 성공률", passR, bm.avg_pass_rate, { fmt: (v) => `${v.toFixed(1)}%`, unit: "%p", maxScale: 100 });
+      pushItem("태클 성공률", tackleR, bm.avg_tackle_rate, { fmt: (v) => `${v.toFixed(1)}%`, unit: "%p", maxScale: 100 });
+    }
+    if (!hasMatches && cur?.win_rate != null && bm.avg_win_rate != null) {
+      pushItem("시즌 승률", Number(cur.win_rate) * 100, Number(bm.avg_win_rate) * 100, { fmt: (v) => `${v.toFixed(1)}%`, unit: "%p", maxScale: 100 });
+    }
+    const svNum = (v) => {
+      if (v == null) return null;
+      if (typeof v === "number") return v;
+      const s = String(v);
+      let total = 0;
+      const mJo = s.match(/([\d,]+)\s*조/);
+      const mEok = s.match(/([\d,]+)\s*억/);
+      if (mJo) total += Number(mJo[1].replace(/,/g, "")) * 1e12;
+      if (mEok) total += Number(mEok[1].replace(/,/g, "")) * 1e8;
+      return total > 0 ? total : null;
+    };
+    const mySv = svNum(cur?.squad_value);
+    if (mySv && bm.avg_squad_value) {
+      pushItem("구단가치", mySv / 1e8, bm.avg_squad_value / 1e8, {
+        fmt: (v) => (v >= 10000 ? `${(v / 10000).toFixed(1)}조` : `${Math.round(v).toLocaleString()}억`),
+        deltaFmt: (dv) => `${dv > 0 ? "+" : ""}${Math.round(dv).toLocaleString()}억`,
+      });
+    }
+
+    if (!items.length && !pills.length) return null;
+    const modeLabel = d.mode === "manager" ? "감독모드" : "공식경기";
+    const subBits = [
+      bm.covered ? `${modeLabel} TOP ${bm.covered.toLocaleString()}` : modeLabel,
+      bm.match_sample ? `경기 표본 ${bm.match_sample.toLocaleString()}건` : null,
+    ].filter(Boolean).join(" · ");
+
+    return el("div", { class: "rec-subbox rec-bench-box", "data-section": "ranker_benchmark" },
+      el("div", { class: "rec-bench-head" },
+        sectionHead("TOP 10,000 랭커 평균 대비 내 위치"),
+        el("span", { class: "stat", text: subBits })),
+      pills.length ? el("div", { class: "rec-bench-pills" }, ...pills.map((t) => el("span", { class: "rec-bench-pill", text: t }))) : null,
+      items.length ? el("div", { class: "rec-bench-list" }, ...items) : null);
   }
 
   function renderCoachData(content, d, mode, { highlight = null } = {}) {
@@ -368,6 +570,9 @@ export function mountRecordView(container, deps) {
 
     const spk = renderSparkline(d.history_30d);
     if (spk) out.push(spk);
+
+    const benchBox = renderRankerBenchmark(d);
+    if (benchBox) out.push(benchBox);
 
     if (d.season_history?.length) {
       out.push(el("div", { class: "season-badges" },

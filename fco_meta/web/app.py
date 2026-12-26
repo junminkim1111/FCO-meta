@@ -37,13 +37,16 @@ from fastapi.testclient import TestClient
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field
 
+from .. import official
 from ..analytics import (
     ALL_RANKERS,
     DEFAULT_SHOP_CATALOG,
     DEFAULT_SHOP_PROBABILITIES,
     card_training_info,
+    market_price_movers,
     position_picks,
     query_shop_efficiency,
+    ranker_benchmarks,
     ranker_profile,
     search_cards_for_tools,
     search_rankers,
@@ -51,6 +54,7 @@ from ..analytics import (
     upgrade_card_detail,
     upgrade_top,
 )
+from ..chatbot import player_search as dc_player_search
 from ..analytics.rankers import SQUAD_VALUE_BAND_MAP
 from ..chatbot.llm import BUBBLE_END, LUNA_MODEL, RESET, Cancelled, Recheck, ResearchStep, Thought, ToolCall, ToolResult, describe_error
 from ..chatbot.router import (
@@ -78,6 +82,7 @@ from .squad_maker import (
     apply_squad_edit,
     build_squad_from_screenshot,
     card_other_seasons,
+    card_ranker_stats,
     enrich_cards as enrich_squad_cards,
     ensure_edit_cards_cached,
     format_attached_for_squad_maker,
@@ -1053,7 +1058,7 @@ def _coach_for_model(payload: dict[str, Any], focus_section: str | None = None) 
             "defence": stats.get("defence"),
             "etc": stats.get("etc"),
             "top_scorers": stats.get("top_scorers"),
-            "recent_matches": (stats.get("recent_matches") or [])[:10],
+            "recent_matches": [{k: v for k, v in m.items() if k != "boxscore"} for m in (stats.get("recent_matches") or [])[:10]],
             "how_to_read": stats.get("how_to_read"),
         }
     out: dict[str, Any] = {
@@ -1162,6 +1167,20 @@ class CustomPromptRequest(BaseModel):
     squad_maker: bool = True
 
 
+class CoachNicknameRequest(BaseModel):
+    nickname: str = Field(default="", max_length=40)
+
+
+class CustomTeamRequest(BaseModel):
+    title: str = Field(default="스쿼드메이커 스쿼드", max_length=60)
+    formation: str | None = Field(default=None, max_length=24)
+    mode: RankingMode = "official"
+    team_color: str | None = Field(default=None, max_length=80)
+    slots: list[dict[str, Any]] = Field(min_length=1, max_length=15)
+    totals: dict[str, Any] | None = None
+    session_id: str | None = Field(default=None, max_length=64)
+
+
 class ChatRequest(BaseModel):
     visible_squad: str | None = Field(default=None, max_length=64)
     view_context: ViewContext | None = None
@@ -1234,6 +1253,10 @@ def create_app(
     briefing_lock = threading.Lock()
     briefing_retry_after: dict[str, float] = {}
     briefing_inflight: dict[str, threading.Event] = {}
+    review_cache: OrderedDict[tuple[int, str], tuple[float, dict[str, Any]]] = OrderedDict()
+    review_lock = threading.Lock()
+    review_inflight: dict[tuple[int, str], threading.Event] = {}
+    review_limit = HourlyLimit(30)
     sessions: OrderedDict[str, _Session] = OrderedDict()
     sm_sessions: OrderedDict[str, _Session] = OrderedDict()
     live_search_limit = HourlyLimit(120)
@@ -1310,6 +1333,26 @@ def create_app(
             return None
         cp = _read_custom_prompt(request)
         return cp["text"] if cp["text"] and cp[scope] else None
+
+    def _normalize_coach_nickname(raw: str | None) -> str:
+        s = (raw or "").strip().lstrip("@").strip()
+        if any(ord(c) < 32 or ord(c) == 127 for c in s):
+            raise ValueError("구단주명에 사용할 수 없는 문자가 포함되어 있어요.")
+        if len(s) > 30:
+            raise ValueError("구단주명은 30자 이하로 입력해 주세요.")
+        return s
+
+    def _read_coach_nickname(request: Request) -> str:
+        tok = _bearer_token(request)
+        if not (tok and beta.user(tok)):
+            return ""
+        raw = beta.metadata(tok).get("fclm_coach_nickname")
+        if not isinstance(raw, str):
+            return ""
+        try:
+            return _normalize_coach_nickname(raw)
+        except ValueError:
+            return ""
 
     def from_admin(request: Request) -> bool:
         """관리자 계정(user_roles에 admin)으로 로그인한 요청인지."""
@@ -1505,7 +1548,36 @@ def create_app(
             raise HTTPException(status_code=401, detail="로그인이 필요해요.")
         restore_counts()
         admin = kid == "admin"
-        return {"admin": admin, "plan": "admin" if admin else "free", "per_day": beta.per_day, "questions_left": None if admin else max(0, beta.per_day - limit.used(kid))}
+        return {
+            "admin": admin,
+            "plan": "admin" if admin else "free",
+            "per_day": beta.per_day,
+            "questions_left": None if admin else max(0, beta.per_day - limit.used(kid)),
+            "coach_nickname": _read_coach_nickname(request),
+        }
+
+    @app.get("/api/account/coach-nickname")
+    def get_coach_nickname(request: Request) -> dict[str, Any]:
+        if account(request) is None:
+            raise HTTPException(status_code=401, detail="로그인이 필요해요.")
+        return {"coach_nickname": _read_coach_nickname(request)}
+
+    @app.put("/api/account/coach-nickname")
+    def put_coach_nickname(req: CoachNicknameRequest, request: Request) -> dict[str, Any]:
+        tok = _bearer_token(request)
+        acct = beta.user(tok) if tok else None
+        if not (tok and acct):
+            raise HTTPException(status_code=401, detail="로그인이 필요해요.")
+        try:
+            nick = _normalize_coach_nickname(req.nickname)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        try:
+            beta.update_metadata(tok, {"fclm_coach_nickname": nick or None})
+        except Exception as exc:
+            log.warning("failed updating coach nickname metadata: %s", exc)
+            raise HTTPException(status_code=502, detail="구단주명을 저장하지 못했어요. 잠시 후 다시 시도해 주세요.") from None
+        return {"ok": True, "coach_nickname": nick}
 
     @app.get("/api/account/custom-prompt")
     def get_custom_prompt(request: Request) -> dict[str, Any]:
@@ -1757,6 +1829,111 @@ def create_app(
             lambda: tier_cutlines(conn, mode=db_mode, team_color_id=tc_id, formation=fm, squad_value_min=lo, squad_value_max=hi),
         )
 
+    def _build_rising_players(trends: dict[str, Any], mode: str) -> list[dict[str, Any]]:
+        raw = (trends.get("rising") or [])[:3]
+        if not raw:
+            return []
+        db_mode = MODES.get(mode, "1vs1")
+        as_of = trends.get("data_as_of")
+        out: list[dict[str, Any]] = []
+        for item in raw:
+            sp_id = item.get("sp_id")
+            if sp_id is None:
+                continue
+            sp_i = int(sp_id)
+            pid = sp_i % 1_000_000
+            season_short = _short_season(item.get("season"))
+            season_img = None
+            grade = 8
+            price_bp: int | None = None
+            try:
+                c_row = conn.execute(
+                    "SELECT c.pid, COALESCE(c.season_code, s.class_name), s.season_img"
+                    " FROM card c LEFT JOIN meta_season s ON s.season_id = c.season_id WHERE c.spid = ?",
+                    (sp_i,),
+                ).fetchone()
+                if c_row:
+                    pid = int(c_row[0])
+                    if c_row[1]:
+                        season_short = _short_season(c_row[1])
+                    season_img = c_row[2]
+                else:
+                    s_row = conn.execute(
+                        "SELECT class_name, season_img FROM meta_season WHERE season_id = ?",
+                        (sp_i // 1_000_000,),
+                    ).fetchone()
+                    if s_row:
+                        if not season_short and s_row[0]:
+                            season_short = _short_season(s_row[0])
+                        season_img = s_row[1]
+            except sqlite3.OperationalError:
+                pass
+            if as_of:
+                try:
+                    gd_rows = conn.execute(
+                        "SELECT grade_dist FROM usage_stats"
+                        " WHERE data_as_of = ? AND mode = ? AND team_color_id = 0 AND formation = '*' AND strict = 0 AND sp_id = ?",
+                        (as_of, db_mode, sp_i),
+                    ).fetchall()
+                    g_counts: dict[int, int] = {}
+                    for (gd_raw,) in gd_rows:
+                        if not gd_raw:
+                            continue
+                        for gk, gv in json.loads(gd_raw).items():
+                            gi = int(gk)
+                            g_counts[gi] = g_counts.get(gi, 0) + int(gv)
+                    if g_counts:
+                        grade = max(g_counts, key=g_counts.get)
+                except (sqlite3.OperationalError, ValueError, TypeError):
+                    pass
+            try:
+                p_row = conn.execute(
+                    "SELECT grade, price FROM card_price_latest WHERE spid = ? AND grade = ? AND price > 0",
+                    (sp_i, grade),
+                ).fetchone()
+                if not p_row and grade != 8:
+                    p_row = conn.execute(
+                        "SELECT grade, price FROM card_price_latest WHERE spid = ? AND grade = 8 AND price > 0",
+                        (sp_i,),
+                    ).fetchone()
+                if not p_row:
+                    p_row = conn.execute(
+                        "SELECT grade, price FROM card_price_latest WHERE spid = ? AND price > 0 ORDER BY grade DESC LIMIT 1",
+                        (sp_i,),
+                    ).fetchone()
+                if p_row:
+                    price_bp = int(p_row[1])
+            except sqlite3.OperationalError:
+                pass
+            out.append({
+                "sp_id": sp_i,
+                "pid": pid,
+                "player": item.get("player"),
+                "season": season_short,
+                "season_img": season_img,
+                "main_role": item.get("main_role"),
+                "usage_rate": item.get("usage_rate"),
+                "previous_usage_rate": item.get("previous_usage_rate"),
+                "change": item.get("change"),
+                "grade": grade,
+                "price_bp": price_bp,
+                "price": format_bp(price_bp) if price_bp is not None else None,
+            })
+        return out
+
+    def _attach_rising_players(payload: dict[str, Any], trends: dict[str, Any], mode: str) -> dict[str, Any]:
+        as_of = trends.get("data_as_of")
+        rising = (
+            cached_query(
+                "meta_rising_players",
+                {"mode": mode, "as_of": as_of},
+                lambda: _build_rising_players(trends, mode),
+            )
+            if as_of
+            else []
+        )
+        return {**payload, "rising_players": rising}
+
     @app.get("/api/meta-briefing")
     def api_meta_briefing(mode: RankingMode = Query(default="official")) -> dict[str, Any]:
         """홈 화면 오늘의 메타 3줄 브리핑 (스냅샷 기준 메모리+디스크 캐시)."""
@@ -1771,6 +1948,7 @@ def create_app(
                 "source": "rules",
                 "generated_at": None,
                 "lines": [],
+                "rising_players": [],
             }
         cache_key = f"{mode}:{data_as_of}"
         want_llm = backend == "llm" and (_deepseek_ready() or _luna_ready())
@@ -1780,7 +1958,7 @@ def create_app(
             with briefing_lock:
                 cached = briefings.get(cache_key)
                 if cached and (cached.get("source") == "llm" or not want_llm or now < briefing_retry_after.get(cache_key, 0.0)):
-                    return cached
+                    return _attach_rising_players(cached, trends, mode)
                 inflight = briefing_inflight.get(cache_key)
                 if inflight is None:
                     wait_event = threading.Event()
@@ -1815,16 +1993,25 @@ def create_app(
                         briefing_retry_after[cache_key] = time.monotonic() + 600.0
                     existing = briefings.get(cache_key)
                     if existing and existing.get("source") == "llm":
-                        return existing
+                        return _attach_rising_players(existing, trends, mode)
                     briefings[cache_key] = payload
                     if not want_llm:
                         _write_briefing_disk_cache(briefing_cache_path, briefings)
-            return payload
+            return _attach_rising_players(payload, trends, mode)
         finally:
             with briefing_lock:
                 briefing_inflight.pop(cache_key, None)
                 if wait_event is not None:
                     wait_event.set()
+
+    @app.get("/api/market-movers")
+    def api_market_movers(limit: int = Query(default=5, ge=1, le=10)) -> dict[str, Any]:
+        """최근 7일 내 직전 스냅샷 대비 급등·급락 카드."""
+        return cached_query(
+            "api_market_movers",
+            {"limit": limit},
+            lambda: market_price_movers(conn, limit=limit),
+        )
 
     def _season_imgs(sp_ids: list[int]) -> dict[int, str]:
         sids = sorted({sp // 1_000_000 for sp in sp_ids})
@@ -1999,9 +2186,18 @@ def create_app(
                     int(p["spId"])
                     for _, d in details
                     for i in d.get("matchInfo") or []
-                    if i.get("ouid") == ouid
                     for p in i.get("player") or []
+                    if i.get("ouid") == ouid and p.get("spId") is not None
                 }
+                for _, d in details:
+                    for i in d.get("matchInfo") or []:
+                        for s in i.get("shootDetail") or []:
+                            if s.get("result") != 3:
+                                continue
+                            for k in ("spId", "assistSpId", "assistSpI"):
+                                sv = s.get(k)
+                                if isinstance(sv, (int, float)) and int(sv) > 0:
+                                    sp_ids.add(int(sv))
                 with lock:
                     names = player_names(conn, sorted(sp_ids))
                     stats = summarize(ouid, details, names, mode=mode, recent_limit=15)
@@ -2052,6 +2248,11 @@ def create_app(
         with lock:
             if not live_squad:
                 live_squad = _db_ranker_squad_view(rp)
+        benchmark = cached_query(
+            "ranker_benchmarks",
+            {"mode": db_mode},
+            lambda: ranker_benchmarks(conn, mode=db_mode),
+        )
 
         cur = (rp or {}).get("current")
         max_tier = max_div_all.get(mode)
@@ -2083,6 +2284,7 @@ def create_app(
                 "win_rate_top_pct": cur.get("win_rate_top_pct"),
                 "squad_value": cur.get("squad_value"),
                 "squad_value_top_pct": cur.get("squad_value_top_pct"),
+                "elo_top_pct": cur.get("elo_top_pct"),
                 "formation": cur.get("formation"),
                 "team_color": cur.get("team_color"),
             } if cur else None,
@@ -2091,6 +2293,7 @@ def create_app(
             "history_30d": (rp or {}).get("history_30d") or [],
             "summary_30d": (rp or {}).get("summary_30d") or {},
             "season_history": (rp or {}).get("season_history") or [],
+            "ranker_benchmark": benchmark,
             "stats": stats,
             "squad": live_squad,
             "note": note,
@@ -2608,6 +2811,33 @@ def create_app(
         session.screenshot_state = None
         return {"session_id": session_id, **team.to_json(), "view": attached_view(team)}
 
+    @app.post("/api/team/custom")
+    def attach_custom_team(req: CustomTeamRequest) -> dict[str, Any]:
+        clean_title = (req.title or "스쿼드메이커 스쿼드").strip() or "스쿼드메이커 스쿼드"
+        with lock:
+            team_obj = _team_from_squad_state(
+                {
+                    "formation": req.formation,
+                    "slots": req.slots,
+                    "totals": req.totals or {},
+                    "team_color": req.team_color,
+                },
+                req.mode,
+                nickname=clean_title,
+                source="스쿼드메이커",
+                conn=conn,
+            )
+        if not team_obj.lineup:
+            raise HTTPException(status_code=400, detail="경기장에 선수를 1명 이상 배치해 주세요.")
+        sid = req.session_id or uuid.uuid4().hex
+        session = session_for(sid)
+        session.team = session.attached = team_obj
+        session.screenshot_state = None
+        view = attached_view(team_obj)
+        if view:
+            session.views[view["ref"]] = view
+        return {"session_id": sid, **team_obj.to_json(), "view": view}
+
     @app.delete("/api/team")
     def detach_team(
         request: Request,
@@ -2708,6 +2938,155 @@ def create_app(
         if out is None:
             raise HTTPException(status_code=404, detail="선수 카드 정보를 찾지 못했어요.")
         return out
+
+    @app.get("/api/squad-maker/card/{spid}/meta")
+    def api_squad_maker_card_meta(
+        spid: int,
+        position: str | None = Query(default=None, max_length=10),
+    ) -> dict[str, Any]:
+        """선수 카드 메타: 8강·11강 인기 특성(아이콘 포함) + TOP 10,000 ranker_stats 간략 요약."""
+        with lock:
+            pos_clean = (position or "").strip().upper() or None
+            if not pos_clean:
+                try:
+                    r = conn.execute("SELECT main_position FROM card WHERE spid = ?", (spid,)).fetchone()
+                    if r and r[0]:
+                        pos_clean = str(r[0]).strip().upper()
+                except sqlite3.OperationalError:
+                    pos_clean = None
+            stats = card_ranker_stats(conn, spid, main_position=pos_clean)
+
+        norm_pos = official._normalize_coach_position(pos_clean)
+        trait_8: list[dict[str, Any]] = []
+        trait_11: list[dict[str, Any]] = []
+        traits_updated: str | None = None
+        traits_note: str | None = None
+        try:
+            tr = official.coach_traits_detail(norm_pos, spid)
+            trait_8 = tr.get("trait_8") or []
+            trait_11 = tr.get("trait_11") or []
+            traits_updated = tr.get("updated")
+        except Exception as exc:
+            log.info("card meta coach traits unavailable for %s/%s: %s", spid, norm_pos, exc)
+            traits_note = "데이터센터 특성 집계 정보가 없어요."
+        return {
+            "spid": spid,
+            "position": norm_pos,
+            "trait_8": trait_8,
+            "trait_11": trait_11,
+            "traits_updated": traits_updated,
+            "traits_note": traits_note,
+            "ranker_stats": stats,
+        }
+
+    @app.get("/api/squad-maker/card/{spid}/reviews")
+    def api_squad_maker_card_reviews(spid: int, request: Request) -> dict[str, Any]:
+        """선수 카드 인벤 유저 후기를 DeepSeek Eco(생각 끔)로 3줄 이내 요약 (로그인 필수)."""
+        if not logged_in(request):
+            raise HTTPException(status_code=401, detail="선수 후기 요약은 로그인하면 쓸 수 있어요.")
+
+        ttl_sec = 12 * 3600
+        cache_key = (spid, "v4")
+        wait_event: threading.Event | None = None
+        while True:
+            now = time.monotonic()
+            with review_lock:
+                cached = review_cache.get(cache_key)
+                if cached and cached[0] > now:
+                    review_cache.move_to_end(cache_key)
+                    return cached[1]
+                inflight = review_inflight.get(cache_key)
+                if inflight is None:
+                    wait_event = threading.Event()
+                    review_inflight[cache_key] = wait_event
+                    break
+            inflight.wait(timeout=20.0)
+
+        try:
+            ident = member_id(request) or _visitor(request)
+            if not from_admin(request) and not review_limit.check(ident):
+                raise HTTPException(status_code=429, detail="후기 요약 요청이 잠시 많았어요. 조금 뒤에 다시 열어 주세요.")
+
+            with lock:
+                card_label = str(spid)
+                try:
+                    row = conn.execute(
+                        "SELECT c.name, COALESCE(c.season_code, s.class_name) FROM card c"
+                        " LEFT JOIN meta_season s ON s.season_id = c.season_id WHERE c.spid = ?",
+                        (spid,),
+                    ).fetchone()
+                    if row and row[0]:
+                        ss = _short_season(row[1])
+                        card_label = f"{ss} {row[0]}".strip()
+                    else:
+                        sp_row = conn.execute("SELECT name FROM meta_spid WHERE sp_id = ?", (spid,)).fetchone()
+                        if sp_row and sp_row[0]:
+                            card_label = str(sp_row[0])
+                except sqlite3.OperationalError:
+                    pass
+
+            try:
+                inv = dc_player_search.inven_reviews(spid, limit=20)
+            except Exception as exc:
+                log.warning("inven_reviews failed for %s: %s", spid, exc)
+                return {
+                    "spid": spid,
+                    "total": 0,
+                    "used": 0,
+                    "source": dc_player_search.INVEN_PAGE.format(spid),
+                    "lines": [],
+                    "note": "유저 후기를 불러오지 못했어요. 잠시 후 다시 시도해 주세요.",
+                }
+
+            reviews = inv.get("reviews") or []
+            source = inv.get("source") or dc_player_search.INVEN_PAGE.format(spid)
+            total = int(inv.get("total") or 0)
+            if not reviews:
+                result = {
+                    "spid": spid,
+                    "total": 0,
+                    "used": 0,
+                    "source": source,
+                    "lines": [],
+                    "note": "등록된 유저 후기가 아직 없어요.",
+                }
+                with review_lock:
+                    review_cache[cache_key] = (time.monotonic() + ttl_sec, result)
+                    review_cache.move_to_end(cache_key)
+                    while len(review_cache) > 500:
+                        review_cache.popitem(last=False)
+                return result
+
+            lines = _summarize_card_reviews(card_label, reviews) if backend == "llm" else None
+            if not lines:
+                return {
+                    "spid": spid,
+                    "total": total,
+                    "used": len(reviews),
+                    "source": source,
+                    "lines": [],
+                    "note": "지금은 AI 후기 요약을 불러올 수 없어요. 잠시 후 다시 시도해 주세요.",
+                }
+
+            result = {
+                "spid": spid,
+                "total": total,
+                "used": len(reviews),
+                "source": source,
+                "lines": lines,
+                "model": "DeepSeek Eco",
+            }
+            with review_lock:
+                review_cache[cache_key] = (time.monotonic() + ttl_sec, result)
+                review_cache.move_to_end(cache_key)
+                while len(review_cache) > 500:
+                    review_cache.popitem(last=False)
+            return result
+        finally:
+            with review_lock:
+                review_inflight.pop(cache_key, None)
+                if wait_event is not None:
+                    wait_event.set()
 
     @app.get("/api/squad-maker/seasons/{spid}")
     def api_squad_maker_seasons(spid: int) -> list[dict[str, Any]]:
@@ -4400,48 +4779,171 @@ def _llm_meta_briefing(trends: dict[str, Any], mode: str) -> list[dict[str, Any]
         return None
 
 
+def _summarize_card_reviews(card_label: str, reviews: list[dict[str, Any]]) -> list[str] | None:
+    """Summarize Inven card reviews into at most 3 short Korean lines via DeepSeek Eco (thinking off)."""
+    if not _deepseek_ready() or not reviews:
+        return None
+    snippets = [
+        f"- ({r.get('date') or ''}) {str(r.get('text') or '').strip()[:260]}"
+        for r in reviews[:20]
+        if str(r.get("text") or "").strip()
+    ]
+    if not snippets:
+        return None
+    system = (
+        "너는 FC 온라인 선수 카드 유저 후기 요약 에디터다. 제공된 커뮤니티 후기 원문만 근거로 "
+        "이 카드의 핵심 장단점과 체감 평가를 3줄 이내로 요약하라.\n"
+        "- 원문에 없는 스탯·가격·사실을 절대 지어내지 마라.\n"
+        "- 각 줄은 1문장(20~65자), 자연스러운 해요체.\n"
+        "- 각 줄에서 핵심이 되는 짧은 키워드(단어·2~6자 표현, 예: 체감, 침투, 결정력, 약발, 몸싸움) 1~2개만 골라 감싸라. 문장이나 긴 구절 전체를 감싸지 마라.\n"
+        "- 그 키워드가 긍정적 평가면 <pos>키워드</pos>, 부정적 평가면 <neg>키워드</neg>로 감싸라.\n"
+        "- 반드시 JSON 객체 {\"lines\": [\"...\", \"...\"]} (1~3개 문자열)만 출력하라."
+    )
+    user_text = f"선수 카드: {card_label}\n후기 원문:\n" + "\n".join(snippets)
+    body = {
+        "model": DEEPSEEK_MODEL,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user_text},
+        ],
+        "temperature": 0.2,
+        "response_format": {"type": "json_object"},
+        "reasoning": {"enabled": False},
+    }
+    headers = {"Authorization": f"Bearer {os.environ.get('OPENGATEWAY_API_KEY') or ''}"}
+    try:
+        res = _http().post(f"{DEEPSEEK_BASE_URL}/chat/completions", headers=headers, json=body, timeout=15.0)
+        res.raise_for_status()
+        content = res.json()["choices"][0]["message"]["content"].strip()
+        if content.startswith("```"):
+            content = content.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
+        parsed = json.loads(content)
+        raw_lines = parsed.get("lines") if isinstance(parsed, dict) else None
+        if not isinstance(raw_lines, list):
+            return None
+        lines: list[str] = []
+        tag_re = re.compile(r"<(pos|neg)>([^<>]+)</\1>")
+        stray_tag_re = re.compile(r"</?(?:pos|neg)(?:>|$)")
+        for ln in raw_lines:
+            clean = " ".join(str(ln or "").split()).strip(" \"'-•·")
+            if clean:
+                clean = clean[:160]
+                placeholders: list[str] = []
+
+                def _keep_pair(m: re.Match[str]) -> str:
+                    idx = len(placeholders)
+                    placeholders.append(m.group(0))
+                    return f"\x00TAG{idx}\x00"
+
+                clean = tag_re.sub(_keep_pair, clean)
+                clean = stray_tag_re.sub("", clean)
+                for idx, original in enumerate(placeholders):
+                    clean = clean.replace(f"\x00TAG{idx}\x00", original)
+                if clean.count("**") % 2 == 1:
+                    clean = clean.replace("**", "", 1) if clean.count("**") == 1 else clean.rsplit("**", 1)[0] + clean.rsplit("**", 1)[1]
+                lines.append(clean)
+            if len(lines) >= 3:
+                break
+        return lines or None
+    except Exception as exc:
+        log.warning("card review summary failed for %s: %s", card_label, exc)
+        return None
+
+
 _DATA_URL_RE = re.compile(r"^data:image/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=\s]+)$")
 
 
-def _team_from_screenshot_state(state: dict[str, Any], mode: str) -> Team:
+def _team_from_squad_state(
+    state: dict[str, Any],
+    mode: str,
+    *,
+    nickname: str = "스크린샷 스쿼드",
+    source: str = "스크린샷 인식",
+    conn: sqlite3.Connection | None = None,
+) -> Team:
     lineup: list[dict[str, Any]] = []
     total_sal = 0
     total_bp = 0
     unpriced = 0
+    missing_ids: list[tuple[int, int]] = []
     for s in state.get("slots") or ():
         p = s.get("player")
         if not isinstance(p, dict) or p.get("sp_id") is None:
             continue
+        sp_id = int(p["sp_id"])
+        grade = max(1, int(p.get("grade") or 8))
         sal = p.get("salary")
         bp = p.get("price_bp")
-        if sal is not None:
-            total_sal += int(sal)
-        if bp is not None and int(bp) > 0:
-            total_bp += int(bp)
-        else:
-            unpriced += 1
+        season_img = p.get("season_img")
+        if conn is not None and (sal is None or bp is None or not season_img):
+            missing_ids.append((sp_id, grade))
         lineup.append({
             "role": str(s.get("slot") or p.get("position") or "ST").upper(),
             "code": int(s.get("code") if s.get("code") is not None else p.get("code") or 25),
-            "sp_id": int(p["sp_id"]),
+            "sp_id": sp_id,
             "player": str(p.get("name") or ""),
             "season": str(p.get("season") or ""),
-            "season_img": p.get("season_img"),
-            "grade": int(p.get("grade") or 8),
+            "season_img": season_img,
+            "grade": grade,
             "salary": int(sal) if sal is not None else None,
             "price": p.get("price"),
+            "_bp": int(bp) if bp is not None and int(bp) > 0 else None,
             "ovr": p.get("final_ovr") if p.get("final_ovr") is not None else p.get("ovr"),
         })
+    if conn is not None and missing_ids:
+        id_list = sorted({sp for sp, _ in missing_ids})
+        marks = ",".join("?" * len(id_list))
+        card_map: dict[int, tuple[int | None, str | None]] = {}
+        try:
+            for sp, sal_db, s_code in conn.execute(f"SELECT spid, salary, season_code FROM card WHERE spid IN ({marks})", id_list):
+                card_map[int(sp)] = (int(sal_db) if sal_db is not None else None, s_code)
+        except sqlite3.OperationalError:
+            pass
+        price_map: dict[tuple[int, int], int] = {}
+        try:
+            for sp, gr, pr in conn.execute(f"SELECT spid, grade, price FROM card_price_latest WHERE spid IN ({marks}) AND price > 0", id_list):
+                price_map[(int(sp), int(gr))] = int(pr)
+        except sqlite3.OperationalError:
+            pass
+        img_map: dict[int, str] = {}
+        try:
+            for sp, s_img in conn.execute(f"SELECT c.spid, s.img FROM card c JOIN season s ON s.season_id = c.season_id WHERE c.spid IN ({marks})", id_list):
+                if s_img:
+                    img_map[int(sp)] = str(s_img)
+        except sqlite3.OperationalError:
+            pass
+        for item in lineup:
+            sp, gr = item["sp_id"], item["grade"]
+            if item["salary"] is None and sp in card_map and card_map[sp][0] is not None:
+                item["salary"] = card_map[sp][0]
+            if not item["season"] and sp in card_map and card_map[sp][1]:
+                item["season"] = str(card_map[sp][1])
+            if not item["season_img"] and sp in img_map:
+                item["season_img"] = img_map[sp]
+            if item["_bp"] is None and (sp, gr) in price_map:
+                item["_bp"] = price_map[(sp, gr)]
+                if not item["price"]:
+                    item["price"] = format_bp(item["_bp"])
+    for item in lineup:
+        bp_val = item.pop("_bp", None)
+        if item["salary"] is not None:
+            total_sal += int(item["salary"])
+        if bp_val is not None and bp_val > 0:
+            total_bp += bp_val
+        else:
+            unpriced += 1
     tcs = (state.get("totals") or {}).get("team_colors") or []
     colors = [f"{tc['name']} {tc['count']}명" for tc in tcs[:3] if tc.get("name")]
+    if not colors and state.get("team_color"):
+        colors = [str(state["team_color"]).strip()]
     totals = {
         "salary": total_sal,
         "price": format_bp(total_bp) if total_bp else "시세 미수집",
         "unpriced": unpriced,
     }
     return Team(
-        nickname="스크린샷 스쿼드",
-        source="스크린샷 인식",
+        nickname=nickname,
+        source=source,
         played_at=None,
         formation=state.get("formation"),
         lineup=lineup,
@@ -4450,6 +4952,10 @@ def _team_from_screenshot_state(state: dict[str, Any], mode: str) -> Team:
         mark="",
         mode="manager" if mode == "manager" else "official",
     )
+
+
+def _team_from_screenshot_state(state: dict[str, Any], mode: str) -> Team:
+    return _team_from_squad_state(state, mode, nickname="스크린샷 스쿼드", source="스크린샷 인식")
 
 
 def _decode_screenshot_data_url(data_url: str) -> tuple[str, bytes]:

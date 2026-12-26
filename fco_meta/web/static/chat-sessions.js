@@ -132,10 +132,18 @@ export function createSessionStore(namespace = "main", { maxSessions = 30, remot
 
     remove(id) {
       if (!id) return;
-      const next = readAll().filter((s) => s.id !== id);
+      this.removeMany([id]);
+    },
+
+    removeMany(ids) {
+      const validIds = [...new Set((Array.isArray(ids) ? ids : []).filter((id) => typeof id === "string" && id))];
+      if (!validIds.length) return;
+      const drop = new Set(validIds);
+      const next = readAll().filter((s) => !drop.has(s.id));
       writeAll(next);
-      remote?.remove(id);
-      if (this.getActiveId() === id) this.setActiveId(null);
+      if (remote?.removeMany) remote.removeMany(validIds);
+      else validIds.forEach((id) => remote?.remove(id));
+      if (drop.has(this.getActiveId())) this.setActiveId(null);
     },
 
     getActiveId() {

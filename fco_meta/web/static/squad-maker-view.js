@@ -15,6 +15,7 @@ import { mountGooMenu } from "/static/goo-menu.js"; // 메인 챗봇의 + 메뉴
 import { electricBorder } from "/static/electric-border.js"; // 스쿼드봇 원 테두리
 import { pixelSwap } from "/static/pixel-swap.js"; // AI가 바꾼 자리 픽셀 교체
 import { mountFileDrop } from "/static/file-drop.js";
+import { mountOrb } from "/static/orb.js";
 
 const STORAGE_KEY = "fclm-squad-maker-v1";
 const VAULT_KEY = "fclm-squad-maker-vault-v1";
@@ -219,6 +220,9 @@ export function mountSquadMakerView(container, deps) {
     api, el, photo, eyeTracker, rubberSegment, roll, IMG, tcImg,
     POS, POS_LINE, playerTip, hover, betaHeaders, sendToMainChat, TRAIT_IMG, TRAIT_ICON,
     isScreenshotEnabled = () => false, onScreenshotAccessChange, screenshotLocked = () => false, askScreenshotLogin, onAuthRequired,
+    isLoggedIn = () => false, askReviewLogin,
+    remoteUserData = null, getAuthUser = () => null, isLoginEnabled = () => false, askAccountLogin,
+    getMyCoachNickname, openMyCoachSettings,
   } = deps;
 
   let meta = {
@@ -259,7 +263,6 @@ export function mountSquadMakerView(container, deps) {
   let attachedTeam = null;
   let busy = false;
   let streamerAbort = null;
-  let popOpen = false;
   let compPopOpen = false;
   let compMark = "@";
   let compTeamMode = state.mode;
@@ -790,22 +793,6 @@ export function mountSquadMakerView(container, deps) {
     }
   }
 
-  const modeWrap = el("div", { class: "sm-mode-wrap" });
-  const modePills = rubberSegment({
-    items: [{ value: "official", label: "공식경기" }, { value: "manager", label: "감독모드" }],
-    value: state.mode,
-    ariaLabel: "스쿼드메이커 기준 모드",
-    onChange: (v) => {
-      state = { ...state, mode: v };
-      compTeamMode = v;
-      topImportMode = v;
-      topModePills.set(v);
-      compModePills.set(v);
-      persistState();
-    },
-  });
-  modeWrap.append(modePills);
-
   const subTabsBar = rubberSegment({
     items: [{ value: "squad", label: "스쿼드" }, { value: "teamcolor", label: "팀컬러" }, { value: "vault", label: "보관함" }],
     value: activeLeftTab,
@@ -814,63 +801,36 @@ export function mountSquadMakerView(container, deps) {
     onChange: (v) => setLeftTab(v),
   });
 
-  const importBtn = el("button", { type: "button", class: "sm-menu-item", role: "menuitem", text: "@구단주 · #피드 불러오기" });
-  const saveVaultBtn = el("button", { type: "button", class: "sm-menu-item", role: "menuitem", text: "보관함에 저장" });
-  const toChatBtn = el("button", { type: "button", class: "sm-menu-item", role: "menuitem", text: "메인 챗봇으로 보내기" });
-  const clearBtn = el("button", { type: "button", class: "sm-menu-item danger", role: "menuitem", text: "스쿼드 초기화" });
   const undoBtn = el("button", { type: "button", class: "sm-act sm-icon-act", ariaLabel: "되돌리기", title: "되돌리기" });
   undoBtn.innerHTML = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>`;
-  const moreBtn = el("button", { type: "button", class: "sm-act sm-icon-act", text: "⋯", ariaLabel: "더보기", title: "더보기", ariaHasPopup: "menu", ariaExpanded: "false" });
-
-  let topImportMode = state.mode;
-  const topPopInput = el("input", { type: "text", class: "sm-pop-input", placeholder: "구단주명 또는 #피드ID", maxLength: 30, ariaLabel: "불러올 구단주명 또는 피드ID" });
-  const topPopHint = el("span", { class: "sm-pop-hint" });
-  const topModeWrap = el("div", { class: "sm-pop-mode" });
-  const topModePills = rubberSegment({
-    items: [{ value: "official", label: "공식경기" }, { value: "manager", label: "감독모드" }],
-    value: topImportMode,
-    ariaLabel: "불러올 팀 모드",
-    onChange: (v) => { topImportMode = v; },
-  });
-  topModeWrap.append(topModePills);
-  const topPopOk = el("button", { type: "button", class: "sm-pop-ok", text: "적용" });
-  const topPop = el("div", { class: "sm-import-pop", hidden: true },
-    el("div", { class: "sm-pop-row" }, topPopInput, topPopOk),
-    topModeWrap,
-    topPopHint,
-  );
   const exportBanner = el("div", { class: "sm-export-banner", hidden: true });
 
-  // 자주 안 쓰는 동작(모드·불러오기·보관·메인 챗봇·초기화)은 ⋯ 메뉴에 접어 둔다
-  const moreMenu = el("div", { class: "sm-more-menu", role: "menu", hidden: true },
-    modeWrap, importBtn, saveVaultBtn, toChatBtn, clearBtn);
-  const setMoreOpen = (open) => { moreMenu.hidden = !open; moreBtn.ariaExpanded = String(open); };
-  moreBtn.addEventListener("click", (ev) => { ev.stopPropagation(); setMoreOpen(moreMenu.hidden); });
-  moreMenu.addEventListener("click", (ev) => { if (ev.target.closest(".sm-menu-item")) setMoreOpen(false); });
-
-  // 오른쪽 위 메뉴: 왼쪽 위(포메이션·설정)와 같은 펼침 메뉴
+  // 오른쪽 위 톱니바퀴 메뉴: ~스쿼드 가져오기 → 일괄 강화 → 가격 표시
   const ICON = (p) => `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
+  const MY_SQUAD_SVG = ICON('<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>');
   const buildActionOptions = () => {
     const opts = [
-      { value: "grade", label: "일괄 강화", hint: "+1~13", icon: ICON('<path d="M7 11l5-5 5 5"/><path d="M7 18l5-5 5 5"/>') },
-      { value: "import", label: "팀 가져오기", icon: ICON('<circle cx="12" cy="12" r="3.5"/><path d="M15.5 12v1.5a2.5 2.5 0 0 0 5 0V12a8.5 8.5 0 1 0-3.4 6.8"/>') },
-      { value: "feed", label: "피드 ID로 가져오기", icon: ICON('<path d="M10 3 8 21M16 3l-2 18M4 8.5h16M3.5 15.5h16"/>') },
+      { value: "my-squad", label: "나의 스쿼드 가져오기", icon: MY_SQUAD_SVG },
+      { value: "import", label: "구단주명으로 스쿼드 가져오기", icon: ICON('<circle cx="12" cy="12" r="3.5"/><path d="M15.5 12v1.5a2.5 2.5 0 0 0 5 0V12a8.5 8.5 0 1 0-3.4 6.8"/>') },
+      { value: "feed", label: "피드 ID로 스쿼드 가져오기", icon: ICON('<path d="M10 3 8 21M16 3l-2 18M4 8.5h16M3.5 15.5h16"/>') },
     ];
     if (isScreenshotEnabled() || screenshotLocked()) {
-      opts.push({ value: "screenshot", label: "스크린샷으로 가져오기", icon: ICON('<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.8"/><path d="m21 16-5-5-4 4-2-2-7 7"/>') });
+      opts.push({ value: "screenshot", label: "스크린샷으로 스쿼드 가져오기", icon: ICON('<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.8"/><path d="m21 16-5-5-4 4-2-2-7 7"/>') });
     }
+    opts.push({ value: "grade", label: "일괄 강화", hint: "+1~13", icon: ICON('<path d="M7 11l5-5 5 5"/><path d="M7 18l5-5 5 5"/>') });
     opts.push({ node: priceRow });
     if (mobile.matches) opts.push({ value: "reset", label: "스쿼드 초기화", danger: true });
     return opts;
   };
-  // 포메이션 아래 저장 메뉴 (다운로드 아이콘): 보관함·이미지 저장
+  // 포메이션 아래 저장 메뉴 (다운로드 아이콘): 보관함·이미지 저장·메인 챗봇으로 보내기
   const saveActions = [
     { value: "vault", label: "보관함에 저장하기", icon: ICON('<path d="M12 3.5v10.85"/><path d="M7.5 10.5l3.12 3.12c.97.97 1.79.97 2.76 0l3.12-3.12"/><path d="M4 15.5v1.1C4 19.33 5.17 20.5 7.9 20.5h8.2c2.73 0 3.9-1.17 3.9-3.9v-1.1"/>') },
     { value: "image", label: "스쿼드 이미지 저장하기", icon: ICON('<path d="M3 9.79C3 7.49 3.99 6.5 6.29 6.5h.63c.62 0 1.02-.23 1.33-.76l.6-.98C9.16 4.23 9.56 4 10.18 4h3.64c.62 0 1.02.23 1.33.76l.6.98c.31.53.71.76 1.33.76h.63C20.01 6.5 21 7.49 21 9.79v6.8c0 2.39-1.02 3.41-3.41 3.41H6.41C4.02 20 3 18.98 3 16.59V9.79Z"/><circle cx="12" cy="13" r="3.5"/>') },
+    { value: "to-chat", label: "메인 챗봇으로 보내기", icon: ICON('<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/>') },
   ];
   const actionMenu = dynamicMenu({
     label: "",
-    width: 220,
+    width: 256,
     headH: 38,
     ariaLabel: "설정",
     options: buildActionOptions(),
@@ -887,6 +847,7 @@ export function mountSquadMakerView(container, deps) {
           document.body.append(sub);
         }, 120);
       }
+      else if (key === "my-squad") importMySquad({ fromChat: false });
       else if (key === "import") askImport("@");
       else if (key === "feed") askImport("#");
       else if (key === "screenshot") askScreenshotImport();
@@ -896,8 +857,12 @@ export function mountSquadMakerView(container, deps) {
   actionMenu.classList.add("sm-action-menu");
   actionMenu.querySelector(".dm-label").innerHTML = GEAR_SVG;
   const saveMenu = dynamicMenu({
-    label: "", options: saveActions, width: 220, headH: 40, ariaLabel: "저장",
-    onChange: (key) => { if (key === "vault") saveVaultBtn.click(); else if (key === "image") saveSquadImage(); },
+    label: "", options: saveActions, width: 224, headH: 40, ariaLabel: "저장",
+    onChange: (key) => {
+      if (key === "vault") saveCurrentToVault();
+      else if (key === "image") saveSquadImage();
+      else if (key === "to-chat") sendCurrentSquadToMainChat();
+    },
   });
   saveMenu.classList.add("sm-save-menu");
   saveMenu.querySelector(".dm-label").innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5L12 14.35"/><path d="M7.5 10.5L10.62 13.62C11.59 14.59 12.41 14.59 13.38 13.62L16.5 10.5"/><path d="M4 15.5L4 16.6C4 19.33 5.17 20.5 7.9 20.5L16.1 20.5C18.83 20.5 20 19.33 20 16.6L20 15.5"/></svg><span>저장</span>';
@@ -941,7 +906,7 @@ export function mountSquadMakerView(container, deps) {
     resetChat();
   });
 
-  const headRow = el("div", { class: "sm-head" }, titleInput, subTabsBar);
+  const headRow = el("div", { class: "sm-head" }, el("div", { class: "sm-head-title" }, titleInput), subTabsBar);
   const summaryBox = el("div", { class: "sm-summary" });
   const toolbar = el("div", { class: "sm-toolbar" },
     el("div", { class: "sm-tool-stack" },
@@ -949,7 +914,6 @@ export function mountSquadMakerView(container, deps) {
       fmMenu,
       saveMenu,
     ),
-    topPop,
   );
 
   // --- Sub-views on Left ---
@@ -1016,12 +980,17 @@ export function mountSquadMakerView(container, deps) {
   };
   const priceText = (prices, g) => { const bp = prices?.[g] ?? prices?.[String(g)]; return bp ? `${formatBpClient(bp).replace(/ BP$/, "")} BP` : "시세 없음"; }; // 1만 미만은 이미 BP가 붙어 온다
 
-  // 검색 목록에서 누른 카드 상세 (공식 선수 정보 창처럼): 왼쪽 프로필·강화/팀컬러·요약 6개·탭(특징·클럽 경력),
+  // 검색 목록에서 누른 카드 상세 (공식 선수 정보 창처럼): 왼쪽 프로필·강화/팀컬러·요약 6개·탭(특징·클럽 경력·메타·후기),
   // 오른쪽 세부 능력치. 적응도는 5 고정, 강화·팀컬러는 이 창 안에서만 바꾼다. "배치"로 지금 고른 자리에 넣는다
   // fromMain: openPlayerDetail로 연 창 (d를 받아 오고, 배치 버튼은 없다)
   async function openCardPreview(c, fromMain = null) {
     recordFeature("player_detail");
     let g = c.grade || previewGrade || 8, tc = 0, tab = "traits", d = fromMain;
+    let metaData = null, metaLoading = false, metaLoaded = false;
+    let reviewData = null, reviewLoading = false, reviewLoaded = false, reviewNeedLogin = false;
+    let stopReviewOrb = null;
+    const stopOrb = () => { stopReviewOrb?.(); stopReviewOrb = null; };
+    detailDialog.addEventListener("close", stopOrb, { once: true });
     const seq = ++dialogSeq;
     const boost = () => (OVR_INCREASE[g] ?? 0) + 4 + tc;
     const where = targetName();
@@ -1037,7 +1006,165 @@ export function mountSquadMakerView(container, deps) {
       node.addEventListener("change", () => { set(Number(node.value)); render(); });
       return node;
     };
+    const ensureMeta = async () => {
+      if (metaLoading || metaLoaded) return;
+      metaLoading = true;
+      render();
+      try {
+        const pos = encodeURIComponent(c.main_position || d?.main_position || "");
+        metaData = await api(`/api/squad-maker/card/${c.sp_id}/meta${pos ? `?position=${pos}` : ""}`);
+      } catch {
+        metaData = { trait_8: [], trait_11: [], ranker_stats: null, traits_note: "랭커 통계를 불러오지 못했어요." };
+      } finally {
+        metaLoading = false;
+        metaLoaded = true;
+      }
+      if (!detailDialog.open || seq !== dialogSeq) return;
+      render();
+    };
+    const ensureReviews = async () => {
+      if (reviewLoading || reviewLoaded) return;
+      if (!isLoggedIn()) {
+        reviewNeedLogin = true;
+        reviewLoaded = false;
+        render();
+        return;
+      }
+      reviewNeedLogin = false;
+      reviewLoading = true;
+      render();
+      try {
+        reviewData = await api(`/api/squad-maker/card/${c.sp_id}/reviews`, {
+          headers: { ...adminHeader(), ...betaHeaders() },
+        });
+        reviewLoaded = true;
+      } catch (err) {
+        if (err?.status === 401) {
+          reviewNeedLogin = true;
+          reviewData = null;
+        } else {
+          reviewData = {
+            lines: [],
+            total: 0,
+            source: `https://fifaonline4.inven.co.kr/dataninfo/player/?code=${c.sp_id}`,
+            note: err?.message || "후기 요약을 불러오지 못했어요.",
+          };
+          reviewLoaded = true;
+        }
+      } finally {
+        reviewLoading = false;
+      }
+      if (!detailDialog.open || seq !== dialogSeq) return;
+      render();
+    };
+    const metaTraitCard = (t) => {
+      const pctTxt = `${Math.round((Number(t.ratio) || 0) * 100)}%`;
+      const iconWrap = el("span", { class: "sm-meta-trait-ic-wrap", ariaHidden: "true" });
+      if (t.icon_url) {
+        const img = el("img", { class: "sm-meta-trait-ic", src: t.icon_url, alt: "", loading: "lazy" });
+        let triedFallback = false;
+        img.addEventListener("error", () => {
+          if (!triedFallback && t.fallback_icon_url) {
+            triedFallback = true;
+            img.src = t.fallback_icon_url;
+          } else {
+            img.remove();
+            iconWrap.append(el("span", { class: "sm-meta-trait-fb", text: (t.name || "?").slice(0, 2) }));
+          }
+        });
+        iconWrap.append(img);
+      } else {
+        iconWrap.append(el("span", { class: "sm-meta-trait-fb", text: (t.name || "?").slice(0, 2) }));
+      }
+      const card = el("div", { class: "sm-meta-trait-item" },
+        iconWrap,
+        el("span", { class: "sm-meta-trait-name", text: t.name || "-" }),
+        el("span", { class: "sm-meta-trait-ratio", text: pctTxt }));
+      const tipParts = [
+        `${t.name} · ${pctTxt}${t.count ? ` (${Number(t.count).toLocaleString()}건)` : ""}`,
+        t.desc || "",
+      ].filter(Boolean).join(" — ");
+      hover(card, tipParts, { showOnClick: false });
+      return card;
+    };
+    const metaTabBody = () => {
+      if (metaLoading || !metaLoaded) return el("div", { class: "sm-meta-loading" }, el("p", { class: "stat", text: "랭커 통계를 불러오는 중…" }));
+      const t8 = (metaData?.trait_8 || []).filter((t) => Math.round((Number(t.ratio) || 0) * 100) > 3).slice(0, 4);
+      const t11 = (metaData?.trait_11 || []).filter((t) => Math.round((Number(t.ratio) || 0) * 100) > 3).slice(0, 4);
+      const rs = metaData?.ranker_stats || null;
+      const traitSection = (title, items) => el("div", { class: "sm-meta-sec" },
+        el("div", { class: "sm-meta-head" },
+          el("strong", { class: "sm-meta-title", text: title })),
+        items.length
+          ? el("div", { class: "sm-meta-traits" }, ...items.map(metaTraitCard))
+          : el("p", { class: "stat sm-meta-empty", text: metaData?.traits_note || "집계된 추천 특성이 없어요." }));
+      const statsSection = el("div", { class: "sm-meta-sec" },
+        el("div", { class: "sm-meta-head" },
+          el("strong", { class: "sm-meta-title", text: "TOP 10,000 랭커 스탯" }),
+          rs ? el("span", { class: "stat", text: `${rs.position} · ${rs.match_count}경기 평균` }) : null),
+        rs?.metrics?.length
+          ? el("div", { class: "sm-meta-stat-grid" },
+            ...rs.metrics.map((m) => el("div", { class: "sm-meta-stat-tile" },
+              el("span", { text: m.label }),
+              el("strong", { text: m.value }))))
+          : el("p", { class: "stat sm-meta-empty", text: "TOP 10,000 출전 기록이 아직 없어요." }));
+      return el("div", { class: "sm-meta-wrap" },
+        traitSection("8강 획득 특성", t8),
+        traitSection("11강 획득 특성", t11),
+        statsSection);
+    };
+    const renderHighlightedLine = (raw) => {
+      const li = el("li");
+      const text = String(raw || "");
+      const re = /<pos>([^<]+)<\/pos>|<neg>([^<]+)<\/neg>|\*\*([^*]+)\*\*/g;
+      const stripStray = (s) => s.replace(/<\/?(?:pos|neg)>/g, "");
+      let last = 0;
+      let m;
+      while ((m = re.exec(text)) !== null) {
+        if (m.index > last) li.append(document.createTextNode(stripStray(text.slice(last, m.index))));
+        if (m[1] != null) li.append(el("mark", { class: "sm-review-hl is-pos", text: m[1] }));
+        else if (m[2] != null) li.append(el("mark", { class: "sm-review-hl is-neg", text: m[2] }));
+        else li.append(el("mark", { class: "sm-review-hl", text: m[3] }));
+        last = re.lastIndex;
+      }
+      if (last < text.length) li.append(document.createTextNode(stripStray(text.slice(last))));
+      return li;
+    };
+    const reviewTabBody = () => {
+      if (reviewNeedLogin || !isLoggedIn()) {
+        const loginBtn = el("button", { type: "button", class: "sm-review-login-btn", text: "로그인하기" });
+        loginBtn.addEventListener("click", () => {
+          closeDetailDialog();
+          askReviewLogin?.();
+        });
+        const lockIcon = el("span", { class: "sm-review-lock-ic", ariaHidden: "true" });
+        lockIcon.innerHTML = ICON('<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>');
+        return el("div", { class: "sm-review-lock" },
+          lockIcon,
+          el("strong", { text: "로그인 후 이용할 수 있어요" }),
+          el("p", { class: "stat", text: "유저 후기 AI 요약은 로그인한 회원에게 제공돼요." }),
+          loginBtn);
+      }
+      if (reviewLoading) {
+        const orbCanvas = el("canvas", { class: "sm-review-orb", ariaHidden: "true" });
+        stopReviewOrb = mountOrb(orbCanvas, "connecting", 32);
+        return el("div", { class: "sm-review-loading" },
+          orbCanvas,
+          el("span", { class: "shimmer sm-review-loading-text", text: "유저 후기를 요약하고 있어요..." }));
+      }
+      const lines = reviewData?.lines || [];
+      const head = el("div", { class: "sm-review-head" },
+        el("span", { class: "stat", text: reviewData?.total ? `유저 후기 ${reviewData.total.toLocaleString()}건 AI 요약` : "유저 후기" }));
+      return el("div", { class: "sm-review-wrap" },
+        head,
+        lines.length
+          ? el("ul", { class: "sm-review-lines" }, ...lines.map(renderHighlightedLine))
+          : el("p", { class: "stat sm-meta-empty", text: reviewData?.note || "등록된 유저 후기가 아직 없어요." }),
+        lines.length ? el("p", { class: "stat sm-review-foot", text: "커뮤니티 후기 요약이라 패치·강화대에 따라 체감이 다를 수 있어요." }) : null);
+    };
     const tabBody = () => {
+      if (tab === "meta") return metaTabBody();
+      if (tab === "reviews") return reviewTabBody();
       if (!d) return el("p", { class: "stat", text: "불러오는 중…" });
       if (tab === "traits") {
         const sm = Number(d.skill_moves) || 0;
@@ -1051,13 +1178,14 @@ export function mountSquadMakerView(container, deps) {
       return clubList(d);
     };
     function render() {
+      stopOrb();
       const focusKey = document.activeElement?.dataset?.k;
       const pos = d?.positions || c.positions || {};
       const base = pos[c.main_position] ?? d?.base_ovr ?? c.base_ovr;
       const lf = Number(d?.left_foot ?? c.left_foot), rf = Number(d?.right_foot ?? c.right_foot);
       const meta = [d?.season_full || c.season, d?.nation].filter(Boolean).join(" · ");
       const body = [`급여 ${c.salary ?? "-"}`, d?.height && `${d.height}cm`, d?.weight && `${d.weight}kg`, d?.body_type, lf && rf && `L${lf}·R${rf}`].filter(Boolean).join(" · ");
-      const tabs = [["traits", "특징"], ["clubs", "클럽 경력"]];
+      const tabs = [["traits", "특징"], ["clubs", "클럽 경력"], ["meta", "랭커 통계"], ["reviews", "후기"]];
       detailDialog.replaceChildren(
         el("div", { class: "sm-modal-head" }, el("div", { class: "sm-modal-title" }, el("strong", { text: "선수 정보" })), closeBtn),
         el("div", { class: "sm-dt-grid" },
@@ -1081,7 +1209,13 @@ export function mountSquadMakerView(container, deps) {
             })),
             el("div", { class: "sm-modal-tabs sm-cmp-tabs", role: "tablist" }, ...tabs.map(([id, label]) => {
               const btn = el("button", { type: "button", role: "tab", ariaSelected: String(id === tab), class: "sm-tab-btn" + (id === tab ? " on" : ""), text: label });
-              btn.addEventListener("click", () => { tab = id; render(); detailDialog.querySelector(".sm-cmp-tabs .on")?.focus(); });
+              btn.addEventListener("click", () => {
+                tab = id;
+                render();
+                detailDialog.querySelector(".sm-cmp-tabs .on")?.focus();
+                if (id === "meta") ensureMeta();
+                else if (id === "reviews") ensureReviews();
+              });
               return btn;
             })),
             el("div", { class: "sm-dt-tab" }, tabBody())),
@@ -1475,9 +1609,6 @@ export function mountSquadMakerView(container, deps) {
   syncModeControls = (mode) => {
     const resolved = mode === "manager" ? "manager" : "official";
     compTeamMode = resolved;
-    topImportMode = resolved;
-    modePills.set(resolved);
-    topModePills.set(resolved);
     compModePills.set(resolved);
   };
   const compPopInput = el("input", { type: "text", class: "sm-pop-input", placeholder: "구단주 닉네임", maxLength: 30, ariaLabel: "불러올 닉네임 또는 피드 ID" });
@@ -1691,6 +1822,13 @@ export function mountSquadMakerView(container, deps) {
   noticeUndo.onclick = undoLast;
   const notice = el("div", { class: "sm-notice", role: "status", hidden: true }, noticeText, noticeUndo);
   let noticeTimer = 0;
+  function showNotice(text, { undo = false, ms = 3200 } = {}) {
+    noticeText.textContent = text;
+    noticeUndo.hidden = !undo;
+    notice.hidden = false;
+    clearTimeout(noticeTimer);
+    if (ms > 0) noticeTimer = setTimeout(() => { notice.hidden = true; }, ms);
+  }
   container.replaceChildren(layout, picker, notice);
 
   function targetName() {
@@ -2978,34 +3116,190 @@ export function mountSquadMakerView(container, deps) {
     chatInput.setSelectionRange(0, 0);
   }
 
-  function loadVault() {
-    try { return JSON.parse(localStorage.getItem(VAULT_KEY) || "[]"); } catch { return []; }
+  // --- Account-Synced Favs & Vault ---
+  const storageNeedsLogin = () => Boolean(isLoginEnabled?.() && !getAuthUser?.());
+  const userCacheKey = (kind) => {
+    const u = getAuthUser?.();
+    return u?.id ? `fclm-sm-${kind}-u-${u.id}` : null;
+  };
+  const compactFavCard = (c) => ({
+    sp_id: c.sp_id, pid: c.pid, name: c.name, season: c.season, season_id: c.season_id,
+    season_img: c.season_img || null, main_position: c.main_position, ovr: c.ovr, base_ovr: c.base_ovr,
+    grade: c.grade || 8, salary: c.salary, prices: c.prices || {}, left_foot: c.left_foot,
+    right_foot: c.right_foot, skill_moves: c.skill_moves, new_traits: c.new_traits || [],
+    traits: c.traits || [], clubs: c.clubs || [], positions: c.positions || {},
+  });
+  const compactVaultSnapshot = (snap) => {
+    if (!snap) return null;
+    const copy = JSON.parse(JSON.stringify(snap));
+    delete copy.team_colors_detail;
+    return copy;
+  };
+  const makeLockCard = (desc) => {
+    const btn = el("button", { type: "button", class: "sm-review-login-btn", text: "로그인하기" });
+    btn.addEventListener("click", () => askAccountLogin?.(desc));
+    const icon = el("span", { class: "sm-review-lock-ic", ariaHidden: "true" });
+    icon.innerHTML = ICON('<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>');
+    return el("div", { class: "sm-review-lock" }, icon, el("strong", { text: "로그인 후 이용할 수 있어요" }), el("p", { text: desc }), btn);
+  };
+
+  let vaultItems = [];
+  let favs = [];
+  let accountStorageSynced = false;
+  let accountSyncPromise = null;
+
+  function readLocalJson(key) {
+    if (!key) return null;
+    try {
+      const parsed = JSON.parse(localStorage.getItem(key) || "null");
+      return Array.isArray(parsed) ? parsed : null;
+    } catch { return null; }
   }
-  function saveVaultList(list) {
-    try { localStorage.setItem(VAULT_KEY, JSON.stringify(list.slice(0, 20))); } catch {}
+  function writeLocalJson(key, items) {
+    if (!key) return;
+    try { localStorage.setItem(key, JSON.stringify(items)); } catch {}
+  }
+  if (!isLoginEnabled?.()) {
+    vaultItems = readLocalJson(VAULT_KEY) || [];
+    favs = readLocalJson(FAV_KEY) || [];
+  }
+
+  function persistFavs() {
+    if (storageNeedsLogin()) return;
+    const uKey = userCacheKey("favs");
+    if (uKey && remoteUserData) {
+      writeLocalJson(uKey, favs);
+      remoteUserData.save("sm_favs", favs).catch(() => {});
+    } else if (!isLoginEnabled?.()) {
+      writeLocalJson(FAV_KEY, favs);
+    }
+  }
+  function persistVault() {
+    if (storageNeedsLogin()) return;
+    const uKey = userCacheKey("vault");
+    if (uKey && remoteUserData) {
+      writeLocalJson(uKey, vaultItems);
+      remoteUserData.save("sm_vault", vaultItems).catch(() => {});
+    } else if (!isLoginEnabled?.()) {
+      writeLocalJson(VAULT_KEY, vaultItems);
+    }
+  }
+  async function syncAccountStorage(force = false) {
+    if (storageNeedsLogin()) {
+      favs = [];
+      vaultItems = [];
+      accountStorageSynced = false;
+      if (favTab) renderFavTab();
+      if (activeLeftTab === "vault") renderVaultView();
+      return;
+    }
+    if (!isLoginEnabled?.() || !remoteUserData) {
+      if (!accountStorageSynced) {
+        vaultItems = readLocalJson(VAULT_KEY) || [];
+        favs = readLocalJson(FAV_KEY) || [];
+        accountStorageSynced = true;
+      }
+      return;
+    }
+    if (accountStorageSynced && !force) return;
+    if (accountSyncPromise && !force) return accountSyncPromise;
+
+    const favCache = userCacheKey("favs");
+    const vaultCache = userCacheKey("vault");
+    const cachedFavs = readLocalJson(favCache);
+    const cachedVault = readLocalJson(vaultCache);
+    if (cachedFavs) favs = cachedFavs;
+    if (cachedVault) vaultItems = cachedVault;
+
+    accountSyncPromise = (async () => {
+      try {
+        const [rFav, rVault] = await Promise.all([
+          remoteUserData.pull("sm_favs"),
+          remoteUserData.pull("sm_vault"),
+        ]);
+        if (rFav) {
+          if (rFav.missing) {
+            const legacy = readLocalJson(FAV_KEY);
+            if (legacy && legacy.length) {
+              favs = legacy.map(compactFavCard).slice(0, 60);
+              await remoteUserData.save("sm_favs", favs);
+              try { localStorage.removeItem(FAV_KEY); } catch {}
+            } else if (cachedFavs?.length) {
+              favs = cachedFavs;
+            } else {
+              favs = [];
+            }
+          } else {
+            favs = rFav.items;
+          }
+          writeLocalJson(favCache, favs);
+        }
+        if (rVault) {
+          if (rVault.missing) {
+            const legacy = readLocalJson(VAULT_KEY);
+            if (legacy && legacy.length) {
+              vaultItems = legacy.slice(0, 20).map((it) => ({ ...it, snapshot: compactVaultSnapshot(it.snapshot) }));
+              await remoteUserData.save("sm_vault", vaultItems);
+              try { localStorage.removeItem(VAULT_KEY); } catch {}
+            } else if (cachedVault?.length) {
+              vaultItems = cachedVault;
+            } else {
+              vaultItems = [];
+            }
+          } else {
+            vaultItems = rVault.items;
+          }
+          writeLocalJson(vaultCache, vaultItems);
+        }
+        accountStorageSynced = true;
+        if (favTab) renderFavTab();
+        if (activeLeftTab === "vault") renderVaultView();
+        resultsList.querySelectorAll(".sm-card-row").forEach((r) => r._syncFav?.());
+      } finally {
+        accountSyncPromise = null;
+      }
+    })();
+    return accountSyncPromise;
+  }
+
+  function saveCurrentToVault() {
+    if (storageNeedsLogin()) {
+      askAccountLogin?.("스쿼드 보관함은 로그인하면 계정에 저장되어 모든 기기에서 이어 볼 수 있어요.");
+      return false;
+    }
+    const entry = {
+      id: Date.now().toString(36),
+      title: state.title || `스쿼드 ${state.formation}`,
+      formation: state.formation,
+      mode: state.mode,
+      filled: state.totals?.filled || 0,
+      subs_filled: state.totals?.subs_filled || 0,
+      total_salary: state.totals?.total_salary || 0,
+      avg_ovr: state.totals?.avg_ovr || null,
+      total_price: state.totals?.total_price || "0 BP",
+      saved_at: new Date().toLocaleString("ko-KR", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }),
+      snapshot: compactVaultSnapshot(cloneState()),
+    };
+    vaultItems = [entry, ...vaultItems].slice(0, 20);
+    persistVault();
+    showNotice("보관함에 저장했어요.", { ms: 2200 });
+    if (activeLeftTab === "vault") renderVaultView();
+    return true;
   }
 
   function renderVaultView() {
-    const list = loadVault();
+    if (storageNeedsLogin()) {
+      vaultSubView.replaceChildren(
+        el("div", { class: "sm-vault-head" }, el("h4", { text: "내 보관함" })),
+        makeLockCard("스쿼드 보관함은 계정에 저장되어 다른 기기에서도 그대로 볼 수 있어요."),
+      );
+      return;
+    }
+    if (isLoginEnabled?.() && !accountStorageSynced) syncAccountStorage();
     const saveNowBtn = el("button", { type: "button", class: "sm-act sm-act-primary", text: "현재 스쿼드 보관함에 저장" });
-    saveNowBtn.addEventListener("click", () => {
-      const entry = {
-        id: Date.now().toString(36),
-        title: state.title || `스쿼드 ${state.formation}`,
-        formation: state.formation,
-        filled: state.totals?.filled || 0,
-        subs_filled: state.totals?.subs_filled || 0,
-        total_salary: state.totals?.total_salary || 0,
-        avg_ovr: state.totals?.avg_ovr || null,
-        total_price: state.totals?.total_price || "0 BP",
-        saved_at: new Date().toLocaleString("ko-KR", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }),
-        snapshot: cloneState(),
-      };
-      saveVaultList([entry, ...list]);
-      renderVaultView();
-    });
+    saveNowBtn.addEventListener("click", () => saveCurrentToVault());
 
-    const rows = list.map((item) => {
+    const rows = vaultItems.map((item) => {
       const loadBtn = el("button", { type: "button", class: "sm-ins-btn", text: "불러오기" });
       loadBtn.addEventListener("click", () => {
         selectedTarget = null;
@@ -3014,7 +3308,8 @@ export function mountSquadMakerView(container, deps) {
       });
       const delBtn = el("button", { type: "button", class: "sm-ins-btn danger", text: "삭제" });
       delBtn.addEventListener("click", () => {
-        saveVaultList(list.filter((x) => x.id !== item.id));
+        vaultItems = vaultItems.filter((x) => x.id !== item.id);
+        persistVault();
         renderVaultView();
       });
       return el("div", { class: "sm-vault-row" },
@@ -3027,8 +3322,8 @@ export function mountSquadMakerView(container, deps) {
     });
 
     vaultSubView.replaceChildren(
-      el("div", { class: "sm-vault-head" }, el("h4", { text: `내 보관함 (${list.length}/20)` }), saveNowBtn),
-      rows.length ? el("div", { class: "sm-vault-list" }, ...rows) : el("p", { class: "stat", text: "저장된 스쿼드가 없어요. 위 버튼으로 현재 스쿼드를 보관할 수 있어요." }),
+      el("div", { class: "sm-vault-head" }, el("h4", { text: `내 보관함 (${vaultItems.length}/20)` }), saveNowBtn),
+      rows.length ? el("div", { class: "sm-vault-list" }, ...rows) : el("p", { class: "stat sm-vault-empty", text: "저장된 스쿼드가 없어요. 위 버튼으로 현재 스쿼드를 보관할 수 있어요." }),
     );
   }
 
@@ -3046,67 +3341,30 @@ export function mountSquadMakerView(container, deps) {
     if (activeLeftTab === "teamcolor") renderTeamColorsView();
     undoBtn.disabled = undoStack.length === 0;
     refreshSquadCards();
-    const filled = state.totals?.filled || 0;
-    toChatBtn.disabled = filled === 0;
     syncMenus();
   }
 
   // --- Topbar Actions ---
   undoBtn.addEventListener("click", () => undoLast());
-  clearBtn.addEventListener("click", () => {
-    if (!(state.totals?.filled) && !(state.totals?.subs_filled) && state.mode !== "manager") return;
-    swapSource = null;
-    selectedTarget = null;
-    commitState({
-      ...state,
-      mode: "official",
-      selected_aff: null,
-      selected_rel: null,
-      slots: emptySlots(state.formation),
-      subs: emptySubs(),
-      team_colors_detail: null,
-    });
-    syncModeControls("official");
-  });
 
-  saveVaultBtn.addEventListener("click", () => {
-    const list = loadVault();
-    const entry = {
-      id: Date.now().toString(36),
-      title: state.title || `스쿼드 ${state.formation}`,
-      formation: state.formation,
-      filled: state.totals?.filled || 0,
-      subs_filled: state.totals?.subs_filled || 0,
-      total_salary: state.totals?.total_salary || 0,
-      avg_ovr: state.totals?.avg_ovr || null,
-      total_price: state.totals?.total_price || "0 BP",
-      saved_at: new Date().toLocaleString("ko-KR", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }),
-      snapshot: cloneState(),
-    };
-    saveVaultList([entry, ...list]);
-    saveVaultBtn.textContent = "저장됨";
-    setTimeout(() => { saveVaultBtn.textContent = "보관함에 저장"; }, 1200);
-    if (activeLeftTab === "vault") renderVaultView();
-  });
-
-  toChatBtn.addEventListener("click", () => {
-    const players = state.slots.filter((s) => s.player).map((s) => ({
-      sp_id: s.player.sp_id, pid: s.player.pid, position: s.slot.toLowerCase(), code: s.code,
-      player: s.player.name, season: s.player.season, season_img: s.player.season_img,
-      grade: s.player.grade, salary: s.player.salary, ovr: s.player.final_ovr ?? s.player.ovr,
-      price: s.player.price, new_traits: s.player.new_traits || [],
-    }));
-    if (!players.length) return;
-    sendToMainChat?.({
-      title: `${state.title || "내 스쿼드"} ${state.formation}${state.mode === "manager" ? " (감독모드)" : ""}`,
+  async function sendCurrentSquadToMainChat() {
+    const filled = state.totals?.filled || 0;
+    if (!filled) {
+      showNotice("경기장에 선수를 1명 이상 배치한 뒤 메인 챗봇으로 보낼 수 있어요.", { ms: 2800 });
+      return;
+    }
+    showNotice("메인 챗봇으로 보내는 중…", { ms: 0 });
+    const err = await sendToMainChat?.({
+      title: state.title || "스쿼드메이커 스쿼드",
       formation: state.formation,
       mode: state.mode,
       team_color: state.team_colors_detail?.affiliation?.current?.name || null,
-      salary: state.totals?.total_salary ?? null,
-      price: state.totals?.total_price ?? null,
-      players,
+      slots: state.slots,
+      totals: state.totals,
     });
-  });
+    if (err) showNotice(err, { ms: 3400 });
+    else notice.hidden = true;
+  }
 
   let loadingPoster = false;
   async function saveSquadImage() {
@@ -3523,13 +3781,13 @@ export function mountSquadMakerView(container, deps) {
     let loadedFileMeta = { name: "", size: 0 };
     let busy = false;
 
-    const title = el("strong", { text: "스크린샷으로 가져오기" });
+    const title = el("strong", { text: "스크린샷으로 스쿼드 가져오기" });
     const icon = el("span", { class: "sm-ic-icon", ariaHidden: "true" });
     icon.innerHTML = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.8"/><path d="m21 16-5-5-4 4-2-2-7 7"/></svg>';
     const chev = el("span", { class: "sm-xc-chev sm-ic-chev", ariaHidden: "true" });
     chev.style.transform = "rotate(180deg)";
     chev.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
-    const head = el("div", { class: "sm-ic-head", role: "button", tabIndex: 0, ariaExpanded: "true", ariaLabel: "스크린샷으로 가져오기 접기" },
+    const head = el("div", { class: "sm-ic-head", role: "button", tabIndex: 0, ariaExpanded: "true", ariaLabel: "스크린샷으로 스쿼드 가져오기 접기" },
       icon, title, chev);
 
     const tabs = rubberSegment({
@@ -3980,24 +4238,38 @@ export function mountSquadMakerView(container, deps) {
     askingImport = false;
   }
 
-  importBtn.addEventListener("click", (ev) => {
-    ev.stopPropagation();
-    popOpen = !popOpen;
-    topPop.hidden = !popOpen;
-    if (popOpen) { topPopInput.focus(); topPopHint.textContent = ""; }
-  });
-  topPopOk.addEventListener("click", () => {
-    const val = topPopInput.value.trim();
-    const full = val.startsWith("@") || val.startsWith("#") ? val : "@" + val;
-    loadTeamIntoSquadMaker(full, topImportMode, {
-      hintEl: topPopHint,
-      onDone: () => { popOpen = false; topPop.hidden = true; topPopInput.value = ""; },
+  async function importMySquad({ fromChat = false } = {}) {
+    if (storageNeedsLogin()) {
+      askAccountLogin?.("나의 스쿼드 가져오기는 로그인 후 마이페이지에 구단주명을 등록하면 쓸 수 있어요.");
+      return;
+    }
+    const nick = await getMyCoachNickname?.();
+    if (!nick) {
+      openMyCoachSettings?.();
+      return;
+    }
+    if (fromChat) {
+      setChatOpen(true);
+      streamer.addUserBubble("나의 스쿼드를 가져오고 싶어요");
+      await botSay(`${nick}님의 스쿼드를 불러오는 중이에요…`, 350);
+      const err = await loadTeamIntoSquadMaker(`@${nick}`, state.mode, {
+        onDone: (res) => {
+          streamer.addStaticTurn({
+            aiText: `${res.mention || "@" + nick} 스쿼드(${res.formation || state.formation})를 캔버스에 불러왔어요. 바꿀 자리나 조건을 말씀해 주세요.`,
+          });
+        },
+      });
+      if (err) await botSay(err, 250);
+      return;
+    }
+    showNotice(`${nick}님의 스쿼드를 불러오는 중…`, { ms: 0 });
+    const err = await loadTeamIntoSquadMaker(`@${nick}`, state.mode, {
+      onDone: (res) => {
+        showNotice(`${res.mention || "@" + nick} 스쿼드를 불러왔어요.`, { undo: true, ms: 3400 });
+      },
     });
-  });
-  topPopInput.addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter" && !ev.isComposing) { ev.preventDefault(); topPopOk.click(); }
-    if (ev.key === "Escape") { popOpen = false; topPop.hidden = true; }
-  });
+    if (err) showNotice(err, { ms: 3800 });
+  }
 
   function updateSessionTeamBadge() {
     if (attachedTeam) {
@@ -4032,10 +4304,8 @@ export function mountSquadMakerView(container, deps) {
     syncCompPop();
   }
   const buildGooActions = () => {
-    const opts = [
-      { mark: "@", label: "구단주명으로 스쿼드 가져오기", run: () => { closeCompPop(); askImport("@"); } },
-      { mark: "#", label: "스쿼드 피드 ID로 스쿼드 가져오기", run: () => { closeCompPop(); askImport("#"); } },
-    ];
+    // 메뉴는 + 위로 쌓이므로 배열의 뒤쪽 항목이 화면 위쪽에 보인다.
+    const opts = [];
     if (isScreenshotEnabled() || screenshotLocked()) {
       opts.push({
         mark: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block;margin:auto"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.5"/><path d="m21 16-5-5-4 4-2-2-7 7"/></svg>',
@@ -4043,6 +4313,11 @@ export function mountSquadMakerView(container, deps) {
         run: () => { closeCompPop(); askScreenshotImport(); },
       });
     }
+    opts.push(
+      { mark: "#", label: "스쿼드 피드 ID로 스쿼드 가져오기", run: () => { closeCompPop(); askImport("#"); } },
+      { mark: "@", label: "구단주명으로 스쿼드 가져오기", run: () => { closeCompPop(); askImport("@"); } },
+      { mark: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block;margin:auto"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>', label: "나의 스쿼드 가져오기", run: () => { closeCompPop(); importMySquad({ fromChat: true }); } },
+    );
     return opts;
   };
   let gooMenu = mountGooMenu(gooRoot, buildGooActions());
@@ -4072,9 +4347,7 @@ export function mountSquadMakerView(container, deps) {
   });
 
   document.addEventListener("pointerdown", (ev) => {
-    if (popOpen && !topPop.contains(ev.target) && ev.target !== importBtn) { popOpen = false; topPop.hidden = true; }
     if (compPopOpen && !compPop.contains(ev.target)) { closeCompPop(); }
-    if (!moreMenu.hidden && !moreMenu.contains(ev.target) && ev.target !== moreBtn) setMoreOpen(false);
   });
 
   // --- Player Search ---
@@ -4162,20 +4435,28 @@ export function mountSquadMakerView(container, deps) {
     return [text.slice(0, i), el("mark", { class: "sm-hl", text: text.slice(i, i + q.length) }), text.slice(i + q.length)];
   }
 
-  // 관심 선수: 이 브라우저(localStorage)에만 저장. 카드 정보를 통째로 담아 두어 검색 없이도 목록을 그린다
+  // 관심 선수: 로그인 시 계정(Supabase)에 동기화, 비로그인 시 로그인 안내 카드
   const FAV_KEY = "sm-fav-cards";
-  let favs = [];
-  try { favs = JSON.parse(localStorage.getItem(FAV_KEY) || "[]"); if (!Array.isArray(favs)) favs = []; } catch { favs = []; }
   const isFav = (id) => favs.some((f) => f.sp_id === id);
   function toggleFav(c) {
-    favs = isFav(c.sp_id) ? favs.filter((f) => f.sp_id !== c.sp_id) : [JSON.parse(JSON.stringify(c)), ...favs].slice(0, 60);
-    try { localStorage.setItem(FAV_KEY, JSON.stringify(favs)); } catch {}
+    if (storageNeedsLogin()) {
+      askAccountLogin?.("관심 선수는 로그인하면 계정에 저장되어 모든 기기에서 이어 볼 수 있어요.");
+      return false;
+    }
+    favs = isFav(c.sp_id) ? favs.filter((f) => f.sp_id !== c.sp_id) : [compactFavCard(c), ...favs].slice(0, 60);
+    persistFavs();
+    return true;
   }
   let favTab = false;
   const favEmpty = () => el("div", { class: "sm-empty-search", text: "선수 옆 ☆를 눌러 관심 선수를 담아 보세요." });
   function favTabEmptyCheck() { if (!favs.length) resultsList.replaceChildren(favEmpty()); }
   function renderFavTab() {
     resultsStatus.textContent = "";
+    if (storageNeedsLogin()) {
+      resultsList.replaceChildren(makeLockCard("관심 선수는 계정에 저장되어 다른 기기에서도 그대로 볼 수 있어요."));
+      return;
+    }
+    if (isLoginEnabled?.() && !accountStorageSynced) syncAccountStorage();
     if (!favs.length) return resultsList.replaceChildren(favEmpty());
     resultsList.replaceChildren(resultsHl, ...favs.map((c) => buildCardRow({ ...c })));
     resultsHl.classList.remove("on");
@@ -4236,7 +4517,7 @@ export function mountSquadMakerView(container, deps) {
     paintFav();
     favBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
-      toggleFav(c);
+      if (!toggleFav(c)) return;
       paintFav();
       if (favTab) { row.remove(); favTabEmptyCheck(); }
     });
@@ -4268,6 +4549,7 @@ export function mountSquadMakerView(container, deps) {
       el("div", { class: "sm-card-side" }, priceEl, el("div", { class: "sm-card-hover-acts" }, detailBtn, placeBtn)),
     );
 
+    row._syncFav = paintFav;
     row._syncPick = () => {
       row.classList.toggle("is-picked", compareBase?.sp_id === c.sp_id);
       const vs = isVs();
@@ -4634,6 +4916,7 @@ export function mountSquadMakerView(container, deps) {
     openPlayerDetail,
     onShow() {
       ensureMeta();
+      syncAccountStorage();
       renderSquadSide();
       if (!chatOpen && !searchResults.length) runSearch();
     },

@@ -15,7 +15,7 @@ import { mountFileDrop } from "/static/file-drop.js";
 import { mountSquadValueFilter, formatSvRange } from "/static/range-slider.js";
 import { mountSidebar } from "/static/sidebar.js";
 import { createSessionStore, formatRelativeTime, sessionDateBucket, sessionPreview } from "/static/chat-sessions.js";
-import { initAuth, authHeader, authUser, login, logout, recheckAuth, remoteSessions } from "/static/auth.js";
+import { initAuth, authHeader, authUser, login, logout, recheckAuth, remoteSessions, remoteUserData } from "/static/auth.js";
 import { mountRecordView } from "/static/record-view.js";
 import { mountToolsView } from "/static/tools-view.js";
 import { mountEfficiencyView } from "/static/efficiency-view.js";
@@ -144,6 +144,13 @@ let playerTags = []; // 클릭으로 첨부한 선수 [{ _key, label, ...Attache
 const renderedPlayerChipKeys = new Set();
 const briefingCache = { official: null, manager: null };
 const briefingReq = { official: null, manager: null };
+const metaTiersCache = { official: null, manager: null };
+const metaTiersReq = { official: null, manager: null };
+let metaMode = "official";
+let marketMoversCache = null;
+let marketMoversReq = null;
+let moverTab = "rising";
+let metaLayout = null;
 const distKey = (rm = rankMode) => {
   const st = modeState[rm];
   return `${rm}|${st.mode}|${st.svMin ?? ""}-${st.svMax ?? ""}`;
@@ -184,24 +191,204 @@ function markSelected(rm = rankMode) {
   }
 }
 
-// 오늘의 메타 탭: 공식경기·감독모드 3줄 브리핑을 분포 자리에 함께 보여 준다
-function renderMetaBriefing() {
+function syncDetailStageVisibility() {
+  $("detail-stage").hidden =
+    activeNav !== "home" ||
+    metaTabOpen ||
+    (!NARROW.matches && (!!shownSquad || !!shownComparison));
+}
+
+function openMetaCardDetail(spId, grade) {
+  if (!spId) return;
+  loadSquadMaker().then((v) => v.openPlayerDetail(spId, grade)).catch(() => {});
+}
+
+function ensureMetaLayout() {
   const box = $("meta-briefing");
-  if (!box) return;
-  const groups = [["official", "공식경기"], ["manager", "감독모드"]].map(([rm, label]) => {
-    const data = briefingCache[rm];
-    const list = el("div", { class: "mb-list" });
-    if (!data) list.append(el("p", { class: "stat", text: "불러오는 중…" }));
-    else if (!data.lines?.length) list.append(el("p", { class: "stat", text: "아직 브리핑이 없어요." }));
-    for (const item of data?.lines || []) {
-      const row = el("div", { class: "mb-row" },
-        el("span", { class: "mb-tag", text: item.tag || "메타" }),
-        el("span", { class: "mb-text", text: item.text || "" }));
-      list.append(row);
-    }
-    return el("div", { class: "mb-group" }, el("h3", { class: "mb-title", text: label }), list);
+  if (!box) return null;
+  if (metaLayout && metaLayout.root === box && box.contains(metaLayout.briefBody)) return metaLayout;
+
+  const modeSeg = rubberSegment({
+    ariaLabel: "오늘의 메타 모드",
+    value: metaMode,
+    items: [{ value: "official", label: "공식경기" }, { value: "manager", label: "감독모드" }],
+    onChange: (v) => {
+      metaMode = v;
+      renderMetaBriefing();
+      loadMetaBriefing(v);
+      loadMetaTiers(v);
+    },
   });
-  box.replaceChildren(...groups);
+  const topHead = el("div", { class: "dist-head mb-top-head" }, modeSeg);
+
+  const briefBody = el("div", { class: "mb-brief-body" });
+  const briefSec = el("div", { class: "mb-sec mb-brief-sec" }, briefBody);
+
+  const risingBody = el("div", { class: "mb-rising-body" });
+  const risingSec = el("div", { class: "mb-sec" },
+    el("div", { class: "mb-sec-head" },
+      el("h3", { class: "mb-sec-title", text: "급상승 선수 TOP 3" })),
+    risingBody);
+
+  const tierBody = el("div", { class: "mb-tier-body" });
+  const tierSec = el("div", { class: "mb-sec" },
+    el("div", { class: "mb-sec-head" },
+      el("h3", { class: "mb-sec-title", text: "오늘의 티어 커트라인" })),
+    tierBody);
+
+  const moverSeg = rubberSegment({
+    ariaLabel: "시세 변동 보기",
+    value: moverTab,
+    items: [{ value: "rising", label: "급등" }, { value: "falling", label: "급락" }],
+    onChange: (v) => {
+      moverTab = v;
+      renderMetaBriefing();
+    },
+  });
+  const moverBody = el("div", { class: "mb-mover-body" });
+  const moverSec = el("div", { class: "mb-sec" },
+    el("div", { class: "mb-sec-head" },
+      el("h3", { class: "mb-sec-title", text: "오늘의 급등 · 급락 카드" }),
+      moverSeg),
+    moverBody);
+
+  box.replaceChildren(topHead, briefSec, risingSec, tierSec, moverSec);
+  metaLayout = {
+    root: box,
+    modeSeg,
+    briefBody,
+    risingBody,
+    tierBody,
+    moverSeg,
+    moverBody,
+  };
+  return metaLayout;
+}
+
+function renderMetaBriefing() {
+  const ui = ensureMetaLayout();
+  if (!ui) return;
+
+  ui.modeSeg.set(metaMode);
+
+  // 1) 선택 모드 3줄 브리핑
+  const data = briefingCache[metaMode];
+  const list = el("div", { class: "mb-list" });
+  if (!data) list.append(el("p", { class: "stat", text: "불러오는 중…" }));
+  else if (!data.lines?.length) list.append(el("p", { class: "stat", text: "아직 브리핑이 없어요." }));
+  for (const item of data?.lines || []) {
+    const row = el("div", { class: "mb-row" },
+      el("span", { class: "mb-tag", text: item.tag || "메타" }),
+      el("span", { class: "mb-text", text: item.text || "" }));
+    list.append(row);
+  }
+  ui.briefBody.replaceChildren(list);
+
+  // 2) 급상승 선수 TOP 3 (상단 모드 기준)
+  const riseList = (data?.rising_players || []).slice(0, 3);
+  if (!data) {
+    ui.risingBody.replaceChildren(el("p", { class: "stat", text: "불러오는 중…" }));
+  } else if (!riseList.length) {
+    ui.risingBody.replaceChildren(el("p", { class: "stat", text: "비교할 급상승 선수 데이터가 아직 없어요." }));
+  } else {
+    ui.risingBody.replaceChildren(
+      el("div", { class: "mb-rising-grid" },
+        ...riseList.map((p) => {
+          const ch = ((Number(p.change) || 0) * 100).toFixed(1);
+          const card = el("button", {
+            type: "button",
+            class: "mb-rising-card",
+            ariaLabel: `${p.season || ""} ${p.player} 상세 보기`,
+          },
+            el("div", { class: "mb-rc-top" },
+              photo({ sp_id: p.sp_id, pid: p.pid, name: p.player, grade: p.grade }),
+              el("span", { class: "mb-delta pos", text: `+${ch}%p` })),
+            el("div", { class: "mb-rc-name" },
+              p.season_img ? el("img", { src: p.season_img, alt: p.season || "", class: "pick-ss", onerror() { this.remove(); } }) : null,
+              el("strong", { text: p.player || "-" })),
+            el("div", { class: "mb-rc-meta" },
+              el("span", { text: [p.main_role, p.usage_rate != null ? pct(p.usage_rate) : null].filter(Boolean).join(" · ") }),
+              p.price ? el("span", { class: "mb-rc-price", text: toMan(p.price) }) : null));
+          card.addEventListener("click", () => openMetaCardDetail(p.sp_id, p.grade));
+          return card;
+        })));
+  }
+
+  // 3) 오늘의 티어 커트라인 (슈퍼 챔피언스 · 챔피언스만)
+  const tierData = metaTiersCache[metaMode];
+  const tiers = (tierData?.tiers || []).filter((t) =>
+    t.tier_icon === 0 || t.tier_icon === 1 || t.tier === "슈퍼 챔피언스" || t.tier === "챔피언스");
+  if (!tierData) {
+    ui.tierBody.replaceChildren(el("p", { class: "stat", text: "불러오는 중…" }));
+  } else if (!tiers.length) {
+    ui.tierBody.replaceChildren(el("p", { class: "stat", text: "티어 커트라인 데이터가 아직 없어요." }));
+  } else {
+    ui.tierBody.replaceChildren(
+      el("div", { class: "mb-tier-list" },
+        ...tiers.map((t) => {
+          const shortLbl = TIER_SHORT[t.tier_icon] || (t.tier || "-").slice(0, 2);
+          const ico = t.tier_icon_url
+            ? el("img", {
+                src: t.tier_icon_url,
+                alt: t.tier || "",
+                class: "mb-tier-ico",
+                width: 28,
+                height: 28,
+                loading: "lazy",
+                onerror() { this.replaceWith(el("span", { class: "mb-tier-fb", text: shortLbl })); },
+              })
+            : el("span", { class: "mb-tier-fb", text: shortLbl });
+          const eloCut = t.min_elo != null ? `${Math.round(t.min_elo).toLocaleString()}+` : "-";
+          const rankRange = t.min_rank != null && t.max_rank != null
+            ? `${Number(t.min_rank).toLocaleString()}~${Number(t.max_rank).toLocaleString()}위`
+            : "-";
+          const avgSv = t.avg_squad_value ? toEok(t.avg_squad_value) : "-";
+          return el("div", { class: "mb-tier-row" },
+            el("div", { class: "mb-tier-lead" }, ico,
+              el("div", { class: "mb-tier-id" },
+                el("strong", { text: t.tier || shortLbl }),
+                el("span", { class: "stat", text: rankRange }))),
+            el("div", { class: "mb-tier-elo" },
+              el("span", { class: "mb-tier-k", text: "컷 ELO" }),
+              el("strong", { text: eloCut })),
+            el("div", { class: "mb-tier-sub" },
+              el("strong", { text: avgSv }),
+              el("span", { class: "stat", text: `${(t.rankers || 0).toLocaleString()}명` })));
+        })));
+  }
+
+  // 4) 오늘의 급등 · 급락 카드
+  ui.moverSeg.set(moverTab);
+  const mvData = marketMoversCache;
+  const mvList = moverTab === "falling" ? (mvData?.falling || []) : (mvData?.rising || []);
+  if (!mvData) {
+    ui.moverBody.replaceChildren(el("p", { class: "stat", text: "불러오는 중…" }));
+  } else if (!mvList.length) {
+    ui.moverBody.replaceChildren(el("p", { class: "stat", text: "비교할 시세 변동 카드가 아직 없어요." }));
+  } else {
+    ui.moverBody.replaceChildren(
+      el("div", { class: "mb-mover-list" },
+        ...mvList.map((it, idx) => {
+          const isUp = Number(it.change_pct) > 0;
+          const pctStr = `${isUp ? "+" : ""}${Number(it.change_pct).toFixed(1)}%`;
+          const row = el("button", {
+            type: "button",
+            class: "mb-mover-row",
+            ariaLabel: `${it.season || ""} ${it.name} ${it.grade}강 상세 보기`,
+          },
+            el("span", { class: "rk-num", text: String(idx + 1) }),
+            photo({ sp_id: it.sp_id, pid: it.pid, name: it.name, grade: it.grade }),
+            el("div", { class: "mb-mv-info" },
+              el("div", { class: "mb-mv-name" },
+                it.season_img ? el("img", { src: it.season_img, alt: it.season || "", class: "pick-ss", onerror() { this.remove(); } }) : null,
+                el("strong", { text: it.name || "-" }),
+                it.main_position ? el("span", { class: "stat", text: it.main_position }) : null),
+              el("span", { class: "stat mb-mv-price", text: `${toMan(it.prev_price)} → ${toMan(it.price)}` })),
+            el("span", { class: `mb-delta ${isUp ? "pos" : "neg"}`, text: pctStr }));
+          row.addEventListener("click", () => openMetaCardDetail(it.sp_id, it.grade));
+          return row;
+        })));
+  }
 }
 
 let metaTabOpen = false;
@@ -217,10 +404,12 @@ function setMetaTab(open) {
     $(`dist-${tab.dataset.mode}`).hidden = open || tab.dataset.mode !== rankMode;
   }
   $("meta-briefing").hidden = !open;
+  syncDetailStageVisibility();
   if (open) {
     renderMetaBriefing();
-    loadMetaBriefing("official");
-    loadMetaBriefing("manager");
+    loadMetaBriefing(metaMode);
+    loadMetaTiers(metaMode);
+    loadMarketMovers();
   }
 }
 
@@ -230,12 +419,54 @@ function loadMetaBriefing(rm = rankMode) {
   const req = api("/api/meta-briefing?mode=" + encodeURIComponent(rm))
     .then((d) => {
       briefingCache[rm] = d;
-      renderMetaBriefing();
+      if (metaTabOpen) renderMetaBriefing();
       return d;
     })
-    .catch(() => null)
+    .catch(() => {
+      if (!briefingCache[rm]) briefingCache[rm] = { lines: [], rising_players: [] };
+      if (metaTabOpen) renderMetaBriefing();
+      return null;
+    })
     .finally(() => { briefingReq[rm] = null; });
   briefingReq[rm] = req;
+  return req;
+}
+
+function loadMetaTiers(rm = metaMode) {
+  if (metaTiersCache[rm]) return Promise.resolve(metaTiersCache[rm]);
+  if (metaTiersReq[rm]) return metaTiersReq[rm];
+  const req = api("/api/tiers?mode=" + encodeURIComponent(rm))
+    .then((d) => {
+      metaTiersCache[rm] = d;
+      if (metaTabOpen) renderMetaBriefing();
+      return d;
+    })
+    .catch(() => {
+      if (!metaTiersCache[rm]) metaTiersCache[rm] = { tiers: [] };
+      if (metaTabOpen) renderMetaBriefing();
+      return null;
+    })
+    .finally(() => { metaTiersReq[rm] = null; });
+  metaTiersReq[rm] = req;
+  return req;
+}
+
+function loadMarketMovers() {
+  if (marketMoversCache) return Promise.resolve(marketMoversCache);
+  if (marketMoversReq) return marketMoversReq;
+  const req = api("/api/market-movers?limit=5")
+    .then((d) => {
+      marketMoversCache = d;
+      if (metaTabOpen) renderMetaBriefing();
+      return d;
+    })
+    .catch(() => {
+      if (!marketMoversCache) marketMoversCache = { rising: [], falling: [] };
+      if (metaTabOpen) renderMetaBriefing();
+      return null;
+    })
+    .finally(() => { marketMoversReq = null; });
+  marketMoversReq = req;
   return req;
 }
 
@@ -1372,6 +1603,8 @@ function stopSnow() {
 // 로그인한 회원은 자기 칸(u-회원id)에 두고 Supabase와 맞춘다. 로그인에서 막 돌아온 첫 화면은 authReady 뒤에 다시 만든다
 const sessionStore = () => createSessionStore(authUser() ? `u-${authUser().id}` : "main", { maxSessions: 30, remote: authUser() ? remoteSessions : null });
 let mainSessions = sessionStore();
+const BULK_TRASH_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 7h13l-.81 10.97c-.13 1.77-.95 2.53-2.73 2.53H9.04c-1.78 0-2.6-.76-2.73-2.53L5.5 7Z"/><path d="M3.5 7h17"/><path d="M9 7V5.05c0-.91.39-1.3 1.3-1.3h3.4c.91 0 1.3.39 1.3 1.3V7"/><path d="M10 11v5.5M14 11v5.5"/></svg>';
+const CHECK_SVG = '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>';
 let sessionsEnabled = false;
 let activeSessionId = null;
 let needsHistoryRestore = false;
@@ -1379,20 +1612,66 @@ let sessDrawerOpen = false;
 let sessFocusTimer = 0;
 let editingSessionId = null;
 let sessSearchQuery = "";
-let pendingDeleteSession = null;
+let sessSelectMode = false;
+const sessSelectedIds = new Set();
+let pendingDeleteSessions = [];
 
-function openDeleteConfirm(item) {
-  const modal = $("sess-confirm"), desc = $("sess-confirm-desc");
-  if (!modal || !item) return;
-  pendingDeleteSession = item;
-  if (desc) desc.textContent = `"${item.title || "새 세션"}" 세션의 대화 기록이 삭제되며 되돌릴 수 없어요.`;
+function syncSessBulkButton(totalCount) {
+  const btn = $("sess-bulk-btn");
+  if (!btn) return;
+  if (!totalCount) {
+    sessSelectMode = false;
+    sessSelectedIds.clear();
+    btn.disabled = true;
+    btn.classList.remove("is-selecting", "is-danger");
+    btn.innerHTML = BULK_TRASH_SVG;
+    btn.setAttribute("aria-pressed", "false");
+    btn.setAttribute("aria-label", "세션 선택 삭제");
+    btn.title = "세션 선택 삭제";
+    return;
+  }
+  btn.disabled = false;
+  if (!sessSelectMode) {
+    btn.classList.remove("is-selecting", "is-danger");
+    btn.innerHTML = BULK_TRASH_SVG;
+    btn.setAttribute("aria-pressed", "false");
+    btn.setAttribute("aria-label", "세션 선택 삭제");
+    btn.title = "세션 선택 삭제";
+  } else if (sessSelectedIds.size === 0) {
+    btn.classList.add("is-selecting");
+    btn.classList.remove("is-danger");
+    btn.innerHTML = BULK_TRASH_SVG;
+    btn.setAttribute("aria-pressed", "true");
+    btn.setAttribute("aria-label", "선택 모드 종료");
+    btn.title = "선택 모드 종료";
+  } else {
+    btn.classList.add("is-selecting", "is-danger");
+    btn.textContent = "삭제하기";
+    btn.setAttribute("aria-pressed", "true");
+    btn.setAttribute("aria-label", `선택한 ${sessSelectedIds.size}개 세션 삭제하기`);
+    btn.title = `선택한 ${sessSelectedIds.size}개 세션 삭제하기`;
+  }
+}
+
+function openDeleteConfirm(items) {
+  const modal = $("sess-confirm"), title = $("sess-confirm-title"), desc = $("sess-confirm-desc");
+  const list = (Array.isArray(items) ? items : [items]).filter(Boolean);
+  if (!modal || !list.length) return;
+  pendingDeleteSessions = list;
+  if (list.length === 1) {
+    if (title) title.textContent = "세션을 삭제할까요?";
+    if (desc) desc.textContent = `"${list[0].title || "새 세션"}" 세션의 대화 기록이 삭제되며 되돌릴 수 없어요.`;
+  } else {
+    if (title) title.textContent = `선택한 ${list.length}개의 세션을 삭제할까요?`;
+    if (desc) desc.textContent = `선택한 ${list.length}개 세션의 대화 기록이 영구 삭제되며 되돌릴 수 없어요.`;
+  }
   modal.hidden = false;
   $("sess-confirm-no")?.focus({ preventScroll: true });
 }
 
 function closeDeleteConfirm() {
   const modal = $("sess-confirm");
-  pendingDeleteSession = null;
+  pendingDeleteSessions = [];
   if (modal) modal.hidden = true;
 }
 
@@ -1412,6 +1691,8 @@ function setSessDrawer(open) {
     }, 240);
   } else {
     editingSessionId = null;
+    sessSelectMode = false;
+    sessSelectedIds.clear();
     sessSearchQuery = "";
     const inp = $("sess-search"), clr = $("sess-search-clear");
     if (inp) inp.value = "";
@@ -1440,6 +1721,11 @@ function renderSessionList() {
   const box = $("chat-sess-list");
   if (!box) return;
   const allItems = mainSessions.list();
+  const validIds = new Set(allItems.map((it) => it.id));
+  for (const id of [...sessSelectedIds]) {
+    if (!validIds.has(id)) sessSelectedIds.delete(id);
+  }
+  syncSessBulkButton(allItems.length);
   const countEl = $("sess-total-count");
   if (countEl) countEl.textContent = String(allItems.length);
   if (!allItems.length) {
@@ -1477,16 +1763,25 @@ function renderSessionList() {
     if (!items?.length) continue;
     const rows = items.map((item) => {
       const isActive = item.id === activeSessionId;
+      const isSelected = sessSelectMode && sessSelectedIds.has(item.id);
       const row = el("div", {
-        class: `csd-row${isActive ? " is-active" : ""}`,
-        role: "button",
+        class: `csd-row${isActive ? " is-active" : ""}${sessSelectMode ? " is-selecting" : ""}${isSelected ? " is-selected" : ""}`,
+        role: sessSelectMode ? "checkbox" : "button",
         tabIndex: 0,
-        ariaCurrent: isActive ? "true" : null,
+        ariaCurrent: !sessSelectMode && isActive ? "true" : null,
       });
-      const status = el("span", { class: "csd-status", ariaHidden: "true" }, el("span", { class: "csd-status-ring" }));
+      if (sessSelectMode) row.setAttribute("aria-checked", String(isSelected));
+      const status = el("span", { class: "csd-status", ariaHidden: "true" });
+      if (sessSelectMode) {
+        const chk = el("span", { class: `csd-check${isSelected ? " is-checked" : ""}` });
+        if (isSelected) chk.innerHTML = CHECK_SVG;
+        status.append(chk);
+      } else {
+        status.append(el("span", { class: "csd-status-ring" }));
+      }
       const copy = el("div", { class: "csd-copy" });
 
-      if (editingSessionId === item.id) {
+      if (!sessSelectMode && editingSessionId === item.id) {
         const inp = el("input", {
           type: "text",
           class: "csd-rename-input",
@@ -1513,27 +1808,30 @@ function renderSessionList() {
         copy.append(inp);
         requestAnimationFrame(() => { inp.focus(); inp.select(); });
       } else {
-        const editBtn = el("button", { type: "button", class: "csd-act", title: "제목 수정", ariaLabel: "제목 수정" });
-        editBtn.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
-        editBtn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          editingSessionId = item.id;
-          renderSessionList();
-        });
+        const acts = sessSelectMode ? null : (() => {
+          const editBtn = el("button", { type: "button", class: "csd-act", title: "제목 수정", ariaLabel: "제목 수정" });
+          editBtn.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+          editBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            editingSessionId = item.id;
+            renderSessionList();
+          });
 
-        const delBtn = el("button", { type: "button", class: "csd-act is-del", title: "세션 삭제", ariaLabel: "세션 삭제" });
-        delBtn.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4.5A1.5 1.5 0 0 1 9.5 3h5A1.5 1.5 0 0 1 16 4.5V6"/><path d="M6 6l1 14a1.5 1.5 0 0 0 1.5 1.5h7A1.5 1.5 0 0 0 17 20l1-14"/></svg>';
-        delBtn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          openDeleteConfirm(item);
-        });
+          const delBtn = el("button", { type: "button", class: "csd-act is-del", title: "세션 삭제", ariaLabel: "세션 삭제" });
+          delBtn.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4.5A1.5 1.5 0 0 1 9.5 3h5A1.5 1.5 0 0 1 16 4.5V6"/><path d="M6 6l1 14a1.5 1.5 0 0 0 1.5 1.5h7A1.5 1.5 0 0 0 17 20l1-14"/></svg>';
+          delBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            openDeleteConfirm(item);
+          });
+          return el("span", { class: "csd-acts" }, editBtn, delBtn);
+        })();
 
         const timeText = formatRelativeTime(item.updatedAt);
         const topRow = el("div", { class: "csd-top" },
           el("span", { class: "csd-title", text: item.title || "새 세션", title: item.title || "새 세션" }),
           el("span", { class: "csd-right" },
             timeText ? el("span", { class: "csd-time", text: timeText }) : null,
-            el("span", { class: "csd-acts" }, editBtn, delBtn)));
+            acts));
 
         const lastMention = [...(item.turns || [])].reverse().find((t) => t.mention)?.mention || "";
         const preview = sessionPreview(item);
@@ -1546,6 +1844,12 @@ function renderSessionList() {
       }
 
       const open = () => {
+        if (sessSelectMode) {
+          if (sessSelectedIds.has(item.id)) sessSelectedIds.delete(item.id);
+          else sessSelectedIds.add(item.id);
+          renderSessionList();
+          return;
+        }
         if (editingSessionId === item.id) return;
         loadSavedSession(item.id);
       };
@@ -1569,6 +1873,8 @@ function startNewSession({ focus = true, keepDrawer = false } = {}) {
   sessionId = null;
   activeSessionId = null;
   needsHistoryRestore = false;
+  sessSelectMode = false;
+  sessSelectedIds.clear();
   mainSessions.setActiveId(null);
   if (!keepDrawer) setSessDrawer(false);
   renderSessionList();
@@ -1867,6 +2173,12 @@ function setCustomPromptState(next) {
     squad_maker: next?.squad_maker !== false,
   };
   window.__fclmCustomPrompt = customPromptState;
+  const sub = $("acc-prompt-sub");
+  if (sub) {
+    sub.textContent = customPromptState.text
+      ? `적용 중 · ${customPromptState.text.slice(0, 22)}${customPromptState.text.length > 22 ? "…" : ""}`
+      : "말투·선호 조건 설정";
+  }
   const bar = $("chat-cp-bar");
   if (bar) bar.hidden = !(authUser() && customPromptState.text && customPromptState.main);
   window.dispatchEvent(new CustomEvent("fclm:custom-prompt", { detail: customPromptState }));
@@ -1971,42 +2283,277 @@ async function saveCustomPrompt() {
     saveBtn.disabled = false;
   }
 }
-function openAccount({ focusPrompt = false } = {}) {
-  const dialog = $("account-dialog"), user = authUser();
-  if (!user) return askLogin();
-  $("acc-name").textContent = user.name;
-  $("acc-email").textContent = user.email && user.email !== user.name ? user.email : "";
-  const prov = $("acc-provider");
-  prov.textContent = PROVIDER_NAME[user.provider] ? `${PROVIDER_NAME[user.provider]} 로그인` : "";
-  prov.classList.toggle("kakao", user.provider === "kakao");
-  const since = user.since && new Date(user.since);
-  $("acc-since").textContent = since && !isNaN(since) ? `${since.getFullYear()}년 ${since.getMonth() + 1}월부터 함께했어요` : "";
-  $("acc-saved").innerHTML = `${mainSessions.list().length}<small> 개</small>`;
-  $("acc-left").textContent = "–";
-  $("acc-reset").textContent = "";
-  fetch("/api/account", { headers: authHeader() }).then((r) => {
-    if (r.status === 401) {
-      if (dialog.open) dialog.close();
-      askLogin("로그인이 만료됐어요. 다시 로그인해 주세요.");
-      return null;
-    }
-    return r.ok ? r.json() : null;
-  }).then((d) => {
-    if (!d) return;
-    $("acc-plan").textContent = (d.plan || "free").toUpperCase();
-    $("acc-left").innerHTML = d.questions_left == null ? "무제한" : `${d.questions_left}<small> / ${d.per_day}회</small>`;
-    if (d.questions_left != null) $("acc-reset").textContent = untilKstMidnight();
-    $("acc-admin-badge").hidden = !d.admin;
-    $("acc-admin").hidden = !d.admin;
-  }).catch(() => {});
-  loadCustomPrompt();
-  if (!dialog.open) dialog.showModal();
-  if (focusPrompt) {
-    requestAnimationFrame(() => {
-      dialog.querySelector(".acc-prompt")?.scrollIntoView({ behavior: "smooth", block: "center" });
-      $("acc-prompt-input")?.focus({ preventScroll: true });
-    });
+const LOCAL_COACH_KEY = "fclm-local-coach-nickname";
+let myCoachNickname = "";
+let coachNickLoaded = false;
+let coachNickPromise = null;
+let coachHighlightTimer = 0;
+
+function setCoachMsg(text = "", kind = "") {
+  const elMsg = $("acc-coach-msg");
+  if (!elMsg) return;
+  elMsg.textContent = text;
+  elMsg.className = "acc-prompt-msg" + (kind ? ` is-${kind}` : "");
+}
+function setCoachNicknameState(nick) {
+  myCoachNickname = String(nick || "").trim().replace(/^@+/, "");
+  window.__fclmCoachNickname = myCoachNickname;
+  const sub = $("acc-coach-sub");
+  if (sub) sub.textContent = myCoachNickname ? `등록됨 · ${myCoachNickname}` : "미등록 · 내 스쿼드 바로 불러오기";
+  const input = $("acc-coach-input");
+  if (input && document.activeElement !== input) input.value = myCoachNickname;
+  window.dispatchEvent(new CustomEvent("fclm:coach-nickname", { detail: myCoachNickname }));
+}
+async function loadCoachNickname({ quiet = false } = {}) {
+  const saveBtn = $("acc-coach-save"), input = $("acc-coach-input");
+  if (!beta) {
+    let saved = "";
+    try { saved = localStorage.getItem(LOCAL_COACH_KEY) || ""; } catch {}
+    setCoachNicknameState(saved);
+    coachNickLoaded = true;
+    if (input) input.value = myCoachNickname;
+    if (!quiet) setCoachMsg("");
+    return myCoachNickname;
   }
+  if (!authUser()) {
+    setCoachNicknameState("");
+    coachNickLoaded = false;
+    return "";
+  }
+  if (!quiet && saveBtn) { saveBtn.disabled = true; setCoachMsg("불러오는 중…"); }
+  coachNickPromise = (async () => {
+    try {
+      const res = await authedFetch("/api/account/coach-nickname");
+      if (res.status === 401) return "";
+      if (!res.ok) throw new Error("load failed");
+      const d = await res.json();
+      setCoachNicknameState(d.coach_nickname || "");
+      coachNickLoaded = true;
+      if (input) input.value = myCoachNickname;
+      if (!quiet) setCoachMsg("");
+      return myCoachNickname;
+    } catch {
+      if (!quiet) setCoachMsg("구단주명을 불러오지 못했어요.", "err");
+      return myCoachNickname;
+    } finally {
+      if (!quiet && saveBtn) saveBtn.disabled = false;
+    }
+  })();
+  return coachNickPromise;
+}
+let coachCloseTimer = 0;
+function closeCoachDialogAfterSave() {
+  clearTimeout(coachCloseTimer);
+  const delay = matchMedia("(prefers-reduced-motion: reduce)").matches ? 120 : 340;
+  coachCloseTimer = setTimeout(() => {
+    const dlg = $("acc-coach-dialog");
+    if (dlg?.open) dlg.close();
+  }, delay);
+}
+async function saveCoachNickname() {
+  const input = $("acc-coach-input"), saveBtn = $("acc-coach-save");
+  if (!input || !saveBtn) return;
+  const cleaned = input.value.trim().replace(/^@+/, "").trim();
+  if (cleaned.length > 30) {
+    setCoachMsg("구단주명은 30자 이하로 입력해 주세요.", "err");
+    return;
+  }
+  if (!beta) {
+    try { cleaned ? localStorage.setItem(LOCAL_COACH_KEY, cleaned) : localStorage.removeItem(LOCAL_COACH_KEY); } catch {}
+    setCoachNicknameState(cleaned);
+    input.value = cleaned;
+    coachNickLoaded = true;
+    $("acc-coach-box")?.classList.remove("is-highlight");
+    setCoachMsg(cleaned ? "저장했어요. 이제 '나의 스쿼드 가져오기'로 바로 불러올 수 있어요." : "구단주명을 비웠어요.", "ok");
+    closeCoachDialogAfterSave();
+    return;
+  }
+  if (!authUser()) {
+    if ($("account-dialog").open) $("account-dialog").close();
+    askLogin("구단주명 저장은 로그인하면 쓸 수 있어요.");
+    return;
+  }
+  saveBtn.disabled = true;
+  setCoachMsg("저장 중…");
+  try {
+    const res = await authedFetch("/api/account/coach-nickname", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ nickname: cleaned }),
+    });
+    if (res.status === 401) {
+      if ($("account-dialog").open) $("account-dialog").close();
+      askLogin("로그인이 만료됐어요. 다시 로그인해 주세요.");
+      return;
+    }
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setCoachMsg(d.detail || "구단주명을 저장하지 못했어요.", "err");
+      return;
+    }
+    setCoachNicknameState(d.coach_nickname || "");
+    input.value = myCoachNickname;
+    coachNickLoaded = true;
+    $("acc-coach-box")?.classList.remove("is-highlight");
+    setCoachMsg(myCoachNickname ? "저장했어요. 이제 '나의 스쿼드 가져오기'로 바로 불러올 수 있어요." : "구단주명을 비웠어요.", "ok");
+    closeCoachDialogAfterSave();
+  } catch {
+    setCoachMsg("네트워크 오류로 저장하지 못했어요.", "err");
+  } finally {
+    saveBtn.disabled = false;
+  }
+}
+let guideSeq = 0;
+const guideTimers = [];
+function cancelGuideFlow() {
+  guideSeq++;
+  while (guideTimers.length) clearTimeout(guideTimers.pop());
+  $("mobile-acc")?.classList.remove("is-guided");
+  $("acc-coach-open")?.classList.remove("is-guided");
+}
+function closeAccSubDialogs() {
+  const cDlg = $("acc-coach-dialog"), pDlg = $("acc-prompt-dialog");
+  if (cDlg?.open) cDlg.close();
+  if (pDlg?.open) pDlg.close();
+}
+function openAccSubDialog(kind, { guide = false } = {}) {
+  cancelGuideFlow();
+  const dlg = $(kind === "coach" ? "acc-coach-dialog" : "acc-prompt-dialog");
+  const other = $(kind === "coach" ? "acc-prompt-dialog" : "acc-coach-dialog");
+  if (other?.open) other.close();
+  if (!dlg) return;
+  if (kind === "coach") {
+    clearTimeout(coachCloseTimer);
+    if (!coachNickLoaded && (authUser() || !beta)) loadCoachNickname({ quiet: guide });
+    else {
+      const input = $("acc-coach-input");
+      if (input) input.value = myCoachNickname;
+      if (!guide) setCoachMsg("");
+    }
+    if (!dlg.open) dlg.showModal();
+    requestAnimationFrame(() => {
+      const box = $("acc-coach-box"), input = $("acc-coach-input");
+      if (guide) {
+        if (box) {
+          box.classList.remove("is-highlight");
+          void box.offsetWidth;
+          box.classList.add("is-highlight");
+          clearTimeout(coachHighlightTimer);
+          coachHighlightTimer = setTimeout(() => box.classList.remove("is-highlight"), 2400);
+        }
+        setCoachMsg("먼저 내 구단주명을 입력하고 저장해 주세요.", "guide");
+      }
+      input?.focus({ preventScroll: true });
+    });
+  } else {
+    if (authUser()) loadCustomPrompt();
+    syncPromptCount();
+    if (!dlg.open) dlg.showModal();
+    requestAnimationFrame(() => $("acc-prompt-input")?.focus({ preventScroll: true }));
+  }
+}
+function openAccount({ focusPrompt = false, focusCoach = false } = {}) {
+  const dialog = $("account-dialog"), user = authUser();
+  if (!user && beta) return askLogin(focusCoach ? "나의 스쿼드 가져오기는 로그인 후 구단주명을 등록하면 쓸 수 있어요." : "");
+  if (user) {
+    $("acc-name").textContent = user.name;
+    $("acc-email").textContent = user.email && user.email !== user.name ? user.email : "";
+    const prov = $("acc-provider");
+    prov.textContent = PROVIDER_NAME[user.provider] ? `${PROVIDER_NAME[user.provider]} 로그인` : "";
+    prov.classList.toggle("kakao", user.provider === "kakao");
+    const since = user.since && new Date(user.since);
+    $("acc-since").textContent = since && !isNaN(since) ? `${since.getFullYear()}년 ${since.getMonth() + 1}월부터 함께했어요` : "";
+    $("acc-saved").innerHTML = `${mainSessions.list().length}<small> 개</small>`;
+    $("acc-left").textContent = "–";
+    $("acc-reset").textContent = "";
+    $("acc-logout").hidden = false;
+    fetch("/api/account", { headers: authHeader() }).then((r) => {
+      if (r.status === 401) {
+        if (dialog.open) dialog.close();
+        askLogin("로그인이 만료됐어요. 다시 로그인해 주세요.");
+        return null;
+      }
+      return r.ok ? r.json() : null;
+    }).then((d) => {
+      if (!d) return;
+      $("acc-plan").textContent = (d.plan || "free").toUpperCase();
+      $("acc-left").innerHTML = d.questions_left == null ? "무제한" : `${d.questions_left}<small> / ${d.per_day}회</small>`;
+      if (d.questions_left != null) $("acc-reset").textContent = untilKstMidnight();
+      $("acc-admin-badge").hidden = !d.admin;
+      $("acc-admin").hidden = !d.admin;
+      if (typeof d.coach_nickname === "string") {
+        setCoachNicknameState(d.coach_nickname);
+        coachNickLoaded = true;
+      }
+    }).catch(() => {});
+    loadCustomPrompt({ quiet: true });
+    loadCoachNickname({ quiet: true });
+  } else {
+    $("acc-name").textContent = "게스트";
+    $("acc-email").textContent = "로컬 환경 설정";
+    $("acc-provider").textContent = "";
+    $("acc-since").textContent = "";
+    $("acc-saved").innerHTML = `${mainSessions.list().length}<small> 개</small>`;
+    $("acc-plan").textContent = "LOCAL";
+    $("acc-left").textContent = "–";
+    $("acc-reset").textContent = "";
+    $("acc-admin-badge").hidden = true;
+    $("acc-admin").hidden = true;
+    $("acc-logout").hidden = true;
+    loadCoachNickname({ quiet: true });
+  }
+  if (!dialog.open) dialog.showModal();
+  if (focusCoach) {
+    requestAnimationFrame(() => openAccSubDialog("coach", { guide: true }));
+  } else if (focusPrompt) {
+    requestAnimationFrame(() => openAccSubDialog("prompt"));
+  }
+}
+function guideToCoachNickname() {
+  if (beta && !authUser()) {
+    askLogin("나의 스쿼드 가져오기는 로그인 후 마이페이지에 구단주명을 등록하면 쓸 수 있어요.");
+    return;
+  }
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    openAccount({ focusCoach: true });
+    return;
+  }
+  cancelGuideFlow();
+  const seq = guideSeq;
+  const desktop = matchMedia("(min-width: 861px)").matches;
+  const later = (ms, fn) => {
+    guideTimers.push(setTimeout(() => { if (seq === guideSeq) fn(); }, ms));
+  };
+  if (desktop) {
+    sidebar?.open();
+    later(150, () => sidebar?.pulseAccount(240));
+  } else {
+    const mAcc = $("mobile-acc");
+    if (mAcc) {
+      mAcc.classList.remove("is-guided");
+      void mAcc.offsetWidth;
+      mAcc.classList.add("is-guided");
+      later(280, () => mAcc.classList.remove("is-guided"));
+    }
+  }
+  later(310, () => {
+    openAccount();
+    if (desktop) sidebar?.close();
+  });
+  later(470, () => {
+    if (!$("account-dialog").open) return;
+    const btn = $("acc-coach-open");
+    if (btn) {
+      btn.classList.remove("is-guided");
+      void btn.offsetWidth;
+      btn.classList.add("is-guided");
+      later(240, () => btn.classList.remove("is-guided"));
+    }
+  });
+  later(640, () => {
+    if (!$("account-dialog").open || $("acc-coach-dialog")?.open) return;
+    openAccSubDialog("coach", { guide: true });
+  });
 }
 // 하루 질문 수는 한국 시간 자정에 다시 채워진다 → "6시간 뒤 초기화" / "40분 뒤 초기화"
 function untilKstMidnight() {
@@ -2014,14 +2561,28 @@ function untilKstMidnight() {
   return left >= 3_600_000 ? `${Math.floor(left / 3_600_000)}시간 뒤 초기화` : `${Math.max(1, Math.ceil(left / 60_000))}분 뒤 초기화`;
 }
 $("acc-close").addEventListener("click", () => $("account-dialog").close());
+$("account-dialog").addEventListener("close", () => { cancelGuideFlow(); closeAccSubDialogs(); });
 $("account-dialog").addEventListener("click", (ev) => { if (ev.target === ev.currentTarget) ev.currentTarget.close(); }); // 바깥(배경) 누르면 닫기
+$("acc-coach-open")?.addEventListener("click", () => openAccSubDialog("coach"));
+$("acc-prompt-open")?.addEventListener("click", () => openAccSubDialog("prompt"));
+$("acc-coach-close")?.addEventListener("click", () => $("acc-coach-dialog")?.close());
+$("acc-prompt-close")?.addEventListener("click", () => $("acc-prompt-dialog")?.close());
+$("acc-coach-dialog")?.addEventListener("close", () => clearTimeout(coachCloseTimer));
+$("acc-coach-dialog")?.addEventListener("click", (ev) => { if (ev.target === ev.currentTarget) ev.currentTarget.close(); });
+$("acc-prompt-dialog")?.addEventListener("click", (ev) => { if (ev.target === ev.currentTarget) ev.currentTarget.close(); });
 $("acc-logout").addEventListener("click", () => logout());
 $("acc-prompt-input")?.addEventListener("input", () => { syncPromptCount(); setPromptMsg(""); });
 $("acc-scope-main")?.addEventListener("change", () => setPromptMsg(""));
 $("acc-scope-sm")?.addEventListener("change", () => setPromptMsg(""));
 $("acc-prompt-save")?.addEventListener("click", () => saveCustomPrompt());
+$("acc-coach-save")?.addEventListener("click", () => saveCoachNickname());
+$("acc-coach-input")?.addEventListener("input", () => setCoachMsg(""));
+$("acc-coach-input")?.addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter" && !ev.isComposing) { ev.preventDefault(); saveCoachNickname(); }
+});
 $("chat-cp-pill")?.addEventListener("click", () => openAccount({ focusPrompt: true }));
 window.addEventListener("fclm:open-account-prompt", () => openAccount({ focusPrompt: true }));
+window.addEventListener("fclm:open-account-coach", () => guideToCoachNickname());
 $("acc-history").addEventListener("click", () => {
   $("account-dialog").close();
   setNavView("home");
@@ -2038,7 +2599,12 @@ const authReady = initAuth().then((b) => {
   syncAccountUI();
   reportVisit(location.pathname, document.referrer);
   if (b.loginError) askLogin(b.loginError, true); // 로그인 실패 안내 (예전 로그인은 그대로)
-  if (beta && authUser()) loadCustomPrompt({ quiet: true });
+  if (beta && authUser()) {
+    loadCustomPrompt({ quiet: true });
+    loadCoachNickname({ quiet: true });
+  } else if (!beta) {
+    loadCoachNickname({ quiet: true });
+  }
   if (beta && !authUser()) { // 로그인 전용 기능의 입구를 보여 준다 (누르면 로그인 창)
     refreshScreenshotMenus();
     $("chat-sess-bar").hidden = false;
@@ -2452,7 +3018,7 @@ function showComparison(comparison, scroll = !NARROW.matches) {
   shownComparison = comparison;
   syncComparisonButtons(...document.querySelectorAll(".comparison-toggle"));
   $("squad-panel").hidden = !!comparison || !shownSquad;
-  $("detail-stage").hidden = activeNav !== "home" || (!NARROW.matches && !!(comparison || shownSquad));
+  syncDetailStageVisibility();
   syncSquadButtons(...document.querySelectorAll(".squad-toggle"));
   if (!comparison) return;
   squadHint.hidden = true;
@@ -2554,7 +3120,7 @@ function showSquad(sq, { status = null, prev = null } = {}) {
   if (sq && sq !== shownSquad) recordFeature("squad_view");
   shownSquad = sq;
   panel.hidden = !sq;
-  $("detail-stage").hidden = activeNav !== "home" || (!NARROW.matches && (!!sq || !$("comparison-panel").hidden));
+  syncDetailStageVisibility();
   if (!sq) squadHint.hidden = true;
   else if (opening) requestAnimationFrame(showSquadHint);
   syncSquadButtons(...document.querySelectorAll(".squad-toggle"));
@@ -2800,11 +3366,59 @@ const screenshotListeners = new Set();
 // 비로그인: 로그인하면 쓸 수 있는 기능도 메뉴엔 보이고, 누르면 로그인 창을 띄운다
 const screenshotLocked = () => !screenshotEnabled && beta && !authUser();
 const askScreenshotLogin = () => askLogin("스크린샷으로 스쿼드 가져오기는 로그인하면 쓸 수 있어요.");
+async function attachMySquadInMainChat() {
+  if (beta && !authUser()) {
+    askLogin("나의 스쿼드 가져오기는 로그인 후 마이페이지에 구단주명을 등록하면 쓸 수 있어요.");
+    return;
+  }
+  if (!coachNickLoaded) await loadCoachNickname({ quiet: true });
+  if (!myCoachNickname) {
+    guideToCoachNickname();
+    return;
+  }
+  closeScreenshotBox({ focus: false });
+  showTeam(`@${myCoachNickname} 불러오는 중…`);
+  try {
+    const res = await fetch("/api/team", {
+      method: "POST",
+      headers: headers(),
+      body: JSON.stringify({ nickname: myCoachNickname, session_id: sessionId, mode: rankMode }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showTeam();
+      openTeamBox("@");
+      $("team-name").value = myCoachNickname;
+      teamMode = rankMode;
+      teamModePills.set(teamMode);
+      $("team-hint").className = "hint err";
+      $("team-hint").textContent = data.detail || "내 스쿼드를 불러오지 못했어요. 구단주명을 확인해 주세요.";
+      return;
+    }
+    recordFeature("team_attach");
+    sessionId = data.session_id;
+    const mentionText = data.mode === "manager" ? `${data.mention} (감독모드)` : data.mention;
+    team = {
+      view: data.view,
+      mention: mentionText,
+      nickname: data.nickname || myCoachNickname,
+      mode: data.mode || rankMode,
+      label: data.label + (data.old ? " (30일 넘은 경기)" : ""),
+    };
+    showTeam();
+    $("msg")?.focus();
+  } catch {
+    showTeam();
+    openTeamBox("@");
+    $("team-name").value = myCoachNickname;
+    $("team-hint").className = "hint err";
+    $("team-hint").textContent = "연결이 끊겼어요. 인터넷 연결을 확인하고 다시 해 주세요.";
+  }
+}
+const MY_SQUAD_ICON = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block;margin:auto"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>';
 const buildMainGooActions = () => {
-  const actions = [
-    { mark: "@", label: "구단주명으로 스쿼드 가져오기", run: () => openTeamBox("@") },
-    { mark: "#", label: "스쿼드 피드 ID로 스쿼드 가져오기", run: () => openTeamBox("#") },
-  ];
+  // 메뉴는 + 위로 쌓이므로 배열의 뒤쪽 항목이 화면 위쪽에 보인다.
+  const actions = [];
   if (screenshotEnabled || screenshotLocked()) {
     actions.push({
       mark: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block;margin:auto"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.5"/><path d="m21 16-5-5-4 4-2-2-7 7"/></svg>',
@@ -2812,8 +3426,12 @@ const buildMainGooActions = () => {
       run: () => (screenshotLocked() ? askScreenshotLogin() : openScreenshotBox()),
     });
   }
-  // 메뉴는 + 위로 쌓이므로 마지막 항목이 맨 위: 화면 연결을 맨 위, 그 아래 스쿼드 가져오기들
-  actions.push({ mark: ">", label: "보고 있는 화면 연결", run: () => attachViewTag() });
+  actions.push(
+    { mark: "#", label: "스쿼드 피드 ID로 스쿼드 가져오기", run: () => openTeamBox("#") },
+    { mark: "@", label: "구단주명으로 스쿼드 가져오기", run: () => openTeamBox("@") },
+    { mark: MY_SQUAD_ICON, label: "나의 스쿼드 가져오기", run: () => attachMySquadInMainChat() },
+    { mark: ">", label: "보고 있는 화면 연결", run: () => attachViewTag() },
+  );
   return actions;
 };
 // 입력창의 + (구 메뉴): @·#·>를 몰라도 팀·화면 연결을 찾을 수 있게
@@ -2827,6 +3445,24 @@ $("sess-list-btn")?.addEventListener("click", () => (sessionsEnabled ? setSessDr
 $("sess-close-btn")?.addEventListener("click", () => setSessDrawer(false));
 $("chat-sess-scrim")?.addEventListener("click", () => setSessDrawer(false));
 $("sess-drawer-new")?.addEventListener("click", () => startNewSession());
+$("sess-bulk-btn")?.addEventListener("click", () => {
+  const allItems = mainSessions.list();
+  if (!allItems.length) return;
+  if (!sessSelectMode) {
+    sessSelectMode = true;
+    sessSelectedIds.clear();
+    editingSessionId = null;
+    renderSessionList();
+    return;
+  }
+  if (!sessSelectedIds.size) {
+    sessSelectMode = false;
+    renderSessionList();
+    return;
+  }
+  const targets = allItems.filter((it) => sessSelectedIds.has(it.id));
+  if (targets.length) openDeleteConfirm(targets);
+});
 $("sess-search")?.addEventListener("input", (ev) => {
   sessSearchQuery = ev.target.value || "";
   const clr = $("sess-search-clear");
@@ -2843,11 +3479,14 @@ $("sess-search-clear")?.addEventListener("click", () => {
 $("sess-confirm-no")?.addEventListener("click", () => closeDeleteConfirm());
 $("sess-confirm")?.addEventListener("click", (ev) => { if (ev.target === $("sess-confirm")) closeDeleteConfirm(); });
 $("sess-confirm-yes")?.addEventListener("click", () => {
-  const target = pendingDeleteSession;
+  const targets = [...pendingDeleteSessions];
   closeDeleteConfirm();
-  if (!target) return;
-  const deletingActive = target.id === activeSessionId;
-  mainSessions.remove(target.id);
+  if (!targets.length) return;
+  const ids = targets.map((t) => t.id);
+  const deletingActive = ids.includes(activeSessionId);
+  mainSessions.removeMany(ids);
+  sessSelectMode = false;
+  sessSelectedIds.clear();
   if (deletingActive) startNewSession({ focus: false, keepDrawer: true });
   else renderSessionList();
 });
@@ -2856,6 +3495,13 @@ window.addEventListener("keydown", (ev) => {
   if ($("sess-confirm") && !$("sess-confirm").hidden) {
     ev.preventDefault();
     closeDeleteConfirm();
+    return;
+  }
+  if (sessDrawerOpen && sessSelectMode) {
+    ev.preventDefault();
+    sessSelectMode = false;
+    sessSelectedIds.clear();
+    renderSessionList();
     return;
   }
   if (sessDrawerOpen && !editingSessionId) {
@@ -3615,6 +4261,7 @@ function animateChart(rm) {
 }
 
 function showDistribution(m, dm, min, max, selected = null, highlight = null, { closePanels = false } = {}) {
+  if (metaTabOpen) setMetaTab(false);
   const st = modeState[m];
   const changed = st.mode !== dm || st.svMin !== min || st.svMax !== max;
   const switching = rankMode !== m;
@@ -3732,12 +4379,48 @@ function loadSquadMaker() {
       isScreenshotEnabled: () => screenshotEnabled,
       screenshotLocked,
       askScreenshotLogin,
+      remoteUserData,
+      getAuthUser: () => authUser(),
+      isLoginEnabled: () => beta,
+      askAccountLogin: (msg) => askLogin(msg || "로그인하면 계정에 저장되어 다른 기기에서도 이어 볼 수 있어요."),
+      getMyCoachNickname: async () => {
+        if (!coachNickLoaded && (authUser() || !beta)) await loadCoachNickname({ quiet: true });
+        return myCoachNickname;
+      },
+      openMyCoachSettings: () => guideToCoachNickname(),
+      isLoggedIn: () => !!authUser(),
+      askReviewLogin: () => askLogin("선수 후기 요약은 로그인하면 쓸 수 있어요."),
       onAuthRequired: (msg) => { if (beta) askLogin(msg || "로그인하면 계속 쓸 수 있어요."); },
       onScreenshotAccessChange: (fn) => { screenshotListeners.add(fn); if (screenshotEnabled) fn(true); },
-      sendToMainChat: (sqView) => {
-        setNavView("home");
-        openSquad(sqView);
-        $("msg")?.focus();
+      sendToMainChat: async (sqPayload) => {
+        try {
+          const res = await fetch("/api/team/custom", {
+            method: "POST",
+            headers: headers(),
+            body: JSON.stringify({
+              title: sqPayload.title || "스쿼드메이커 스쿼드",
+              formation: sqPayload.formation || null,
+              mode: sqPayload.mode === "manager" ? "manager" : "official",
+              team_color: sqPayload.team_color || null,
+              slots: sqPayload.slots || [],
+              totals: sqPayload.totals || {},
+              session_id: sessionId,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) return data.detail || "메인 챗봇으로 보내지 못했어요.";
+          recordFeature("team_attach");
+          sessionId = data.session_id;
+          const mentionText = data.mode === "manager" ? `${data.mention} (감독모드)` : data.mention;
+          team = { view: data.view, mention: mentionText, label: data.label };
+          showTeam();
+          setNavView("home");
+          if (data.view) openSquad(data.view);
+          $("msg")?.focus();
+          return "";
+        } catch {
+          return "연결이 끊겨 메인 챗봇으로 보내지 못했어요.";
+        }
       },
     })
   ).catch((err) => {
@@ -3812,7 +4495,7 @@ function setNavView(next, { skipOnShow = false, push = true } = {}) {
   for (const node of document.querySelectorAll("[data-home-el]")) {
     node.hidden = next !== "home";
   }
-  $("detail-stage").hidden = next !== "home" || (!NARROW.matches && (!!shownSquad || !!shownComparison));
+  syncDetailStageVisibility();
   for (const node of document.querySelectorAll(".nav-view")) {
     node.hidden = node.dataset.view !== next;
   }

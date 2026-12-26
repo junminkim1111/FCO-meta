@@ -122,7 +122,26 @@
   & .csd-search-wrap { border-bottom-color: var(--line); }
   & .csd-search { background: var(--panel); border-color: var(--line); color: var(--text); }
   & .csd-row.is-active { background: var(--panel); border-color: var(--line-strong); }
+  & .csd-row.is-selected { background: color-mix(in srgb, var(--pick) 12%, var(--field)); border-color: var(--pick); }
   & .csd-status-ring { border-color: var(--line-strong); }
+  & .csd-check { border-color: var(--line-strong); background: var(--field); }
+  & .csd-check.is-checked { background: var(--pick); border-color: var(--pick); color: #fffaf0; }
+  & .csd-bulk-btn.is-selecting { background: color-mix(in srgb, var(--pick) 12%, var(--field)); border-color: var(--pick); color: var(--pick); }
+  & .csd-bulk-btn.is-danger { background: color-mix(in srgb, var(--loss) 14%, var(--field)); border-color: var(--loss); color: var(--loss); }
+  & .mb-delta.pos { color: #1f7a45; background: rgba(31, 122, 69, .12); }
+  & .mb-delta.neg { color: var(--loss); background: rgba(160, 55, 55, .12); }
+  & .rec-bench-delta.pos { color: #266b52; background: rgba(38, 107, 82, .11); }
+  & .rec-bench-delta.neg { color: var(--loss); background: rgba(160, 55, 55, .12); }
+  & .rec-bench-fill.pos { background: #3b8267; }
+  & .rec-bench-fill.neg { background: var(--loss); }
+  & .rec-match-card.is-win .rec-res-pill { color: #234e80; }
+  & .rec-match-card.is-loss .rec-res-pill { color: var(--loss); }
+  & .rec-bs-players td.rt.is-mom { color: #8a5600; }
+  & .sm-review-hl { background: color-mix(in srgb, var(--action) 16%, transparent); color: var(--strong); }
+  & .sm-review-hl.is-pos { background: rgba(31, 122, 69, .09); color: #1f5c3a; }
+  & .sm-review-hl.is-neg { background: rgba(160, 55, 55, .09); color: #8c2d2d; }
+  & .acc-sub-dialog .acc-prompt-msg.is-ok { color: #1f7a45; }
+  & #account-dialog .acc-prompt-msg.is-ok { color: #1f7a45; }
   & .csd-title { color: var(--text); }
   & .csd-row.is-active .csd-title { color: var(--text); }
   & .csd-foot { border-top-color: var(--line); color: var(--muted); }

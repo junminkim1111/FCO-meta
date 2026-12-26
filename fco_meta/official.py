@@ -209,11 +209,91 @@ COACH_PAGE = f"{BASE}/datacenter/coachhelper"
 POSITION_NO = {"GK": 0, "SW": 1, "RWB": 2, "RB": 3, "RCB": 4, "CB": 5, "LCB": 6, "LB": 7, "LWB": 8, "RDM": 9, "CDM": 10,
                "LDM": 11, "RM": 12, "RCM": 13, "CM": 14, "LCM": 15, "LM": 16, "RAM": 17, "CAM": 18, "LAM": 19, "RF": 20,
                "CF": 21, "LF": 22, "RW": 23, "RS": 24, "ST": 25, "LS": 26, "LW": 27}
+TRAIT_ICON_BASE = "https://fco.dn.nexoncdn.co.kr/live/externalAssets/common/traits/trait_icon_"
+TRAINING_TRAIT_S_ICON_BASE = "https://fco.dn.nexoncdn.co.kr/live/externalAssets/common/trainingTrait/training_trait_s_icon_"
+TRAINING_TRAIT_ICON_BASE = "https://fco.dn.nexoncdn.co.kr/live/externalAssets/common/trainingTrait/training_trait_icon_"
+_POSITION_FALLBACK = {
+    "DM": "CDM", "LS": "ST", "RS": "ST", "LF": "CF", "RF": "CF",
+    "LAM": "CAM", "RAM": "CAM", "LCM": "CM", "RCM": "CM",
+    "LDM": "CDM", "RDM": "CDM", "LCB": "CB", "RCB": "CB",
+}
 _coach_cache = {}
+_coach_detail_cache = {}
 
 
 def _ranked(rows, top=5):
     return [f"{r['name']} {r['ratio']:.0%} ({r['count']:,}건)" for r in (rows or [])[:top]]
+
+
+def _normalize_coach_position(position):
+    pos = str(position or "").upper().strip()
+    if pos in POSITION_NO:
+        return pos
+    return _POSITION_FALLBACK.get(pos, "ST")
+
+
+def _fetch_coach_raw(path, data):
+    with httpx.Client(timeout=10, follow_redirects=True) as client:
+        client.get(COACH_PAGE).raise_for_status()
+        token = client.cookies.get("_dpvmTldhsfkdls_xhfptm") or ""
+        r = client.post(
+            f"{BASE}/datacenter/{path}",
+            data={**data, "__RequestVerificationToken": token},
+            headers={"X-Requested-With": "XMLHttpRequest"},
+        )
+        return r.raise_for_status().json()
+
+
+def _trait_items(rows, *, kind, top=4):
+    out = []
+    for r in rows or []:
+        ratio = round(float(r.get("ratio") or 0.0), 4)
+        if round(ratio * 100) <= 3:
+            continue
+        id_str = str(r.get("id") if r.get("id") is not None else "").strip()
+        is_num = id_str.isdigit()
+        item = {
+            "id": id_str,
+            "name": str(r.get("name") or "").strip(),
+            "ratio": ratio,
+            "count": int(r.get("count") or 0),
+            "desc": str(r.get("desc") or "").strip(),
+        }
+        if kind == 11:
+            item["icon_url"] = f"{TRAINING_TRAIT_S_ICON_BASE}{int(id_str):03d}.png" if is_num else None
+            item["fallback_icon_url"] = f"{TRAINING_TRAIT_ICON_BASE}{int(id_str):03d}.png" if is_num else None
+        else:
+            item["icon_url"] = f"{TRAIT_ICON_BASE}{int(id_str):02d}.png" if is_num else None
+        out.append(item)
+        if len(out) >= top:
+            break
+    return out
+
+
+def coach_traits_detail(position, spid, get=None):
+    """Structured popular 8강/11강 traits with official Nexon CDN icon URLs for one card."""
+    pos = _normalize_coach_position(position)
+    sp_int = int(spid)
+    hour = datetime.now(KST).strftime("%Y-%m-%d %H")
+    key = (pos, sp_int)
+    if key in _coach_detail_cache and _coach_detail_cache[key][0] == hour:
+        return _coach_detail_cache[key][1]
+    if get is None:
+        data = _fetch_coach_raw("CoachHelperRecommendCoachListForPlayer", {"n8SpId": sp_int, "n4PositionNo": POSITION_NO[pos]})
+    else:
+        data = get("CoachHelperRecommendCoachListForPlayer", {"n8SpId": sp_int, "n4PositionNo": POSITION_NO[pos]})
+    if not data.get("PlayerInfo"):
+        raise ValueError("데이터센터에 그 카드의 특성 정보가 없음")
+    out = {
+        "position": pos,
+        "updated": data.get("updatedate"),
+        "trait_8": _trait_items(data.get("TraitList_8"), kind=8, top=4),
+        "trait_11": _trait_items(data.get("TraitList_11"), kind=11, top=4),
+    }
+    if len(_coach_detail_cache) > 500:
+        _coach_detail_cache.clear()
+    _coach_detail_cache[key] = (hour, out)
+    return out
 
 
 def coach_traits(position, spid=None, get=None):

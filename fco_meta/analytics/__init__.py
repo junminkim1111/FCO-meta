@@ -1,4 +1,4 @@
-from .efficiency import upgrade_card_detail, upgrade_top
+from .efficiency import market_price_movers, upgrade_card_detail, upgrade_top
 from .formation_view import (
     PICK_ROLE_GROUPS,
     best_eleven,
@@ -28,6 +28,7 @@ from .rankers import (
     SQUAD_VALUE_BANDS,
     SQUAD_VALUE_BAND_MAP,
     query_rankers,
+    ranker_benchmarks,
     ranker_profile,
     search_rankers,
     snapshot_trend_deltas,
@@ -79,11 +80,13 @@ __all__ = [
     "calc_transfer_fee",
     "card_training_info",
     "formation_matchups",
+    "market_price_movers",
     "player_roles",
     "position_picks",
     "query_rankers",
     "query_shop_efficiency",
     "query_squads",
+    "ranker_benchmarks",
     "ranker_profile",
     "ranker_stats_summary",
     "resolve_stat",
