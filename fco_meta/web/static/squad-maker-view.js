@@ -224,6 +224,7 @@ export function mountSquadMakerView(container, deps) {
     remoteUserData = null, getAuthUser = () => null, isLoginEnabled = () => false, askAccountLogin,
     getMyCoachNickname, openMyCoachSettings,
   } = deps;
+  const logoLoading = () => el("div", { class: "rec-loading" }, el("div", { class: "logo-loader", role: "status", ariaLabel: "불러오는 중" }));
 
   let meta = {
     salary_cap: SALARY_CAP,
@@ -1102,7 +1103,7 @@ export function mountSquadMakerView(container, deps) {
       return card;
     };
     const metaTabBody = () => {
-      if (metaLoading || !metaLoaded) return el("div", { class: "sm-meta-loading" }, el("p", { class: "stat", text: "랭커 통계를 불러오는 중…" }));
+      if (metaLoading || !metaLoaded) return el("div", { class: "sm-meta-loading" }, logoLoading());
       const t8 = (metaData?.trait_8 || []).filter((t) => Math.round((Number(t.ratio) || 0) * 100) > 3).slice(0, 4);
       const t11 = (metaData?.trait_11 || []).filter((t) => Math.round((Number(t.ratio) || 0) * 100) > 3).slice(0, 4);
       const rs = metaData?.ranker_stats || null;
@@ -1179,7 +1180,7 @@ export function mountSquadMakerView(container, deps) {
     const tabBody = () => {
       if (tab === "meta") return metaTabBody();
       if (tab === "reviews") return reviewTabBody();
-      if (!d) return el("p", { class: "stat", text: "불러오는 중…" });
+      if (!d) return logoLoading();
       if (tab === "traits") {
         const sm = Number(d.skill_moves) || 0;
         return el("div", {},
@@ -1241,7 +1242,7 @@ export function mountSquadMakerView(container, deps) {
                 return el("div", { class: "sm-dt-line" }, el("span", { text: k }), el("strong", { class: statTier(tv), text: String(tv) }));
               }))
               : el("p", { class: "stat", text: "세부 능력치를 가져오지 못했어요." }))
-              : el("p", { class: "stat", text: "상세 능력치를 불러오는 중…" }))),
+              : logoLoading())),
         ...(fromMain ? [] : [el("div", { class: "sm-modal-foot" }, placeBtn)]),
       );
       if (focusKey) detailDialog.querySelector(`[data-k="${focusKey}"]`)?.focus();
@@ -1329,7 +1330,7 @@ export function mountSquadMakerView(container, deps) {
     };
     const tabBody = () => {
       const [L, R] = sides;
-      if (!L.d || !R.d) return el("p", { class: "stat", text: "능력치를 불러오는 중…" });
+      if (!L.d || !R.d) return logoLoading();
       if (tab === "stats") {
         return el("div", { class: "sm-cmp-stats" }, bigOvr(L, R), el("div", { class: "sm-cmp-list" }, ...rows(boosted(L), boosted(R))), bigOvr(R, L));
       }
@@ -1394,7 +1395,7 @@ export function mountSquadMakerView(container, deps) {
     const seq = ++dialogSeq;
     const closeBtn = el("button", { type: "button", class: "sm-modal-close", text: "✕", ariaLabel: "닫기" });
     closeBtn.addEventListener("click", closeDetailDialog);
-    const body = el("div", { class: "sm-modal-body" }, el("p", { class: "stat", text: "다른 시즌 카드를 불러오는 중…" }));
+    const body = el("div", { class: "sm-modal-body" }, logoLoading());
     detailDialog.replaceChildren(
       el("div", { class: "sm-modal-head" },
         el("div", { class: "sm-modal-title" }, el("strong", { text: `${p.name} 시즌 변경` })), closeBtn),
@@ -4601,7 +4602,7 @@ export function mountSquadMakerView(container, deps) {
     resultsStatus.textContent = "선수를 찾고 있어요…";
     if (!resultsList.querySelector(".sm-card-row")) { // 처음엔 글 대신 빈 행 모양으로
       resultsStatus.textContent = "";
-      resultsList.replaceChildren(...Array.from({ length: 6 }, () => el("i", { class: "sk sk-row", ariaHidden: "true" })));
+      if (!resultsList.querySelector(".logo-loader")) resultsList.replaceChildren(...Array.from({ length: 6 }, () => el("i", { class: "sk sk-row", ariaHidden: "true" })));
     }
     let localCards = [];
     try {
@@ -4626,8 +4627,8 @@ export function mountSquadMakerView(container, deps) {
     if (localCards.length) {
       renderSearchResults(localCards);
     } else {
-      resultsStatus.textContent = "선수를 찾고 있어요…";
-      resultsList.replaceChildren();
+      resultsStatus.textContent = "";
+      resultsList.replaceChildren(logoLoading());
     }
 
     liveTimer = setTimeout(async () => {

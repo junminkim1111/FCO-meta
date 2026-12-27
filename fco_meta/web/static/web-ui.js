@@ -265,6 +265,8 @@ function ensureMetaLayout() {
   return metaLayout;
 }
 
+const metaSkel = (cls, n) => Array.from({ length: n }, () => el("i", { class: `sk ${cls}`, ariaHidden: "true" })); // 불러오는 동안 실제 줄과 같은 자리의 회색 덩어리
+
 function renderMetaBriefing() {
   const ui = ensureMetaLayout();
   if (!ui) return;
@@ -274,7 +276,7 @@ function renderMetaBriefing() {
   // 1) 선택 모드 3줄 브리핑
   const data = briefingCache[metaMode];
   const list = el("div", { class: "mb-list" });
-  if (!data) list.append(el("p", { class: "stat", text: "불러오는 중…" }));
+  if (!data) list.append(...metaSkel("sk-mb-row", 3));
   else if (!data.lines?.length) list.append(el("p", { class: "stat", text: "아직 브리핑이 없어요." }));
   for (const item of data?.lines || []) {
     const row = el("div", { class: "mb-row" },
@@ -287,7 +289,7 @@ function renderMetaBriefing() {
   // 2) 급상승 선수 TOP 3 (상단 모드 기준)
   const riseList = (data?.rising_players || []).slice(0, 3);
   if (!data) {
-    ui.risingBody.replaceChildren(el("p", { class: "stat", text: "불러오는 중…" }));
+    ui.risingBody.replaceChildren(el("div", { class: "mb-rising-grid" }, ...metaSkel("sk-mb-rising", 3)));
   } else if (!riseList.length) {
     ui.risingBody.replaceChildren(el("p", { class: "stat", text: "비교할 급상승 선수 데이터가 아직 없어요." }));
   } else {
@@ -319,7 +321,7 @@ function renderMetaBriefing() {
   const tiers = (tierData?.tiers || []).filter((t) =>
     t.tier_icon === 0 || t.tier_icon === 1 || t.tier === "슈퍼 챔피언스" || t.tier === "챔피언스");
   if (!tierData) {
-    ui.tierBody.replaceChildren(el("p", { class: "stat", text: "불러오는 중…" }));
+    ui.tierBody.replaceChildren(el("div", { class: "mb-tier-list" }, ...metaSkel("sk-mb-tier", 2)));
   } else if (!tiers.length) {
     ui.tierBody.replaceChildren(el("p", { class: "stat", text: "티어 커트라인 데이터가 아직 없어요." }));
   } else {
@@ -362,7 +364,7 @@ function renderMetaBriefing() {
   const mvData = marketMoversCache;
   const mvList = moverTab === "falling" ? (mvData?.falling || []) : (mvData?.rising || []);
   if (!mvData) {
-    ui.moverBody.replaceChildren(el("p", { class: "stat", text: "불러오는 중…" }));
+    ui.moverBody.replaceChildren(el("div", { class: "mb-mover-list" }, ...metaSkel("sk-mb-mover", 5)));
   } else if (!mvList.length) {
     ui.moverBody.replaceChildren(el("p", { class: "stat", text: "비교할 시세 변동 카드가 아직 없어요." }));
   } else {

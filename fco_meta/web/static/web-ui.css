@@ -207,14 +207,14 @@
   #rank-mode button { position: relative; z-index: 1; margin-bottom: -1px; min-height: 40px; padding: 8px 16px;
                       background: transparent; border: 1px solid transparent; border-radius: 12px 12px 0 0;
                       color: var(--muted); font-size: .875rem; font-weight: 500; }
-  #rank-mode button[aria-selected="true"] { background: var(--sheet); color: var(--text); font-weight: 700;
-                                            box-shadow: 0 0 7px rgba(0, 0, 0, .2); clip-path: inset(-12px -12px 0); } /* 그림자는 칸과 맞닿는 아래쪽만 뺀다 */
+  #rank-mode button[aria-selected="true"] { background: var(--sheet); color: var(--text); border-color: var(--line);
+                                            border-bottom-color: var(--sheet); font-weight: 700; }
   #rank-mode button:active { transform: none; }
   #rank-mode button:focus-visible { outline-offset: -4px; }
   @media (hover: hover) { #rank-mode button:hover { color: var(--text); opacity: 1; } }
   @media (pointer: coarse) { #rank-mode button { min-height: 44px; } }
-  #dist-stage [role="tabpanel"] { background: var(--sheet); backdrop-filter: none; -webkit-backdrop-filter: none; }
-  :is(#dist-stage, #detail-stage) > section { border-color: transparent; box-shadow: 0 3px 10px rgba(0, 0, 0, .3); } /* 통계 칸: 테두리 대신 그림자로 띄운다 */
+  #dist-stage [role="tabpanel"] { background: var(--sheet); border-color: var(--line); box-shadow: none;
+                                 backdrop-filter: none; -webkit-backdrop-filter: none; }
   #dist-manager { --bar: #1aa695; }
 
   /* formation distribution */
@@ -579,7 +579,7 @@
   /* chat */
   .side { display: flex; flex-direction: column; min-width: 0; }
   #chat { --chat-padding: 20px; position: relative; display: flex; flex-direction: column; height: 100%; min-height: 480px;
-          padding: var(--chat-padding); background: #17181d; border-color: rgba(255, 255, 255, .09); box-shadow: 0 3px 10px rgba(0, 0, 0, .3); /* 통계 칸과 같은 그림자 */
+          padding: var(--chat-padding); background: #17181d; border-color: rgba(255, 255, 255, .09); box-shadow: 0 3px 10px rgba(0, 0, 0, .3);
           transition: border-color .15s, box-shadow .15s, background-color .15s; }
   #chat.drop-ready { border-color: rgba(242, 204, 96, .55); }
   #chat.drop-over { border-color: #f2cc60; } /* 빛 없이 실선 테두리만 진하게 */
@@ -1559,6 +1559,12 @@
   .sk-input { height: 46px; margin-bottom: 8px; }
   .sk-row { height: 76px; }
   .sm-results-list .sk-row { margin-bottom: 8px; }
+  /* 오늘의 메타 스켈레톤: 높이는 실제 줄을 잰 값 (다 불러와도 칸이 밀리지 않게) */
+  .sk-mb-row { height: 21px; margin: 10px 4px; }
+  .sk-mb-rising { height: 135px; }
+  .sk-mb-tier { height: 65px; }
+  .sk-mb-mover { height: 64px; }
+  @media (max-width: 860px) { .sk-mb-row { height: 40px; } .sk-mb-tier { height: 94px; } .sk-mb-mover { height: 60px; } }
   @media (max-width: 980px) { .sm-skel .sm-right { display: none; } } /* 폰: 검색은 창으로 열리니 칸이 없다 */
   @media (prefers-reduced-motion: reduce) { .sk { animation: none; } }
   @media (prefers-reduced-motion: reduce) { html.loading section::after { animation: none; } }
