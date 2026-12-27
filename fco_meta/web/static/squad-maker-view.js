@@ -805,20 +805,26 @@ export function mountSquadMakerView(container, deps) {
   undoBtn.innerHTML = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>`;
   const exportBanner = el("div", { class: "sm-export-banner", hidden: true });
 
-  // 오른쪽 위 톱니바퀴 메뉴: ~스쿼드 가져오기 → 일괄 강화 → 가격 표시
+  // 스쿼드 가져오기 메뉴 (저장 위): 나의 스쿼드·구단주명·피드 ID·스크린샷
   const ICON = (p) => `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
   const MY_SQUAD_SVG = ICON('<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>');
-  const buildActionOptions = () => {
+  const buildImportOptions = () => {
     const opts = [
-      { value: "my-squad", label: "나의 스쿼드 가져오기", icon: MY_SQUAD_SVG },
-      { value: "import", label: "구단주명으로 스쿼드 가져오기", icon: ICON('<circle cx="12" cy="12" r="3.5"/><path d="M15.5 12v1.5a2.5 2.5 0 0 0 5 0V12a8.5 8.5 0 1 0-3.4 6.8"/>') },
-      { value: "feed", label: "피드 ID로 스쿼드 가져오기", icon: ICON('<path d="M10 3 8 21M16 3l-2 18M4 8.5h16M3.5 15.5h16"/>') },
+      { value: "my-squad", label: "나의 스쿼드", icon: MY_SQUAD_SVG },
+      { value: "import", label: "구단주명", icon: ICON('<circle cx="12" cy="12" r="3.5"/><path d="M15.5 12v1.5a2.5 2.5 0 0 0 5 0V12a8.5 8.5 0 1 0-3.4 6.8"/>') },
+      { value: "feed", label: "피드 ID", icon: ICON('<path d="M10 3 8 21M16 3l-2 18M4 8.5h16M3.5 15.5h16"/>') },
     ];
     if (isScreenshotEnabled() || screenshotLocked()) {
-      opts.push({ value: "screenshot", label: "스크린샷으로 스쿼드 가져오기", icon: ICON('<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.8"/><path d="m21 16-5-5-4 4-2-2-7 7"/>') });
+      opts.push({ value: "screenshot", label: "스크린샷", icon: ICON('<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.8"/><path d="m21 16-5-5-4 4-2-2-7 7"/>') });
     }
-    opts.push({ value: "grade", label: "일괄 강화", hint: "+1~13", icon: ICON('<path d="M7 11l5-5 5 5"/><path d="M7 18l5-5 5 5"/>') });
-    opts.push({ node: priceRow });
+    return opts;
+  };
+  // 오른쪽 위 톱니바퀴 메뉴: 일괄 강화 → 가격 표시 (폰은 초기화도)
+  const buildActionOptions = () => {
+    const opts = [
+      { value: "grade", label: "일괄 강화", hint: "+1~13", icon: ICON('<path d="M7 11l5-5 5 5"/><path d="M7 18l5-5 5 5"/>') },
+      { node: priceRow },
+    ];
     if (mobile.matches) opts.push({ value: "reset", label: "스쿼드 초기화", danger: true });
     return opts;
   };
@@ -830,7 +836,7 @@ export function mountSquadMakerView(container, deps) {
   ];
   const actionMenu = dynamicMenu({
     label: "",
-    width: 256,
+    width: 200,
     headH: 38,
     ariaLabel: "설정",
     options: buildActionOptions(),
@@ -847,15 +853,22 @@ export function mountSquadMakerView(container, deps) {
           document.body.append(sub);
         }, 120);
       }
-      else if (key === "my-squad") importMySquad({ fromChat: false });
-      else if (key === "import") askImport("@");
-      else if (key === "feed") askImport("#");
-      else if (key === "screenshot") askScreenshotImport();
       else if (key === "reset") resetBtn.click();
     },
   });
   actionMenu.classList.add("sm-action-menu");
   actionMenu.querySelector(".dm-label").innerHTML = GEAR_SVG;
+  const importMenu = dynamicMenu({
+    label: "", options: buildImportOptions(), width: 200, headH: 40, ariaLabel: "스쿼드 가져오기",
+    onChange: (key) => {
+      if (key === "my-squad") importMySquad({ fromChat: false });
+      else if (key === "import") askImport("@");
+      else if (key === "feed") askImport("#");
+      else if (key === "screenshot") askScreenshotImport();
+    },
+  });
+  importMenu.classList.add("sm-save-menu"); // 저장 칸과 같은 모양
+  importMenu.querySelector(".dm-label").innerHTML = `${ICON('<path d="M13.5 4h2.6C18.83 4 20 5.17 20 7.9v8.2c0 2.73-1.17 3.9-3.9 3.9h-2.6"/><path d="M4 12h10.85"/><path d="M11 7.5l3.12 3.12c.97.97.97 1.79 0 2.76L11 16.5"/>')}<span><span class="sm-open-only">스쿼드 </span>가져오기</span>`;
   const saveMenu = dynamicMenu({
     label: "", options: saveActions, width: 224, headH: 40, ariaLabel: "저장",
     onChange: (key) => {
@@ -912,6 +925,7 @@ export function mountSquadMakerView(container, deps) {
     el("div", { class: "sm-tool-stack" },
       el("div", { class: "sm-tool-pair" }, undoBtn, resetBtn, actionMenu),
       fmMenu,
+      importMenu,
       saveMenu,
     ),
   );
@@ -4322,7 +4336,7 @@ export function mountSquadMakerView(container, deps) {
   };
   let gooMenu = mountGooMenu(gooRoot, buildGooActions());
   onScreenshotAccessChange?.(() => {
-    actionMenu.setOptions(buildActionOptions());
+    importMenu.setOptions(buildImportOptions());
     gooMenu.destroy();
     gooMenu = mountGooMenu(gooRoot, buildGooActions());
   });

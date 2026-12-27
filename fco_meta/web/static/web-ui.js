@@ -3,7 +3,7 @@ import { recordFeature, adminHeader } from "/static/feature-usage.js";
 import { chipShow } from "/static/tag-chip.js"; // 입력창 칩이 튀어나오고 줄어드는 움직임 (DesignBookmark Motion)
 import { loadingButton } from "/static/loading-button.js"; // 팀 첨부 버튼의 로딩→완료 (DesignBookmark Motion)
 import { rubberSegment } from "/static/rubber-segment.js"; // 분포 전환 (React Bits, MIT)
-import { mountSpringInput } from "/static/spring-input.js";
+import { mountDone, mountSpringInput } from "/static/spring-input.js";
 import { traceBox } from "/static/trace.js";
 import { mountOrb } from "/static/orb.js"; // 생각 중 오브
 import { mountDither } from "/static/dither.js"; // 로그인 창 왼쪽 물결
@@ -2249,6 +2249,8 @@ async function saveCustomPrompt() {
   const text = input.value.replace(/\r\n?/g, "\n").trim();
   const main = mainCb.checked, squad_maker = smCb.checked;
   saveBtn.disabled = true;
+  saveBtn.ariaBusy = "true";
+  $("acc-prompt-box").classList.remove("err");
   const isScopeOnly = !!text && text === customPromptState.text;
   setPromptMsg(text && !isScopeOnly ? "안전성 검토 중…" : "저장 중…");
   try {
@@ -2266,6 +2268,7 @@ async function saveCustomPrompt() {
     const d = await res.json().catch(() => ({}));
     if (!res.ok) {
       setPromptMsg(d.detail || "저장하지 못했어요. 잠시 후 다시 시도해 주세요.", "err");
+      $("acc-prompt-box").classList.add("err");
       return;
     }
     const next = { text: d.text || "", main: d.main !== false, squad_maker: d.squad_maker !== false };
@@ -2276,13 +2279,39 @@ async function saveCustomPrompt() {
     syncPromptCount();
     if (!input.value) setPromptMsg("맞춤 지침을 비웠어요.", "ok");
     else if (!mainCb.checked && !smCb.checked) setPromptMsg("저장했어요. (적용 범위가 모두 꺼져 있어 지금은 사용되지 않아요)", "ok");
-    else setPromptMsg("저장했어요. 다음 질문부터 바로 적용돼요.", "ok");
+    else {
+      setPromptMsg("");
+      showAccDone("acc-prompt-dialog", "저장되었습니다");
+    }
   } catch {
     setPromptMsg("네트워크 오류로 저장하지 못했어요.", "err");
+    $("acc-prompt-box").classList.add("err");
   } finally {
     saveBtn.disabled = false;
+    saveBtn.ariaBusy = "false";
   }
 }
+// 저장이 끝나면 창 자체가 작은 초록 알약으로 줄어들며 알려 주고, 읽을 만큼 뒤에 닫는다
+let accCloseTimer = 0;
+function closeAccDialogAfterSave(id, delay = 1600) {
+  clearTimeout(accCloseTimer);
+  accCloseTimer = setTimeout(() => $(id)?.close(), delay);
+}
+const accDone = Object.fromEntries(["acc-coach-dialog", "acc-prompt-dialog"].map((id) => [id, mountDone($(id))]));
+function showAccDone(id, message) {
+  const dlg = $(id);
+  dlg.style.width = `${dlg.offsetWidth}px`;
+  dlg.style.height = `${dlg.offsetHeight}px`;
+  accDone[id](message);
+  const width = Math.min(innerWidth - 32, dlg.querySelector(":scope > .spring-done span").scrollWidth + 92); // 글자 + 체크·간격·양옆 여백
+  dlg.classList.add("ok");
+  void dlg.offsetWidth;
+  dlg.style.width = `${width}px`;
+  dlg.style.height = "60px";
+  closeAccDialogAfterSave(id);
+}
+const coachInput = mountSpringInput($("acc-coach-input"), { busyLabel: "구단주명을 저장하는 중" });
+function setCoachValue(v) { $("acc-coach-input").value = v; coachInput.refresh(); }
 const LOCAL_COACH_KEY = "fclm-local-coach-nickname";
 let myCoachNickname = "";
 let coachNickLoaded = false;
@@ -2301,7 +2330,7 @@ function setCoachNicknameState(nick) {
   const sub = $("acc-coach-sub");
   if (sub) sub.textContent = myCoachNickname ? `등록됨 · ${myCoachNickname}` : "미등록 · 내 스쿼드 바로 불러오기";
   const input = $("acc-coach-input");
-  if (input && document.activeElement !== input) input.value = myCoachNickname;
+  if (input && document.activeElement !== input) setCoachValue(myCoachNickname);
   window.dispatchEvent(new CustomEvent("fclm:coach-nickname", { detail: myCoachNickname }));
 }
 async function loadCoachNickname({ quiet = false } = {}) {
@@ -2311,7 +2340,7 @@ async function loadCoachNickname({ quiet = false } = {}) {
     try { saved = localStorage.getItem(LOCAL_COACH_KEY) || ""; } catch {}
     setCoachNicknameState(saved);
     coachNickLoaded = true;
-    if (input) input.value = myCoachNickname;
+    if (input) setCoachValue(myCoachNickname);
     if (!quiet) setCoachMsg("");
     return myCoachNickname;
   }
@@ -2329,7 +2358,7 @@ async function loadCoachNickname({ quiet = false } = {}) {
       const d = await res.json();
       setCoachNicknameState(d.coach_nickname || "");
       coachNickLoaded = true;
-      if (input) input.value = myCoachNickname;
+      if (input) setCoachValue(myCoachNickname);
       if (!quiet) setCoachMsg("");
       return myCoachNickname;
     } catch {
@@ -2341,14 +2370,15 @@ async function loadCoachNickname({ quiet = false } = {}) {
   })();
   return coachNickPromise;
 }
-let coachCloseTimer = 0;
-function closeCoachDialogAfterSave() {
-  clearTimeout(coachCloseTimer);
-  const delay = matchMedia("(prefers-reduced-motion: reduce)").matches ? 120 : 340;
-  coachCloseTimer = setTimeout(() => {
-    const dlg = $("acc-coach-dialog");
-    if (dlg?.open) dlg.close();
-  }, delay);
+function coachSaved() {
+  coachNickLoaded = true;
+  $("acc-coach-box")?.classList.remove("is-highlight");
+  if (!myCoachNickname) {
+    setCoachMsg("구단주명을 비웠어요.", "ok");
+    return closeAccDialogAfterSave("acc-coach-dialog", 340);
+  }
+  setCoachMsg("");
+  showAccDone("acc-coach-dialog", `${myCoachNickname} 구단주님 반가워요!`);
 }
 async function saveCoachNickname() {
   const input = $("acc-coach-input"), saveBtn = $("acc-coach-save");
@@ -2356,16 +2386,14 @@ async function saveCoachNickname() {
   const cleaned = input.value.trim().replace(/^@+/, "").trim();
   if (cleaned.length > 30) {
     setCoachMsg("구단주명은 30자 이하로 입력해 주세요.", "err");
+    coachInput.error();
     return;
   }
   if (!beta) {
     try { cleaned ? localStorage.setItem(LOCAL_COACH_KEY, cleaned) : localStorage.removeItem(LOCAL_COACH_KEY); } catch {}
     setCoachNicknameState(cleaned);
-    input.value = cleaned;
-    coachNickLoaded = true;
-    $("acc-coach-box")?.classList.remove("is-highlight");
-    setCoachMsg(cleaned ? "저장했어요. 이제 '나의 스쿼드 가져오기'로 바로 불러올 수 있어요." : "구단주명을 비웠어요.", "ok");
-    closeCoachDialogAfterSave();
+    setCoachValue(cleaned);
+    coachSaved();
     return;
   }
   if (!authUser()) {
@@ -2374,6 +2402,7 @@ async function saveCoachNickname() {
     return;
   }
   saveBtn.disabled = true;
+  coachInput.loading(true);
   setCoachMsg("저장 중…");
   try {
     const res = await authedFetch("/api/account/coach-nickname", {
@@ -2389,18 +2418,18 @@ async function saveCoachNickname() {
     const d = await res.json().catch(() => ({}));
     if (!res.ok) {
       setCoachMsg(d.detail || "구단주명을 저장하지 못했어요.", "err");
+      coachInput.error();
       return;
     }
     setCoachNicknameState(d.coach_nickname || "");
-    input.value = myCoachNickname;
-    coachNickLoaded = true;
-    $("acc-coach-box")?.classList.remove("is-highlight");
-    setCoachMsg(myCoachNickname ? "저장했어요. 이제 '나의 스쿼드 가져오기'로 바로 불러올 수 있어요." : "구단주명을 비웠어요.", "ok");
-    closeCoachDialogAfterSave();
+    setCoachValue(myCoachNickname);
+    coachSaved();
   } catch {
     setCoachMsg("네트워크 오류로 저장하지 못했어요.", "err");
+    coachInput.error();
   } finally {
     saveBtn.disabled = false;
+    coachInput.loading(false);
   }
 }
 let guideSeq = 0;
@@ -2422,15 +2451,17 @@ function openAccSubDialog(kind, { guide = false } = {}) {
   const other = $(kind === "coach" ? "acc-prompt-dialog" : "acc-coach-dialog");
   if (other?.open) other.close();
   if (!dlg) return;
+  clearTimeout(accCloseTimer);
+  dlg.classList.remove("ok");
+  dlg.style.width = dlg.style.height = "";
   if (kind === "coach") {
-    clearTimeout(coachCloseTimer);
     if (!coachNickLoaded && (authUser() || !beta)) loadCoachNickname({ quiet: guide });
     else {
-      const input = $("acc-coach-input");
-      if (input) input.value = myCoachNickname;
+      setCoachValue(myCoachNickname);
       if (!guide) setCoachMsg("");
     }
     if (!dlg.open) dlg.showModal();
+    coachInput.reset();
     requestAnimationFrame(() => {
       const box = $("acc-coach-box"), input = $("acc-coach-input");
       if (guide) {
@@ -2447,6 +2478,7 @@ function openAccSubDialog(kind, { guide = false } = {}) {
     });
   } else {
     if (authUser()) loadCustomPrompt();
+    $("acc-prompt-box").classList.remove("err");
     syncPromptCount();
     if (!dlg.open) dlg.showModal();
     requestAnimationFrame(() => $("acc-prompt-input")?.focus({ preventScroll: true }));
@@ -2567,11 +2599,11 @@ $("acc-coach-open")?.addEventListener("click", () => openAccSubDialog("coach"));
 $("acc-prompt-open")?.addEventListener("click", () => openAccSubDialog("prompt"));
 $("acc-coach-close")?.addEventListener("click", () => $("acc-coach-dialog")?.close());
 $("acc-prompt-close")?.addEventListener("click", () => $("acc-prompt-dialog")?.close());
-$("acc-coach-dialog")?.addEventListener("close", () => clearTimeout(coachCloseTimer));
+for (const id of ["acc-coach-dialog", "acc-prompt-dialog"]) $(id).addEventListener("close", () => clearTimeout(accCloseTimer));
 $("acc-coach-dialog")?.addEventListener("click", (ev) => { if (ev.target === ev.currentTarget) ev.currentTarget.close(); });
 $("acc-prompt-dialog")?.addEventListener("click", (ev) => { if (ev.target === ev.currentTarget) ev.currentTarget.close(); });
 $("acc-logout").addEventListener("click", () => logout());
-$("acc-prompt-input")?.addEventListener("input", () => { syncPromptCount(); setPromptMsg(""); });
+$("acc-prompt-input")?.addEventListener("input", () => { syncPromptCount(); setPromptMsg(""); $("acc-prompt-box").classList.remove("err"); });
 $("acc-scope-main")?.addEventListener("change", () => setPromptMsg(""));
 $("acc-scope-sm")?.addEventListener("change", () => setPromptMsg(""));
 $("acc-prompt-save")?.addEventListener("click", () => saveCustomPrompt());

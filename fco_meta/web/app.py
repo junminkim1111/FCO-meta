@@ -45,6 +45,7 @@ from ..analytics import (
     card_training_info,
     market_price_movers,
     position_picks,
+    position_stat_baselines,
     query_shop_efficiency,
     ranker_benchmarks,
     ranker_profile,
@@ -2198,9 +2199,41 @@ def create_app(
                                 sv = s.get(k)
                                 if isinstance(sv, (int, float)) and int(sv) > 0:
                                     sp_ids.add(int(sv))
+                stat_baselines = cached_query(
+                    "position_stat_baselines",
+                    {"mode": db_mode},
+                    lambda: position_stat_baselines(conn, mode=db_mode),
+                )
                 with lock:
                     names = player_names(conn, sorted(sp_ids))
-                    stats = summarize(ouid, details, names, mode=mode, recent_limit=15)
+                    stats = summarize(ouid, details, names, mode=mode, recent_limit=15, stat_baselines=stat_baselines)
+                    if stats.get("player_awards"):
+                        aw_spids = [
+                            int(aw["sp_id"])
+                            for aw in (stats["player_awards"].get("best"), stats["player_awards"].get("worst"))
+                            if aw and aw.get("sp_id") is not None
+                        ]
+                        if aw_spids:
+                            aw_imgs = _season_imgs(aw_spids)
+                            aw_seasons: dict[int, str] = {}
+                            marks = ",".join("?" * len(aw_spids))
+                            try:
+                                for sp_v, ss_v in conn.execute(
+                                    f"SELECT c.spid, COALESCE(c.season_code, s.class_name)"
+                                    f" FROM card c LEFT JOIN meta_season s ON s.season_id = c.season_id"
+                                    f" WHERE c.spid IN ({marks})",
+                                    aw_spids,
+                                ):
+                                    aw_seasons[int(sp_v)] = _short_season(ss_v)
+                            except sqlite3.OperationalError:
+                                pass
+                            for key in ("best", "worst"):
+                                aw = stats["player_awards"].get(key)
+                                if not aw:
+                                    continue
+                                sp_v = int(aw["sp_id"])
+                                aw["season"] = aw_seasons.get(sp_v)
+                                aw["season_img"] = aw_imgs.get(sp_v // 1_000_000)
                     for kind, d in details:
                         info = next((i for i in d.get("matchInfo") or [] if i.get("ouid") == ouid), None)
                         raw_players = (info or {}).get("player") or []

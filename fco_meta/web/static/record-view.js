@@ -5,7 +5,7 @@ import { glideSelect } from "/static/glide-select.js";
 
 export function mountRecordView(container, deps) {
   const {
-    api, el, pct, toEok, plain, tile, pitch,
+    api, el, pct, toEok, plain, tile, pitch, photo,
     renderSparkline, attachRankerTeam, sendToSquadMaker, requestCoachCoaching, rankerMenu, TIER_SHORT,
     onViewChange,
   } = deps;
@@ -41,6 +41,7 @@ export function mountRecordView(container, deps) {
     if (!sectionKey) return;
     const target = body.querySelector(`[data-section="${sectionKey}"]`);
     if (!target) return;
+    if (target.tagName === "DETAILS") target.open = true;
     target.classList.remove("ui-flash");
     void target.offsetWidth;
     target.classList.add("ui-flash");
@@ -201,10 +202,6 @@ export function mountRecordView(container, deps) {
     if (data.rank != null) subParts.push(`${data.rank.toLocaleString()}위`);
     if (data.elo != null) subParts.push(`ELO ${Math.round(data.elo).toLocaleString()}`);
     if (data.date) subParts.push(`달성 ${data.date}`);
-    if (data.squad_value) {
-      const sv = toEok(data.squad_value);
-      subParts.push(sv);
-    }
     return el("div", { class: "rec-tier-card" },
       el("span", { class: "rec-tier-k", text: title }),
       el("div", { class: "rec-tier-main" },
@@ -252,6 +249,7 @@ export function mountRecordView(container, deps) {
           const item = kinds[k];
           return el("div", { class: "rec-pass-row" },
             el("span", { class: "k", text: k }),
+            el("span", { class: "dots", ariaHidden: "true" }),
             el("strong", { class: "v", text: item["성공률"] || "-" }));
         })));
   }
@@ -361,8 +359,8 @@ export function mountRecordView(container, deps) {
       return wrap;
     };
 
-    return el("div", { class: "rec-subbox", "data-section": "recent_matches" },
-      sectionHead(`최근 경기 기록 (${stats.matches}경기 · ${stats.period || ""})`),
+    return el("details", { class: "rec-subbox rec-fold", "data-section": "recent_matches", open: true },
+      el("summary", {}, sectionHead(`최근 경기 기록 (${stats.matches}경기 · ${stats.period || ""})`)),
       el("div", { class: "rec-match-list" },
         ...list.map((m) => {
           const resCls = m.result === "승" ? "is-win" : m.result === "패" ? "is-loss" : m.result === "무" ? "is-draw" : "is-err";
@@ -402,6 +400,59 @@ export function mountRecordView(container, deps) {
           });
           return card;
         })));
+  }
+
+  function renderPlayerAwards(stats) {
+    const aw = stats?.player_awards;
+    if (!aw?.best || !aw?.worst) return null;
+    const fmtDelta = (d) => `${d >= 0 ? "+" : ""}${Number(d).toFixed(2)}`;
+    const keep = (t) => t.split(" · ").map((x) => x.replace(/ /g, "\u00a0").replace(/\//g, "\u2060/\u2060")).join("\u00a0· "); // 줄은 항목 사이에서만 바뀐다
+    const statLine = (p) => {
+      const parts = [`${p.games}경기`];
+      if (p.line === "df") {
+        if (p.def_actions > 0) parts.push(`수비 ${Number(p.def_per_game).toFixed(1)}회/경기`);
+        if (p.pass_rate != null) parts.push(`패스 ${p.pass_rate}%`);
+        if (p.goals > 0) parts.push(`${p.goals}골`);
+        else if (p.mom > 0) parts.push(`MOM ${p.mom}회`);
+      } else if (p.line === "gk") {
+        if (p.pass_rate != null) parts.push(`패스 ${p.pass_rate}%`);
+        if (p.mom > 0) parts.push(`MOM ${p.mom}회`);
+      } else {
+        if (p.goals > 0 || p.assists > 0 || p.pass_rate == null) parts.push(`${p.goals}골 ${p.assists}도움`);
+        else parts.push(`패스 ${p.pass_rate}%`);
+        if (p.mom > 0) parts.push(`MOM ${p.mom}회`);
+        else if (p.pass_rate != null && (p.goals > 0 || p.assists > 0)) parts.push(`패스 ${p.pass_rate}%`);
+      }
+      return parts.join(" · ");
+    };
+    const buildCard = (p, kind) => {
+      const isBest = kind === "best";
+      const hasImpact = p.impact_score != null;
+      const reasons = Array.isArray(p.reasons) ? p.reasons.filter(Boolean) : [];
+      return el("div", { class: `rec-award-card is-${kind}` },
+        el("span", { class: `rec-aw-badge is-${kind}`, text: isBest ? "BEST" : "WORST" }),
+        el("div", { class: "rec-aw-name" },
+          p.season_img ? el("img", { src: p.season_img, alt: p.season || "", class: "rec-aw-ss", loading: "lazy" }) : null,
+          el("strong", { text: p.name }),
+          el("span", { class: `rec-aw-pos pos-${p.line}`, text: p.pos })),
+        el("strong", {
+          class: `rec-aw-delta is-${kind}`,
+          title: hasImpact ? "포지션 평균=50점 기준 (평점 + 역할별 세부 스탯 종합)" : "포지션 평균 평점 대비 차이",
+          text: hasImpact ? `기여도 ${p.impact_score}점` : fmtDelta(p.delta),
+        }),
+        photo({ sp_id: p.sp_id, pid: p.pid, name: p.name, grade: p.grade }),
+        el("div", { class: "rec-aw-info" },
+          el("div", { class: "rec-aw-rating" },
+            el("span", { text: `평점 ${Number(p.avg_rating).toFixed(2)}` }),
+            el("small", { text: `${p.pos} 평균 ${Number(p.pos_avg).toFixed(2)}` })),
+          ...reasons.map((r) => el("mark", { class: `sm-review-hl ${isBest ? "is-pos" : "is-neg"}`, text: keep(r) })), // 선수 후기와 같은 하이라이트
+          el("div", { class: "rec-aw-stats", text: keep(statLine(p)) })));
+    };
+    return el("div", { class: "rec-subbox rec-awards-box", "data-section": "player_awards" },
+      sectionHead("베스트 · 워스트 플레이어"),
+      el("div", { class: "rec-awards-grid" },
+        buildCard(aw.best, "best"),
+        buildCard(aw.worst, "worst")));
   }
 
   function renderRankerBenchmark(d) {
@@ -545,16 +596,17 @@ export function mountRecordView(container, deps) {
     }
 
     if (d.squad?.players?.length) {
+      const color = d.squad.colors?.[0] || ""; // "FC 바르셀로나 11명" → 이름만, 케미뿐이면 뺀다
       const sqMeta = [
-        d.squad.source,
+        / 케미 \d+명$/.test(color) ? null : plain(color.replace(/(?: 단일팀)? \d+명$/, "")),
         d.squad.formation,
         d.squad.salary ? `급여 ${d.squad.salary}` : null,
-        d.squad.price ? toEok(d.squad.price) : null,
+        d.squad.price ? `구단가치 ${toEok(d.squad.price)}` : null,
       ].filter(Boolean).join(" · ");
       out.push(
-        el("div", { class: "rec-subbox", "data-section": "coach_squad" },
-          sectionHead("최근 선발 스쿼드"),
-          sqMeta ? el("span", { class: "stat rec-sq-meta", text: sqMeta }) : null,
+        el("div", { class: "rec-subbox is-plain", "data-section": "coach_squad" },
+          el("div", { class: "rec-sq-head" }, sectionHead("최근 선발 스쿼드"),
+            sqMeta ? el("span", { class: "stat rec-sq-meta", text: sqMeta }) : null),
           pitch(d.squad.players, "", (p) => (p.rating != null ? ` · 평점 ${p.rating}` : ""), {
             source: "전적검색 최근 선발",
             title: `${d.nickname}님${d.squad.source ? ` (${d.squad.source})` : ""}`,
@@ -567,6 +619,9 @@ export function mountRecordView(container, deps) {
             players: d.squad.players,
           })));
     }
+
+    const awardsBox = renderPlayerAwards(st);
+    if (awardsBox) out.push(awardsBox);
 
     const spk = renderSparkline(d.history_30d);
     if (spk) out.push(spk);
