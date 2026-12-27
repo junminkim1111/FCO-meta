@@ -2089,6 +2089,18 @@ def test_search_players_through_toolbox(toolbox, monkeypatch):
     error, failed = toolbox.run("search_players", {"roles": ["공격수"]})
     assert failed and "허용값: FW" in error
 
+
+@pytest.mark.parametrize("count,listed", [(40, True), (41, False)])
+def test_search_error_lists_every_name_up_to_40(monkeypatch, count, listed):
+    """능력치(37개)는 틀리면 이름을 전부 알려 주고, 시즌처럼 긴 목록은 비슷한 후보만 준다."""
+    from fco_meta.chatbot import player_search
+
+    names = {str(i): f"능력{i}" for i in range(count)}
+    monkeypatch.setattr(player_search, "_form", lambda day: ({}, {"strSkill1": {v: k for k, v in names.items()}}, {"strSkill1": names}))
+    with pytest.raises(ValueError) as error:
+        player_search.search_players(show_stats=["슛"], bench=True)
+    assert ("허용값: " + ", ".join(names.values()) in str(error.value)) is listed
+
 @pytest.mark.parametrize("typed,official", [("EVO EP", "evo_ep"),
                                            ("EVO-EP", "evo_ep"), ("EVO-CU", "evo_cu")])
 def test_datacenter_evo_season_spellings(typed, official):

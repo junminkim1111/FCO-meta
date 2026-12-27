@@ -130,7 +130,7 @@ def _search_html(args):
         except KeyError:
             names = labels.get(field, {})
             message = f"{argument}: '{value}' 값을 찾을 수 없습니다."
-            if len(names) <= 20 and names:
+            if len(names) <= 40 and names:
                 message += " 허용값: " + ", ".join(names.values())
             else:
                 query = _key(value, field)

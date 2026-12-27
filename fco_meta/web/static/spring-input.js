@@ -1,13 +1,24 @@
 // Adapted from DesignBookmark Springy Input: https://designbookmark.com/motion-src/springy-input/
-export function mountSpringInput(input) {
+// 완료 표시: 초록으로 꽉 찬 칸에 체크만, 또는 체크와 인사말
+export function mountDone(box) {
+  const done = document.createElement('span'), text = document.createElement('span');
+  done.className = 'spring-done';
+  done.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+  done.append(text); box.append(done);
+  return (message = '', label = '') => {
+    text.textContent = message;
+    done.setAttribute('role', message ? 'status' : 'img');
+    if (label) done.setAttribute('aria-label', label); else done.removeAttribute('aria-label');
+  };
+}
+export function mountSpringInput(input, { busyLabel = '팀을 불러오는 중' } = {}) {
   const field = input.parentElement, reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const make = (tag, cls) => { const n = document.createElement(tag); n.className = cls; field.append(n); return n; };
   const view = make('div', 'spring-view');
   const layer = document.createElement('div'); layer.className = 'spring-layer'; view.append(layer);
-  const caret = make('span', 'spring-caret'), done = make('span', 'spring-done');
+  const caret = make('span', 'spring-caret'), showDone = mountDone(field);
+  const button = field.querySelector(':scope > button'), idleLabel = button.getAttribute('aria-label'); // 보내기 버튼 (전환 칸 안의 버튼이 아니라)
   view.ariaHidden = caret.ariaHidden = 'true';
-  done.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>'; // 글자 없이 초록 체크만 (왼쪽 패널의 팀 첨부 완료와 같은 모양)
-  done.setAttribute('aria-label', '팀 첨부 완료'); done.setAttribute('role', 'img'); done.removeAttribute('aria-hidden');
   const S = (k, c) => ({ x: 0, v: 0, t: 0, k, c });
   const C = S(700, 32), W = S(300, 20), shake = S(700, 10);
   let chars = [], spans = [], frame = 0, last = 0, moved = 0, composing = false;
@@ -52,7 +63,7 @@ export function mountSpringInput(input) {
     sync();
     if (!frame) { last = performance.now(); frame = requestAnimationFrame(loop); }
   }
-  input.addEventListener('input', refresh);
+  input.addEventListener('input', () => { field.classList.remove('err'); refresh(); });
   input.addEventListener('focus', refresh);
   input.addEventListener('blur', refresh);
   input.addEventListener('scroll', refresh);
@@ -62,16 +73,17 @@ export function mountSpringInput(input) {
   for (const event of ['keydown', 'click', 'select']) input.addEventListener(event, () => { moved = performance.now(); refresh(); });
   field.classList.add('spring-input');
   return {
+    refresh,
     reset() { field.classList.remove('ok', 'err'); W.x = W.v = W.t = 0; C.x = C.v = C.t = 0; refresh(); },
     loading(value) {
-      const button = field.querySelector(':scope > button'); // 보내기 버튼 (전환 칸 안의 버튼이 아니라)
       button.setAttribute('aria-busy', String(value));
-      button.setAttribute('aria-label', value ? '팀을 불러오는 중' : '팀 불러오기');
+      button.setAttribute('aria-label', value ? busyLabel : idleLabel);
     },
     error() { field.classList.add('err'); shake.v += 420; refresh(); },
     async success() {
+      showDone('', '팀 첨부 완료');
       W.x = field.clientWidth; W.t = Math.min(W.x, 200); W.v = 0;
-      field.classList.add('ok'); input.blur(); refresh();
+      field.classList.remove('err'); field.classList.add('ok'); input.blur(); refresh();
       await new Promise(resolve => setTimeout(resolve, reduced.matches ? 0 : 650));
     },
   };

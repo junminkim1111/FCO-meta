@@ -8,6 +8,7 @@ snapshot-over-snapshot rank/share changes.
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from bisect import bisect_left
 from collections import defaultdict
@@ -840,4 +841,224 @@ def ranker_benchmarks(conn: sqlite3.Connection, mode: str = "1vs1") -> dict[str,
         out["avg_tackle_rate"] = round(tackle_ok_sum / tackle_try_sum * 100.0, 1)
     if n_rating:
         out["avg_rating"] = round(rating_sum / n_rating, 2)
+    return out
+
+
+_DEFAULT_POS_RATINGS_OFFICIAL: dict[int, float] = {
+    0: 6.135, 1: 6.197, 2: 6.315, 3: 6.277, 4: 6.092, 5: 6.301, 6: 6.088, 7: 6.280, 8: 6.317,
+    9: 6.848, 10: 6.832, 11: 6.879, 12: 6.916, 13: 6.868, 14: 7.009, 15: 6.896, 16: 6.923,
+    17: 6.788, 18: 7.675, 19: 6.798,
+    20: 7.904, 21: 7.933, 22: 7.661, 23: 6.756, 24: 7.787, 25: 7.911, 26: 7.836, 27: 6.738,
+}
+_DEFAULT_POS_RATINGS_MANAGER: dict[int, float] = {
+    0: 6.199, 1: 6.430, 2: 6.424, 3: 6.451, 4: 6.438, 5: 6.407, 6: 6.427, 7: 6.434, 8: 6.440,
+    9: 6.484, 10: 6.448, 11: 6.437, 12: 6.491, 13: 6.565, 14: 6.503, 15: 6.541, 16: 6.461,
+    17: 6.514, 18: 6.681, 19: 6.510,
+    20: 6.935, 21: 6.990, 22: 6.945, 23: 6.575, 24: 6.980, 25: 6.974, 26: 6.982, 27: 6.398,
+}
+
+
+def _pos_line_group(pos: int) -> str:
+    if pos == 0:
+        return "gk"
+    if 1 <= pos <= 8:
+        return "df"
+    if 9 <= pos <= 19:
+        return "mf"
+    return "fw"
+
+
+def role_of_position(pos: int) -> str:
+    """포지션 코드(0~27)를 세부 스탯 평가용 6개 역할군으로 묶는다."""
+    if pos == 0:
+        return "gk"
+    if pos in (1, 4, 5, 6):
+        return "cb"
+    if pos in (2, 3, 7, 8):
+        return "fb"
+    if pos in (9, 10, 11, 13, 14, 15):
+        return "dm_cm"
+    if pos in (12, 16, 17, 18, 19, 23, 27):
+        return "am_w"
+    return "fw"
+
+
+_DEFAULT_ROLE_RATING_STD_OFFICIAL: dict[str, float] = {
+    "fw": 1.17, "am_w": 1.20, "dm_cm": 0.93, "fb": 0.86, "cb": 0.91, "gk": 1.19,
+}
+_DEFAULT_ROLE_RATING_STD_MANAGER: dict[str, float] = {
+    "fw": 0.81, "am_w": 0.89, "dm_cm": 0.73, "fb": 0.59, "cb": 0.59, "gk": 1.15,
+}
+_DEFAULT_POS_RATING_STD_OFFICIAL: dict[int, float] = {
+    p: _DEFAULT_ROLE_RATING_STD_OFFICIAL[role_of_position(p)] for p in range(28)
+}
+_DEFAULT_POS_RATING_STD_MANAGER: dict[int, float] = {
+    p: _DEFAULT_ROLE_RATING_STD_MANAGER[role_of_position(p)] for p in range(28)
+}
+_DEFAULT_ROLE_STATS_OFFICIAL: dict[str, dict[str, tuple[float, float]]] = {
+    "fw": {"ga": (1.30, 1.16), "conv": (0.53, 0.39), "sot": (0.83, 0.29), "pass_r": (0.89, 0.10), "drib_r": (0.76, 0.17)},
+    "am_w": {"ga": (0.69, 0.85), "conv": (0.47, 0.44), "pass_r": (0.84, 0.13), "drib_r": (0.80, 0.16), "poss_r": (0.26, 0.21)},
+    "dm_cm": {"ga": (0.32, 0.55), "pass_r": (0.91, 0.09), "poss_r": (0.53, 0.25), "tack_r": (0.50, 0.40), "def_act": (1.58, 1.89)},
+    "fb": {"ga": (0.08, 0.25), "pass_r": (0.88, 0.13), "poss_r": (0.69, 0.24), "tack_r": (0.55, 0.39), "def_act": (1.89, 2.11)},
+    "cb": {"pass_r": (0.92, 0.12), "poss_r": (0.81, 0.20), "tack_r": (0.60, 0.34), "def_act": (3.38, 2.89)},
+    "gk": {"pass_r": (0.90, 0.16), "defending": (2.69, 1.95)},
+}
+_DEFAULT_ROLE_STATS_MANAGER: dict[str, dict[str, tuple[float, float]]] = {
+    "fw": {"ga": (0.55, 0.68), "conv": (0.46, 0.45), "sot": (0.83, 0.33), "pass_r": (0.81, 0.15), "drib_r": (0.86, 0.14)},
+    "am_w": {"ga": (0.53, 0.67), "conv": (0.48, 0.45), "pass_r": (0.81, 0.14), "drib_r": (0.86, 0.14), "poss_r": (0.26, 0.20)},
+    "dm_cm": {"ga": (0.27, 0.48), "pass_r": (0.85, 0.12), "poss_r": (0.40, 0.23), "tack_r": (0.70, 0.40), "def_act": (1.39, 1.70)},
+    "fb": {"ga": (0.04, 0.17), "pass_r": (0.87, 0.12), "poss_r": (0.58, 0.20), "tack_r": (0.73, 0.37), "def_act": (1.66, 1.87)},
+    "cb": {"pass_r": (0.94, 0.08), "poss_r": (0.65, 0.20), "tack_r": (0.71, 0.40), "def_act": (1.30, 1.61)},
+    "gk": {"pass_r": (0.52, 0.28), "defending": (3.88, 2.27)},
+}
+
+
+def _stat_mean_std(acc: list[float], fallback: tuple[float, float], min_n: int = 30) -> tuple[float, float]:
+    n, sx, sx2 = int(acc[0]), acc[1], acc[2]
+    if n < min_n:
+        return fallback
+    mu = sx / n
+    var = max(0.0, sx2 / n - mu * mu)
+    return (round(mu, 3), round(max(0.05, math.sqrt(var)), 3))
+
+
+def position_stat_baselines(conn: sqlite3.Connection, mode: str = "1vs1") -> dict[str, Any]:
+    """TOP 10,000 match_player.stats 기반 포지션 평점(평균, 표준편차) 및 6개 역할군 세부 스탯 기준선."""
+    match_type = 52 if mode == "manager" else 50
+    def_r = _DEFAULT_POS_RATINGS_MANAGER if mode == "manager" else _DEFAULT_POS_RATINGS_OFFICIAL
+    def_sd = _DEFAULT_POS_RATING_STD_MANAGER if mode == "manager" else _DEFAULT_POS_RATING_STD_OFFICIAL
+    def_stats = _DEFAULT_ROLE_STATS_MANAGER if mode == "manager" else _DEFAULT_ROLE_STATS_OFFICIAL
+    fallback_out: dict[str, Any] = {
+        "pos_rating": {p: (def_r[p], def_sd[p]) for p in range(28)},
+        "role_stats": {role: dict(metrics) for role, metrics in def_stats.items()},
+    }
+    try:
+        rows = conn.execute(
+            "SELECT mp.sp_position, mp.sp_rating, mp.stats"
+            " FROM match_player mp"
+            " JOIN match m ON m.match_id = mp.match_id"
+            " WHERE m.match_type = ? AND mp.starter = 1 AND mp.sp_rating IS NOT NULL"
+            " AND mp.sp_rating > 0 AND mp.stats IS NOT NULL"
+            " LIMIT 40000",
+            (match_type,),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return fallback_out
+
+    pos_acc: dict[int, list[float]] = {}
+    grp_acc: dict[str, list[float]] = {g: [0.0, 0.0, 0.0] for g in ("gk", "df", "mf", "fw")}
+    role_acc: dict[str, dict[str, list[float]]] = {
+        role: {m: [0.0, 0.0, 0.0] for m in metrics} for role, metrics in def_stats.items()
+    }
+
+    def add(bucket: list[float], val: float) -> None:
+        bucket[0] += 1.0
+        bucket[1] += val
+        bucket[2] += val * val
+
+    for pos, rating, raw_stats in rows:
+        if pos is None or rating is None:
+            continue
+        pi = int(pos)
+        if not (0 <= pi <= 27):
+            continue
+        rv = float(rating)
+        if rv <= 0:
+            continue
+        add(pos_acc.setdefault(pi, [0.0, 0.0, 0.0]), rv)
+        add(grp_acc[_pos_line_group(pi)], rv)
+        if not raw_stats:
+            continue
+        try:
+            st = json.loads(raw_stats) if isinstance(raw_stats, str) else raw_stats
+        except Exception:
+            continue
+        if not isinstance(st, dict):
+            continue
+        role = role_of_position(pi)
+        ra = role_acc[role]
+        if "ga" in ra:
+            add(ra["ga"], float(st.get("goal") or 0) + float(st.get("assist") or 0))
+        shoot_try = float(st.get("shoot") or 0)
+        if shoot_try > 0:
+            if "conv" in ra:
+                add(ra["conv"], float(st.get("goal") or 0) / shoot_try)
+            if "sot" in ra:
+                add(ra["sot"], float(st.get("effectiveShoot") or 0) / shoot_try)
+        pass_try = float(st.get("passTry") or 0)
+        if pass_try > 0 and "pass_r" in ra:
+            add(ra["pass_r"], float(st.get("passSuccess") or 0) / pass_try)
+        drib_try = float(st.get("dribbleTry") or 0)
+        if drib_try > 0 and "drib_r" in ra:
+            add(ra["drib_r"], float(st.get("dribbleSuccess") or 0) / drib_try)
+        poss_try = float(st.get("ballPossesionTry") or 0)
+        if poss_try > 0 and "poss_r" in ra:
+            add(ra["poss_r"], float(st.get("ballPossesionSuccess") or 0) / poss_try)
+        tack_try = float(st.get("tackleTry") or 0)
+        if tack_try > 0 and "tack_r" in ra:
+            add(ra["tack_r"], float(st.get("tackle") or 0) / tack_try)
+        if "def_act" in ra:
+            add(
+                ra["def_act"],
+                float(st.get("tackle") or 0) + float(st.get("intercept") or 0) + float(st.get("block") or 0),
+            )
+        if "defending" in ra:
+            add(ra["defending"], float(st.get("defending") or 0))
+
+    pos_rating: dict[int, tuple[float, float]] = {}
+    for p in range(28):
+        hit = pos_acc.get(p)
+        if hit and hit[0] >= 30:
+            pos_rating[p] = _stat_mean_std(hit, (def_r[p], def_sd[p]))
+        else:
+            pos_rating[p] = _stat_mean_std(grp_acc[_pos_line_group(p)], (def_r[p], def_sd[p]))
+
+    role_stats: dict[str, dict[str, tuple[float, float]]] = {}
+    for role, metrics in def_stats.items():
+        role_stats[role] = {m: _stat_mean_std(role_acc[role][m], fb) for m, fb in metrics.items()}
+
+    return {"pos_rating": pos_rating, "role_stats": role_stats}
+
+
+def position_rating_baselines(conn: sqlite3.Connection, mode: str = "1vs1") -> dict[int, float]:
+    """TOP 10,000 match_player 기반 포지션별 선발 평균 평점 (표본 부족 시 라인 평균 → 기본값)."""
+    match_type = 52 if mode == "manager" else 50
+    defaults = _DEFAULT_POS_RATINGS_MANAGER if mode == "manager" else _DEFAULT_POS_RATINGS_OFFICIAL
+    try:
+        rows = conn.execute(
+            "SELECT mp.sp_position, COUNT(*), AVG(mp.sp_rating)"
+            " FROM match_player mp"
+            " JOIN match m ON m.match_id = mp.match_id"
+            " WHERE m.match_type = ? AND mp.starter = 1 AND mp.sp_rating IS NOT NULL AND mp.sp_rating > 0"
+            " GROUP BY mp.sp_position",
+            (match_type,),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return dict(defaults)
+
+    by_pos: dict[int, tuple[int, float]] = {}
+    group_sum: dict[str, float] = {"gk": 0.0, "df": 0.0, "mf": 0.0, "fw": 0.0}
+    group_cnt: dict[str, int] = {"gk": 0, "df": 0, "mf": 0, "fw": 0}
+    for pos, cnt, avg in rows:
+        if pos is None or avg is None:
+            continue
+        pi, ci, af = int(pos), int(cnt), float(avg)
+        if not (0 <= pi <= 27) or ci <= 0:
+            continue
+        by_pos[pi] = (ci, af)
+        grp = _pos_line_group(pi)
+        group_sum[grp] += af * ci
+        group_cnt[grp] += ci
+
+    out: dict[int, float] = {}
+    for pos in range(28):
+        hit = by_pos.get(pos)
+        if hit and hit[0] >= 30:
+            out[pos] = round(hit[1], 3)
+            continue
+        grp = _pos_line_group(pos)
+        if group_cnt[grp] >= 30:
+            out[pos] = round(group_sum[grp] / group_cnt[grp], 3)
+        else:
+            out[pos] = defaults[pos]
     return out

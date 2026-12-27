@@ -134,6 +134,12 @@
   & .rec-bench-delta.neg { color: var(--loss); background: rgba(160, 55, 55, .12); }
   & .rec-bench-fill.pos { background: #3b8267; }
   & .rec-bench-fill.neg { background: var(--loss); }
+  & .rec-aw-badge.is-best { color: #266b52; }
+  & .rec-aw-badge.is-worst { color: var(--loss); }
+  & .rec-aw-delta.is-best { color: #266b52; }
+  & .rec-aw-delta.is-worst { color: var(--loss); }
+  & .rec-aw-info .sm-review-hl.is-pos { color: #24614b; background: rgba(38, 107, 82, .09); }
+  & .rec-aw-info .sm-review-hl.is-neg { color: var(--loss); background: rgba(160, 55, 55, .09); }
   & .rec-match-card.is-win .rec-res-pill { color: #234e80; }
   & .rec-match-card.is-loss .rec-res-pill { color: var(--loss); }
   & .rec-bs-players td.rt.is-mom { color: #8a5600; }
