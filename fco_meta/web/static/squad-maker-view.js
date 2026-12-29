@@ -3159,6 +3159,7 @@ export function mountSquadMakerView(container, deps) {
   };
 
   let vaultItems = [];
+  const FAV_KEY = "sm-fav-cards";
   let favs = [];
   let accountStorageSynced = false;
   let accountSyncPromise = null;
@@ -4451,7 +4452,6 @@ export function mountSquadMakerView(container, deps) {
   }
 
   // 관심 선수: 로그인 시 계정(Supabase)에 동기화, 비로그인 시 로그인 안내 카드
-  const FAV_KEY = "sm-fav-cards";
   const isFav = (id) => favs.some((f) => f.sp_id === id);
   function toggleFav(c) {
     if (storageNeedsLogin()) {
@@ -4684,7 +4684,7 @@ export function mountSquadMakerView(container, deps) {
     sendBtn.classList.toggle("is-stop", on);
     sendBtn.disabled = !on && !chatInput.value.trim();
     sendBtn.setAttribute("aria-label", on ? "중지" : "보내기");
-    headerEye.setWorking?.(on);
+    headerEye.setWorking?.(on, "think");
   }
 
   chatInput.addEventListener("input", () => {
@@ -4809,6 +4809,7 @@ export function mountSquadMakerView(container, deps) {
             smSessionId = ev.session_id || smSessionId;
           } else if (ev.type === "status" && ev.text) {
             reply.setStatus(ev.text);
+            headerEye.setWorking?.(true, "think");
           } else if (ev.type === "tool") {
             const labelMap = {
               edit_squad_maker: "스쿼드 수정 중",
@@ -4832,6 +4833,9 @@ export function mountSquadMakerView(container, deps) {
               show_choice_card: "선택지 정리 중",
             };
             reply.setStatus(labelMap[ev.name] || "처리 중");
+            // 짜고 고치는 일은 노트북, 찾고 확인하는 일은 돋보기
+            const making = ["edit_squad_maker", "recommend_squad", "check_squad", "diagnose_team", "show_team_import", "show_choice_card"].includes(ev.name);
+            headerEye.setWorking?.(true, making ? "laptop" : "search");
           } else if (ev.type === "squad_update" && ev.squad) {
             recordFeature("squad_ai_apply");
             applyRemoteState(ev.squad, { highlightChanged: true });
@@ -4852,6 +4856,7 @@ export function mountSquadMakerView(container, deps) {
             reply.reset();
           } else if (ev.type === "delta") {
             reply.pushDelta(ev.text);
+            headerEye.setWorking?.(true, "laptop");
           } else if (ev.type === "done") {
             onDone(ev);
             attachedTeam = null;
