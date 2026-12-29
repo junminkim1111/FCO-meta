@@ -37,7 +37,14 @@ from .rankers import (
     tier_cutlines,
     value_percentiles,
 )
-from .shop import DEFAULT_SHOP_CATALOG, DEFAULT_SHOP_PROBABILITIES, query_shop_efficiency
+from .shop import (
+    DEFAULT_SHOP_CATALOG,
+    DEFAULT_SHOP_PROBABILITIES,
+    SHOP_RECOMMEND_STYLES,
+    parse_purchase_limit,
+    query_shop_efficiency,
+    recommend_shop_packages,
+)
 from .training import calc_training_ovr, calc_transfer_fee, card_training_info, search_cards_for_tools
 from .usage import (
     ALL_FORMATIONS,
@@ -59,6 +66,7 @@ __all__ = [
     "ALL_RANKERS",
     "DEFAULT_SHOP_CATALOG",
     "DEFAULT_SHOP_PROBABILITIES",
+    "SHOP_RECOMMEND_STYLES",
     "GROUP_BY",
     "MATCH_STATS",
     "MIN_SAMPLE",
@@ -84,12 +92,14 @@ __all__ = [
     "formation_matchups",
     "market_price_movers",
     "player_roles",
+    "parse_purchase_limit",
     "position_picks",
     "position_rating_baselines",
     "position_stat_baselines",
     "query_rankers",
     "query_shop_efficiency",
     "query_squads",
+    "recommend_shop_packages",
     "ranker_benchmarks",
     "ranker_profile",
     "ranker_stats_summary",

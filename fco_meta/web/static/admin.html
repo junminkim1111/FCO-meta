@@ -270,7 +270,32 @@
       <p class="note" id="feature-since"></p><div class="card scroll" id="features"></div>
     </section>
     <section class="view" data-view="shop" hidden>
-      <p class="note" id="shop-dates"></p><div class="card scroll" id="coverage"></div>
+      <p class="note" id="shop-dates"></p>
+      <div class="card">
+        <header>
+          <h2>상점 동기화 · 확률표 반영</h2>
+          <a class="btn" href="https://iteminfo.nexon.com/probability/fco" target="_blank" rel="noopener noreferrer">공식 확률표 ↗</a>
+        </header>
+        <div class="body" style="display:grid;gap:12px">
+          <div class="toolbar">
+            <button id="shop-sync-btn" class="btn primary" type="button">웹상점 동기화</button>
+            <button id="shop-copy-script-btn" class="btn" type="button">추출 스크립트 복사</button>
+            <label class="note" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer">
+              <input id="shop-force-extract" type="checkbox"> 전체 재추출
+            </label>
+          </div>
+          <p id="shop-op-status" class="note" role="status"></p>
+          <textarea id="shop-script-box" class="input mono" rows="6" readonly hidden style="height:auto;padding:10px;font-size:12px" aria-label="추출 스크립트"></textarea>
+          <div style="display:grid;gap:8px;padding-top:8px;border-top:1px solid var(--line)">
+            <div class="toolbar">
+              <input id="shop-prob-file" class="input" type="file" accept=".json,application/json" aria-label="확률표 JSON 파일">
+              <button id="shop-import-btn" class="btn" type="button">확률표 반영</button>
+            </div>
+            <textarea id="shop-prob-text" class="input mono" rows="4" placeholder="fco_prob_export.json 내용을 붙여넣거나 위에서 파일을 선택하세요." style="height:auto;padding:10px;font-size:12px" aria-label="확률표 JSON 붙여넣기"></textarea>
+          </div>
+        </div>
+      </div>
+      <div class="card scroll" id="coverage"></div>
       <div class="card"><header><h2>확률 누락 항목</h2></header><div class="body" id="missing"></div></div>
     </section>
 
@@ -384,6 +409,132 @@ function render() {
 const kpi = (k, v, s, title) => el("div", { class: "kpi", ...(title && { title }) }, el("div", { class: "k", text: k }), el("div", { class: "v", text: v }), s ? el("div", { class: "s", text: s }) : null);
 
 let shopRequest = null;
+let latestExtractorJs = null;
+
+function toDownloadableScript(js) {
+  const trimmed = String(js || "").trim().replace(/;$/, "");
+  return `${trimmed}.then((payload) => {
+  if (!payload || !Array.isArray(payload.pages) || !payload.pages.length) {
+    console.warn("FCLM 추출 결과 없음:", payload);
+    return payload;
+  }
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "fco_prob_export.json";
+  a.click();
+  console.info("FCLM 확률표 저장 완료:", payload.pages.length + "개 항목", payload.stopped_reason ? "(중단: " + payload.stopped_reason + ")" : "");
+  return payload;
+});`;
+}
+
+function setShopOpStatus(text, isWarn = false) {
+  const node = $("shop-op-status");
+  if (!node) return;
+  node.textContent = text;
+  node.classList.toggle("warn", isWarn);
+}
+
+$("shop-sync-btn")?.addEventListener("click", async () => {
+  const btn = $("shop-sync-btn");
+  btn.disabled = true;
+  setShopOpStatus("넥슨 웹상점(shop.fconline.nexon.com)을 동기화하고 있어요…");
+  try {
+    const res = await api("/api/admin/shop/sync", { method: "POST" });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) return setShopOpStatus(d.detail || `동기화 실패 (${res.status})`, true);
+    latestExtractorJs = d.extractor_js || null;
+    $("shop-script-box").hidden = true;
+    const hf = d.hf_sync?.uploaded?.length ? ` · HF 업로드 완료` : "";
+    setShopOpStatus(`동기화 완료: 상품 ${num(d.products_count)}개 · 누락 확률 ${num(d.missing_targets?.length || 0)}건${hf}`);
+    toast("웹상점을 동기화했습니다.");
+    shopRequest = null;
+    renderShop();
+  } catch {
+    setShopOpStatus("동기화 요청 중 연결이 끊겼어요.", true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("shop-copy-script-btn")?.addEventListener("click", async () => {
+  const btn = $("shop-copy-script-btn");
+  const force = $("shop-force-extract")?.checked;
+  btn.disabled = true;
+  try {
+    let js = force ? null : latestExtractorJs;
+    if (!js) {
+      setShopOpStatus("누락 항목용 추출 스크립트를 준비하고 있어요…");
+      const res = await api(`/api/admin/shop/sync?skip_crawl=true&force=${force ? "true" : "false"}`, { method: "POST" });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) return setShopOpStatus(d.detail || `스크립트 생성 실패 (${res.status})`, true);
+      js = d.extractor_js || null;
+      if (!force) latestExtractorJs = js;
+    }
+    if (!js) {
+      $("shop-script-box").hidden = true;
+      return setShopOpStatus("누락된 확률 항목이 없어 스크립트가 필요 없어요.");
+    }
+    const wrapped = toDownloadableScript(js);
+    const box = $("shop-script-box");
+    box.value = wrapped;
+    try {
+      await navigator.clipboard.writeText(wrapped);
+      box.hidden = true;
+      setShopOpStatus("추출 스크립트를 복사했어요. iteminfo.nexon.com/probability/fco 콘솔(⌘⌥J)에 붙여넣어 fco_prob_export.json을 받아 주세요.");
+      toast("추출 스크립트를 복사했습니다.");
+    } catch {
+      box.hidden = false;
+      box.select();
+      setShopOpStatus("자동 복사에 실패해 아래 칸에 펼쳤어요. 직접 복사해 iteminfo 콘솔에서 실행해 주세요.", true);
+    }
+  } catch {
+    setShopOpStatus("스크립트 준비 중 연결이 끊겼어요.", true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("shop-prob-file")?.addEventListener("change", async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  try {
+    $("shop-prob-text").value = await file.text();
+    setShopOpStatus(`${file.name} 파일을 불러왔어요. '확률표 반영' 버튼을 눌러 주세요.`);
+  } catch {
+    setShopOpStatus("파일을 읽지 못했어요.", true);
+  }
+});
+
+$("shop-import-btn")?.addEventListener("click", async () => {
+  const btn = $("shop-import-btn");
+  const raw = ($("shop-prob-text")?.value || "").trim();
+  if (!raw) return setShopOpStatus("먼저 fco_prob_export.json 파일을 고르거나 내용을 붙여넣어 주세요.", true);
+  btn.disabled = true;
+  setShopOpStatus("확률표를 병합·검증하고 있어요…");
+  try {
+    const res = await api("/api/admin/shop/import-prob", {
+      method: "POST",
+      headers: { ...authHeader(), "Content-Type": "application/json" },
+      body: raw,
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) return setShopOpStatus(d.detail || `확률표 반영 실패 (${res.status})`, true);
+    latestExtractorJs = null;
+    $("shop-prob-text").value = "";
+    $("shop-prob-file").value = "";
+    const hf = d.hf_sync?.uploaded?.length ? ` · HF 업로드 완료` : "";
+    setShopOpStatus(`반영 완료: ${num(d.imported_items)}개 항목 · 남은 누락 ${num(d.remaining_missing_targets?.length || 0)}건${hf}`);
+    toast("확률표를 반영했습니다.");
+    shopRequest = null;
+    renderShop();
+  } catch {
+    setShopOpStatus("확률표 반영 중 연결이 끊겼어요.", true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
 async function renderShop() {
   if (!shopRequest) shopRequest = api("/api/admin/shop/status").then(r => r.ok ? r.json() : null).catch(() => null);
   const request = shopRequest;

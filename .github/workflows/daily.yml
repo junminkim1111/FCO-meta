@@ -68,6 +68,17 @@ jobs:
       - name: Collect Nexon notices, events, patches
         continue-on-error: true  # 공식 자료 수집이 실패해도 랭커 DB는 올린다
         run: python -m fco_meta.official
+      - name: Sync webshop catalog (probabilities preserved)
+        continue-on-error: true
+        env:
+          DRY_RUN: ${{ inputs.dry_run || '' }}
+        run: |
+          python -m fco_meta.cloud pull-shop
+          python -m fco_meta.crawler.shop sync
+          python -c "from fco_meta.crawler.shop import collect_missing_targets; m = collect_missing_targets(); print(f'상점 확률 누락 항목: {len(m)}개')"
+          if [ "${{ github.ref }}" = "refs/heads/main" ] && [ "$DRY_RUN" != "true" ]; then
+            python -m fco_meta.cloud push-shop --catalog-only
+          fi
       - name: Status
         if: always()
         run: |

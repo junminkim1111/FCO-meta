@@ -27,7 +27,8 @@ float bayer2(vec2 a) { a = floor(a); return fract(a.x / 2.0 + a.y * a.y * 0.75);
 float bayer4(vec2 a) { return bayer2(0.5 * a) * 0.25 + bayer2(a); }
 float bayer8(vec2 a) { return bayer4(0.5 * a) * 0.25 + bayer2(a); }
 float box(vec2 p, vec2 b) { vec2 d = abs(p) - b; return abs(length(max(d, 0.0)) + min(max(d.x, d.y), 0.0)); }   // 네모 테두리까지 거리
-float pitch(vec2 p, float a) {   // 세로로 놓인 경기장 선 (터치라인·하프라인·센터서클·페널티/골 박스)
+float pitch(vec2 p, float a) {   // 경기장 선 (터치라인·하프라인·센터서클·페널티/골 박스). 가로로 넓은 칸이면 눕힌다
+  if (a > 1.0) { p = p.yx / a; a = 1.0 / a; }
   float hw = 0.5 * a - 0.07, hh = 0.44, end = sign(p.y) * hh;
   float d = box(p, vec2(hw, hh));
   d = min(d, max(abs(p.y), abs(p.x) - hw));
@@ -46,7 +47,7 @@ void main() {
   f -= 0.4 * (1.0 - smoothstep(0.0, 0.15, length(uv - m)));   // 커서 바로 주변만 물결이 비어 보인다
   float stripe = step(0.5, fract(uv.y * 5.5));                 // 잔디 깎은 줄무늬
   vec2 wob = 0.008 * vec2(cnoise(uv * 3.0), cnoise(uv * 3.0 + 7.0));   // 손으로 그린 듯 살짝 삐뚤게
-  float line = exp(-0.45 * pitch(uv + wob, a) * res.y);           // 선이 옆으로 번지게 (멀수록 옅어짐)
+  float line = exp(-0.45 * pitch(uv + wob, a) * max(res.x, res.y));           // 선이 옆으로 번지게 (멀수록 옅어짐)
   vec3 c = color * (0.25 + 0.08 * stripe + 0.55 * f) + 0.2 * line;
   c *= 1.0 - 0.6 * smoothstep(0.2, 0.5, abs(uv.y));             // 글자가 놓이는 위아래는 어둡게
   c = clamp(c + (bayer8(gl_FragCoord.xy) - 0.25) * 0.25 - 0.2, 0.0, 1.0);

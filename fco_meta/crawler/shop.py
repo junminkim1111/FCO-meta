@@ -224,6 +224,39 @@ def parse_component_spec(item_id: str, name: str, explain: str) -> dict[str, Any
         if bp is not None:
             return {"type": "bp", "name": clean_name, "amount": bp}
 
+    # 1-1. Equal-probability multi-BP or BP-range cards explicitly stated in description
+    if (
+        "구성품" not in clean_exp
+        and "서로 다른 확률" not in clean_exp
+        and ("BP" in clean_exp.upper() or "BP" in clean_name.upper())
+        and ("동일한 확률" in clean_exp or "각 50%" in clean_name)
+    ):
+        multi_m = re.search(
+            r"((?:[\d,.]+\s*(?:조|억|천만|백만|십만|만)\s*(?:or|또는|/|·|,)\s*)+[\d,.]+\s*(?:조|억|천만|백만|십만|만))",
+            clean_exp,
+            re.I,
+        )
+        if multi_m and "~" not in multi_m.group(1):
+            parts = re.split(r"\s*(?:or|또는|/|·|,)\s*", multi_m.group(1), flags=re.I)
+            vals = [v for part in parts if (v := _sum_korean_units(part)) is not None]
+            if len(vals) >= 2:
+                prob = round(1.0 / len(vals), 12)
+                return {
+                    "type": "fixed_dist",
+                    "name": clean_name,
+                    "outcomes": [{"bp": v, "prob": prob} for v in vals],
+                }
+        bp_range = _parse_bp_range(clean_exp)
+        if bp_range is not None:
+            lo, hi = bp_range
+            steps = 11
+            prob = round(1.0 / steps, 12)
+            return {
+                "type": "fixed_dist",
+                "name": clean_name,
+                "outcomes": [{"bp": int(round(lo + (hi - lo) * i / (steps - 1))), "prob": prob} for i in range(steps)],
+            }
+
     # 2. Uniform single-grade player packs
     is_uniform = "[동일확률]" in clean_name or "[동일 확률]" in clean_name or "동일한 확률로 획득" in clean_exp
     meta = _extract_pack_meta(clean_name, clean_exp)
@@ -264,6 +297,28 @@ def parse_component_spec(item_id: str, name: str, explain: str) -> dict[str, Any
     return {"type": "non_bp", "name": clean_name}
 
 
+def _detect_currency(
+    text: str,
+    classes: list[str] | tuple[str, ...] = (),
+    *,
+    ptype: str | None = None,
+    default: str = "FC",
+) -> str:
+    cls = {c.lower() for c in classes}
+    upper = (text or "").upper()
+    if "mp" in cls or ptype == "2" or "MP" in upper:
+        return "MP"
+    if (
+        any(tok in (text or "") for tok in ("원", "₩", "캐시"))
+        or any(tok in upper for tok in ("KRW", "WON", "CASH"))
+        or bool(cls & {"cash", "won", "krw"})
+    ):
+        return "KRW"
+    if "fc" in cls or ptype == "1" or "FC" in upper:
+        return "FC"
+    return default
+
+
 def parse_shop_list_html(html: str, *, category: str, default_currency: str) -> list[dict[str, Any]]:
     """Parse `/Shop/List` HTML fragment into summary product dicts."""
     tree = HTMLParser(html or "")
@@ -296,10 +351,11 @@ def parse_shop_list_html(html: str, *, category: str, default_currency: str) -> 
         price_box = li.css_first("p.price")
         price_strong = li.css_first("p.price strong")
         price_text = price_strong.text(strip=True) if price_strong else ""
-        digits = re.sub(r"\D", "", price_text)
+        price_box_text = price_box.text(strip=True) if price_box else price_text
+        digits = re.sub(r"\D", "", price_text or price_box_text)
         price = int(digits) if digits else 0
-        is_mp = "MP" in price_text.upper() or (price_box is not None and "mp" in (price_box.attributes.get("class") or "").split())
-        currency = "MP" if is_mp else default_currency
+        price_cls = (price_box.attributes.get("class") or "").split() if price_box is not None else []
+        currency = _detect_currency(price_box_text, price_cls, default=default_currency)
 
         date_el = li.css_first(".date p")
         period = re.sub(r"\s+", " ", date_el.text(strip=True)) if date_el else None
@@ -331,14 +387,17 @@ def parse_shop_view_html(
     price = fallback_price
     currency = fallback_currency
     if price_el is not None:
-        raw_p = price_el.attributes.get("data-price") or re.sub(r"\D", "", price_el.text(strip=True))
+        raw_text = price_el.text(strip=True)
+        raw_p = price_el.attributes.get("data-price") or re.sub(r"\D", "", raw_text)
         if raw_p and raw_p.isdigit():
             price = int(raw_p)
         cls = (price_el.attributes.get("class") or "").split()
-        if "mp" in cls or price_el.attributes.get("data-ptype") == "2" or "MP" in price_el.text(strip=True).upper():
-            currency = "MP"
-        else:
-            currency = "FC"
+        currency = _detect_currency(
+            raw_text,
+            cls,
+            ptype=price_el.attributes.get("data-ptype"),
+            default=fallback_currency,
+        )
 
     thumb_img = tree.css_first(".product-information .thumb img") or tree.css_first(".product-info img")
     image = thumb_img.attributes.get("src", "").strip() if thumb_img and thumb_img.attributes.get("src") else None
@@ -1325,8 +1384,16 @@ def main(argv: list[str] | None = None) -> int:
     p_imp.add_argument("file", type=Path)
     p_imp.add_argument("--out", type=Path, default=DEFAULT_SHOP_PROBABILITIES)
     p_imp.add_argument("--catalog", type=Path, default=DEFAULT_SHOP_CATALOG)
+    p_miss = sub.add_parser("missing", help="확률표가 미반영된 상점 구성품 목록 확인")
+    p_miss.add_argument("--catalog", type=Path, default=DEFAULT_SHOP_CATALOG)
+    p_miss.add_argument("--prob", type=Path, default=DEFAULT_SHOP_PROBABILITIES)
+    p_miss.add_argument("--json", action="store_true", help="JSON 형식으로 출력")
+    p_miss.add_argument("--exit-nonzero-if-empty", action="store_true", help="미반영 팩이 0개면 종료코드 3 반환")
     p_scr = sub.add_parser("script", help="iteminfo.nexon.com 브라우저 추출 스크립트 출력/복사")
     p_scr.add_argument("--catalog", type=Path, default=DEFAULT_SHOP_CATALOG)
+    p_scr.add_argument("--prob", type=Path, default=DEFAULT_SHOP_PROBABILITIES)
+    p_scr.add_argument("--missing-only", action="store_true", help="현재 미반영 구성품만 추출하도록 JS 생성")
+    p_scr.add_argument("--no-download", action="store_true", help="다운로드/alert 없이 payload를 반환하도록 JS 생성")
     p_scr.add_argument("--copy", action="store_true", help="macOS 클립보드(pbcopy)에 복사")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -1339,8 +1406,27 @@ def main(argv: list[str] | None = None) -> int:
         res = import_probability_file(args.file, out_path=args.out, catalog_path=args.catalog)
         print(f"확률표 병합 완료: {len(res['items'])}개 아이템, {len(res['products'])}개 상품 → {args.out}")
         return 0
+    if args.command == "missing":
+        missing = collect_missing_targets(args.catalog, args.prob)
+        if args.json:
+            print(json.dumps({"count": len(missing), "missing": missing}, ensure_ascii=False))
+        else:
+            print(f"미반영 팩: {len(missing)}개")
+            for name in missing:
+                print(f"- {name}")
+        return 3 if (args.exit_nonzero_if_empty and not missing) else 0
     if args.command == "script":
-        js = build_extractor_js(catalog_path=args.catalog)
+        if args.missing_only:
+            targets = collect_missing_targets(args.catalog, args.prob)
+            known = collect_known_prob_titles(args.prob)
+            js = build_extractor_js(
+                catalog_path=args.catalog,
+                targets=targets,
+                known_titles=known,
+                download=not args.no_download,
+            )
+        else:
+            js = build_extractor_js(catalog_path=args.catalog, download=not args.no_download)
         if args.copy:
             pbcopy = shutil.which("pbcopy")
             if pbcopy:

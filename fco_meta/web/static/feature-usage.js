@@ -5,6 +5,7 @@ let visit;
 
 
 export function recordFeature(event) {
+  if (document.documentElement.classList.contains("touring")) return; // 구경(tour.js)이 대신 누르는 것은 이용으로 세지 않는다
   // A page restored from the back/forward cache can have an older in-memory step.
   try { visit = JSON.parse(sessionStorage.getItem(storageKey)) || visit; } catch {}
   const now = Date.now();

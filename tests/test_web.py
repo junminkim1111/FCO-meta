@@ -75,19 +75,22 @@ def test_index_and_static(client):
 def test_guide_pages_and_their_files(client):
     import re
 
-    from fco_meta.web.app import GUIDE_TOPICS
+    from fco_meta.web.app import GUIDE_TOPICS, OLD_GUIDE_TOPICS
 
     hub = client.get("/guide")
     assert hub.status_code == 200 and "FCLM 가이드" in hub.text
-    assert set(re.findall(r'href="/guide/([a-z]+)"', hub.text)) == set(GUIDE_TOPICS)  # 카드마다 개별 페이지
+    assert set(re.findall(r'href="/guide/([a-z]+)"', hub.text)) == set(GUIDE_TOPICS)
     for topic in GUIDE_TOPICS:
         page = client.get(f"/guide/{topic}")
-        assert page.status_code == 200 and (topic == "data" or 'data-scene="' in page.text)  # 사용법 페이지마다 움직이는 화면
+        assert page.status_code == 200
         for src in re.findall(r'(?:src|href)="(/static/[^"]+)"', page.text):  # 그림·스타일·스크립트가 모두 있다
             assert client.get(src).status_code == 200, src
     for path in ("/guide", *(f"/guide/{topic}" for topic in GUIDE_TOPICS)):
         assert 'href="/changelog">업데이트 내역</a>' in client.get(path).text
     assert 'href="/changelog" aria-current="page">업데이트 내역</a>' in client.get("/changelog").text
+    for topic in OLD_GUIDE_TOPICS:  # 없앤 사용법 페이지의 옛 주소는 가이드 홈으로
+        moved = client.get(f"/guide/{topic}", follow_redirects=False)
+        assert moved.status_code == 301 and moved.headers["location"] == "/guide", topic
     # 없는 페이지는 404 페이지(홈·가이드 버튼), API·정적 파일은 그대로 짧은 오류
     for path in ("/guide/nope", "/없는-주소"):
         page = client.get(path)
@@ -97,6 +100,38 @@ def test_guide_pages_and_their_files(client):
     assert client.get("/api/nope").json() == {"detail": "Not Found"}
     assert client.get("/static/nope.png").headers["content-type"].startswith("application/json")
     assert 'href="/guide"' in client.get("/").text  # 첫 화면에서 가이드로
+
+
+def test_guide_tour_points_at_things_that_exist(client):
+    """가이드 버튼 → /#tour. 비추는 칸의 id·class 이름이 화면 코드에서 바뀌면 tour.js도 고쳐야 한다."""
+    import re
+
+    from fco_meta.web.app import STATIC_DIR as static
+
+    guide = client.get("/guide").text
+    assert 'href="/#tour"' in guide
+    tour = (static / "tour.js").read_text(encoding="utf-8")
+    chapters = re.findall(r'"([^"]+)"', re.search(r"CHAPTERS = \[([^\]]+)\]", tour)[1])
+    cards = re.findall(r'href="/#tour=(\d)".*?<b>([^<]+)</b>', guide, re.S)
+    assert len(cards) == 5 and all(chapters[int(n) - 1] == title for n, title in cards)  # 카드를 누르면 그 이름의 단계로
+    page = (static / "index.html").read_text(encoding="utf-8") + "".join(
+        f.read_text(encoding="utf-8") for f in static.glob("*.js") if f.name != "tour.js")
+    page = page.replace("pos-${lineCls}", "pos-fw")  # 선수 카드의 포지션 칸은 이름을 이어 붙여 만든다
+    spots = re.findall(r' at: "([^"]+)"', tour)
+    assert len(spots) == tour.count("{ ch: ") >= 7
+    spots += re.findall(r'c\.(?:look|press|drag|type|find)\("([^"]+)"', tour)  # 가짜 커서가 누르고 끄는 칸
+    # 유료 모델을 부르지 않는다: 보내기 버튼은 누르는 시늉만 하고, 답은 받아 둔 것(tour-demo.json)을 보여준다
+    assert "is-ai-coach" not in tour
+    assert len(re.findall(r'press\("(?:#send|\.sm-send-btn)"', tour)) == len(re.findall(r'press\("(?:#send|\.sm-send-btn)", \(\) => (?:d\.chat|maker)\.ask\(', tour)) == 2
+    assert 'demoKeep ? demoReply(streamerAbort.signal) : await fetch("/api/squad-maker/chat"' in page
+    demo = client.get("/static/tour-demo.json").json()
+    assert demo["main"]["q"] and demo["main"]["a"] and len(demo["squad"]) == 3 and all(t["q"] and t["a"] and t["tool"] for t in demo["squad"])
+    assert demo["coach"]["nickname"] == "에프씨엘엠" and len(demo["coach"]["squad"]["players"]) == 11
+    for turn in demo["squad"][:2]:  # 스쿼드를 바꾸는 두 답은 11명이 다 있고 급여 안에 들어온다
+        squad = turn["squad"]
+        assert sum(bool(s["player"]) for s in squad["slots"]) == 11 and squad["totals"]["total_salary"] <= 315
+    for name in {n for spot in spots for n in re.findall(r"[#.]([a-z][\w-]*)", spot)}:
+        assert re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", page), name
 
 
 def test_meta(client):
@@ -1754,7 +1789,7 @@ def test_web_mode_and_squad_value_endpoints_and_team_cache(tmp_path, fixture_htm
 def test_adsense_on_public_pages_only(client):
     # 공개 페이지 head에만 애드센스 스크립트, 관리자·404에는 없음. ads.txt는 같은 게시자 ID
     tag = "pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-1315876984941536"
-    for path in ("/", "/guide", "/guide/team"):
+    for path in ("/", "/guide", "/guide/data"):
         page = client.get(path).text
         assert tag in page and page.index(tag) < page.index("</head>")
     assert tag not in client.get("/admin").text and tag not in client.get("/없는-페이지").text
@@ -2276,12 +2311,21 @@ def test_shop_efficiency_engine_and_endpoint(db, tmp_path, client):
 
 
 def test_shop_risk_type_thresholds():
-    from fco_meta.analytics.shop import risk_type
+    from fco_meta.analytics.shop import risk_type, weighted_quantile
 
-    assert risk_type(100, 100, 100, 100) == "stable"      # BP 카드: 폭 0
-    assert risk_type(100, 92, 78, 136) == "balanced"      # 폭 0.58
-    assert risk_type(100, 55, 55, 181) == "gamble"        # 중간값이 평균의 55%
+    assert risk_type(100, 100, 100, 100) == "stable"      # 확정 BP 카드: 폭 0
+    assert risk_type(100, 82, 78, 139) == "stable"        # 바닥 78% 방어, 폭 0.61
+    assert risk_type(100, 85, 55, 150) == "balanced"      # 바닥 55%, 폭 0.95
+    assert risk_type(100, 100, 50, 150) == "balanced"     # 50:50 대칭 반반 카드
+    assert risk_type(100, 55, 55, 181) == "gamble"        # 중간값이 평균의 55% (< 65%)
+    assert risk_type(100, 75, 40, 120) == "gamble"        # 바닥이 평균의 40% (< 45%)
+    assert risk_type(100, 71, 46, 191) == "gamble"        # 변동폭 1.45 (> 1.30)
     assert risk_type(0, 0, 0, 0) is None
+
+    assert weighted_quantile([(100.0, 0.5), (300.0, 0.5)], 0.5) == 200.0
+    assert weighted_quantile([(100.0, 0.5), (300.0, 0.5)], 0.1) == 100.0
+    assert weighted_quantile([(100.0, 0.5), (300.0, 0.5)], 0.9) == 300.0
+    assert weighted_quantile([(0.0, 0.1), (100.0, 0.9)], 0.1) == 0.0
 
 
 def test_coach_endpoint_db_fallback_and_live_api(db, tmp_path, monkeypatch):
@@ -3168,6 +3212,64 @@ def test_view_context_and_control_panel_three_turn_flow(db, tmp_path, monkeypatc
     sid, ui6 = chat_turn("수수료 계산기 열어줘", sid=sid)
     assert ui6[0]["action"] == "open_nav" and ui6[0]["nav"] == "tools" and ui6[0]["sub_tab"] == "fee"
     assert tool_outputs[5]["data"]["feature"]["sub_tabs"]["fee"] == "수수료 계산기"
+
+
+def test_control_panel_tour_meta_and_account_actions(db, tmp_path, monkeypatch):
+    import fco_meta.web.app as web_app
+    from fco_meta.chatbot.llm import ToolCall, ToolResult, Turn
+
+    tool_outputs: list[dict] = []
+    scripted_calls = iter([
+        ("control_panel", {"action": "open_nav", "nav": "home", "sub_tab": "meta", "mode": "manager"}),
+        ("control_panel", {"action": "start_tour"}),
+        ("control_panel", {"action": "open_account", "sub_tab": "prompt"}),
+    ])
+
+    class ScriptedBot:
+        model = last_model = "scripted"
+
+        def __init__(self, tools):
+            self.tools = tools
+            self.contents = []
+
+        def remember(self, q, a):
+            self.contents += [q, a]
+
+        def ask_stream(self, message, **_):
+            name, args = next(scripted_calls)
+            yield ToolCall(name, args)
+            content, is_err = self.tools.run(name, args)
+            parsed = json.loads(content)
+            tool_outputs.append({"name": name, "is_err": is_err, "data": parsed})
+            yield ToolResult(name, not is_err, content[:80], parsed)
+            ans = f"처리 완료: {name}"
+            yield ans
+            return Turn(ans, [(name, args)], "STOP")
+
+    monkeypatch.setattr(web_app, "_luna_chat", lambda tools, reasoning: ScriptedBot(tools))
+    client = TestClient(create_app(tmp_path / "db.sqlite", backend="llm"))
+
+    def chat_turn(msg, *, sid=None):
+        res = client.post("/api/chat", json={"message": msg, "session_id": sid})
+        assert res.status_code == 200
+        events = [json.loads(line) for line in res.text.splitlines()]
+        ui = [e for e in events if e["type"] == "ui_action"]
+        return events[0]["session_id"], ui
+
+    # Open home/meta tab in manager mode
+    sid, ui1 = chat_turn("감독모드 오늘의 메타 열어줘")
+    assert ui1[0]["action"] == "open_nav" and ui1[0]["nav"] == "home" and ui1[0]["sub_tab"] == "meta" and ui1[0]["mode"] == "manager"
+    assert tool_outputs[0]["data"]["feature"]["sub_tabs"]["meta"] == "오늘의 메타"
+
+    # Start interactive tour directly
+    sid, ui2 = chat_turn("투어 켜줘", sid=sid)
+    assert ui2[0]["action"] == "start_tour" and ui2[0]["auto_open"] is True
+    assert tool_outputs[1]["data"]["ok"] is True
+
+    # Open AI custom prompt dialog directly
+    sid, ui3 = chat_turn("AI 맞춤 지침 열어줘", sid=sid)
+    assert ui3[0]["action"] == "open_account" and ui3[0]["sub_tab"] == "prompt" and ui3[0]["auto_open"] is True
+    assert tool_outputs[2]["data"]["label"] == "AI 맞춤 지침 열기"
 
 
 def test_overview_tools_emit_open_distribution_and_replay_from_cache(db, tmp_path, monkeypatch):
@@ -4368,3 +4470,417 @@ def test_custom_team_and_coach_nickname_and_coach_benchmark(db, tmp_path, monkey
     compact = _coach_for_model({"nickname": "A", "mode": "official", "stats": {"matches": 1, "recent_matches": [{"date": "2026-12-26", "result": "승", "boxscore": {"me": {"possession": 55}}}]}})
     assert "boxscore" not in compact["stats"]["recent_matches"][0]
     assert web_app is not None
+
+
+def test_shop_recommend_packages_and_endpoint(db, tmp_path):
+    from fco_meta.analytics.shop import parse_purchase_limit, query_shop_efficiency, recommend_shop_packages
+
+    assert parse_purchase_limit("구매제한계정3회") == 3
+    assert parse_purchase_limit("구매제한월50회") == 50
+    assert parse_purchase_limit("구매제한계정5회 · 신규") == 5
+    assert parse_purchase_limit(None) is None
+    assert parse_purchase_limit("무제한") is None
+
+    catalog = {
+        "updated_at": "2026-12-29T00:00:00+00:00",
+        "items": {
+            "best_ev": {"type": "bp", "name": "최고 효율 상자", "amount": 1_000_000_000},
+            "bal_box": {
+                "type": "fixed_dist",
+                "name": "균형 상자",
+                "outcomes": [{"bp": 300_000_000, "prob": 0.5}, {"bp": 600_000_000, "prob": 0.5}],
+            },
+            "gam_box": {
+                "type": "fixed_dist",
+                "name": "대박 상자",
+                "outcomes": [{"bp": 50_000_000, "prob": 0.85}, {"bp": 2_200_000_000, "prob": 0.15}],
+            },
+            "junk": {"type": "bp", "name": "BP 카드 1만", "amount": 10_000},
+        },
+        "products": [
+            {
+                "id": "p_best",
+                "name": "최고 효율 패키지",
+                "category": "fc",
+                "price": 10_000,
+                "currency": "FC",
+                "limit": "구매제한계정1회",
+                "components": [{"item_id": "best_ev", "name": "최고 효율 상자", "qty": 1}],
+            },
+            {
+                "id": "p_bal",
+                "name": "균형 패키지",
+                "category": "fc",
+                "price": 5_000,
+                "currency": "FC",
+                "limit": None,
+                "components": [{"item_id": "bal_box", "name": "균형 상자", "qty": 1}],
+            },
+            {
+                "id": "p_gam",
+                "name": "대박 패키지",
+                "category": "fc",
+                "price": 5_000,
+                "currency": "FC",
+                "limit": None,
+                "components": [{"item_id": "gam_box", "name": "대박 상자", "qty": 1}],
+            },
+            {
+                "id": "p_junk",
+                "name": "BP 카드 1만",
+                "category": "fc",
+                "price": 100,
+                "currency": "FC",
+                "limit": "구매제한월50회",
+                "components": [{"item_id": "junk", "name": "BP 카드 1만", "qty": 1}],
+            },
+            {
+                "id": "p_sp",
+                "name": "스페셜 상품",
+                "category": "special",
+                "price": 1_000,
+                "currency": "FC",
+                "components": [{"item_id": "junk", "name": "BP 카드 1만", "qty": 1}],
+            },
+        ],
+    }
+    cat_path = tmp_path / "shop_products.json"
+    prob_path = tmp_path / "shop_probabilities.json"
+    cat_path.write_text(json.dumps(catalog, ensure_ascii=False), encoding="utf-8")
+
+    listing = query_shop_efficiency(db.conn, category="fc", catalog_path=cat_path, prob_path=prob_path)
+    assert listing["has_special"] is True
+    by_id = {p["id"]: p for p in listing["products"]}
+    assert by_id["p_best"]["max_purchases"] == 1 and by_id["p_best"]["risk_label"] == "안정형"
+    assert by_id["p_gam"]["risk"] == "gamble" and by_id["p_gam"]["risk_label"] == "도박형"
+
+    rec_exp = recommend_shop_packages(db.conn, 20_000, category="fc", style="expected", catalog_path=cat_path, prob_path=prob_path)
+    assert rec_exp["status"] == "ok" and rec_exp["total_cost"] == 20_000 and rec_exp["leftover"] == 0
+    picks_exp = {pk["id"]: pk["qty"] for pk in rec_exp["picks"]}
+    assert picks_exp == {"p_best": 1, "p_bal": 2}
+    assert rec_exp["expected_bp"] == 1_900_000_000
+    assert any(a["style"] == "gamble" for a in rec_exp["alternatives"])
+    assert all(a["style"] != "expected" for a in rec_exp["alternatives"])
+
+    rec_gam = recommend_shop_packages(db.conn, 20_000, category="fc", style="gamble", catalog_path=cat_path, prob_path=prob_path)
+    assert {pk["id"] for pk in rec_gam["picks"]} == {"p_gam"}
+
+    rec_stable = recommend_shop_packages(db.conn, 20_000, category="fc", style="stable", catalog_path=cat_path, prob_path=prob_path)
+    assert "p_gam" not in {pk["id"] for pk in rec_stable["picks"]}
+    assert {pk["id"]: pk["qty"] for pk in rec_stable["picks"]}["p_best"] == 1
+
+    # Budget below main items falls back to junk item; below all items returns empty picks with note
+    rec_small = recommend_shop_packages(db.conn, 300, category="fc", style="expected", catalog_path=cat_path, prob_path=prob_path)
+    assert {pk["id"]: pk["qty"] for pk in rec_small["picks"]} == {"p_junk": 3} and rec_small.get("note")
+    rec_tiny = recommend_shop_packages(db.conn, 50, category="fc", style="expected", catalog_path=cat_path, prob_path=prob_path)
+    assert rec_tiny["picks"] == [] and rec_tiny.get("note")
+
+    # API endpoint works with isolated catalog
+    client = TestClient(create_app(tmp_path / "db.sqlite", shop_catalog_path=cat_path, shop_prob_path=prob_path))
+    api_res = client.get("/api/efficiency/shop/recommend", params={"budget": 20_000, "category": "fc", "style": "expected"})
+    assert api_res.status_code == 200
+    assert api_res.json()["expected_bp"] == 1_900_000_000
+
+
+def test_shop_explain_equal_bp_or_parser():
+    from fco_meta.crawler.shop import parse_component_spec
+
+    half = parse_component_spec("1", "[메인] 행운의 반반 BP 카드 (1억 or 3억 각 50%)", "1억 or 3억 BP를 동일한 확률로 획득할 수 있습니다.")
+    assert half == {
+        "type": "fixed_dist",
+        "name": "[메인] 행운의 반반 BP 카드 (1억 or 3억 각 50%)",
+        "outcomes": [{"bp": 100_000_000, "prob": 0.5}, {"bp": 300_000_000, "prob": 0.5}],
+    }
+    rng = parse_component_spec("2", "행운의 BP 카드", "900만~1500만 BP를 동일한 확률로 획득할 수 있습니다.")
+    assert rng["type"] == "fixed_dist" and len(rng["outcomes"]) == 11
+    assert rng["outcomes"][0]["bp"] == 9_000_000 and rng["outcomes"][-1]["bp"] == 15_000_000
+    unres = parse_component_spec("3", "Top Price 135 (11강)", "상위 135명 중 1명의 11강을 서로 다른 확률로 획득할 수 있습니다.")
+    assert unres["type"] == "unresolved"
+
+
+def test_shop_chatbot_tool_and_panel_sync(db, tmp_path):
+    import threading
+    from fco_meta.chatbot.numbers import unsupported_numbers
+    from fco_meta.chatbot.tools import Toolbox
+    from fco_meta.web.app import _LockedTools, _Session, _SessionTools
+
+    catalog = {
+        "updated_at": "2026-12-29T00:00:00+00:00",
+        "items": {"box1": {"type": "bp", "name": "안정 10억 상자", "amount": 1_000_000_000}},
+        "products": [{
+            "id": "s1",
+            "name": "테스트 10억 패키지",
+            "category": "fc",
+            "price": 10_000,
+            "currency": "FC",
+            "limit": "구매제한계정2회",
+            "components": [{"item_id": "box1", "name": "안정 10억 상자", "qty": 1}],
+        }],
+    }
+    cat_path = tmp_path / "shop_products.json"
+    prob_path = tmp_path / "shop_probabilities.json"
+    cat_path.write_text(json.dumps(catalog, ensure_ascii=False), encoding="utf-8")
+
+    tb = Toolbox(db.conn, shop_catalog_path=cat_path, shop_prob_path=prob_path)
+    raw, is_err = tb.run("get_shop_efficiency", {"category": "fc", "budget": 20_000, "style": "expected"})
+    assert not is_err
+    parsed = json.loads(raw)
+    assert parsed["status"] == "ok" and parsed["recommendation"]["expected_bp"] == 2_000_000_000
+    assert "웹상점 FC 아이템 효율" in (tb.evidence("get_shop_efficiency", parsed) or "")
+    assert unsupported_numbers("추천 조합 평균 20억, 효율 100,000 BP/FC예요.", [parsed], "2만 FC 뭐 사?") == []
+
+    # SessionTools syncs left shop panel & exposes live shop info via get_current_view
+    sess = _Session()
+    st = _SessionTools(_LockedTools(tb, threading.Lock()), sess)
+    _, err2 = st.run("get_shop_efficiency", {"category": "fc", "budget": 20_000, "style": "stable"})
+    assert not err2
+    assert sess.turn_ui_actions and sess.turn_ui_actions[-1]["nav"] == "efficiency"
+    assert sess.turn_ui_actions[-1]["sub_tab"] == "shop"
+    assert sess.turn_ui_actions[-1]["shop_budget"] == 20_000
+    assert sess.turn_ui_actions[-1]["shop_style"] == "stable"
+
+    sess.view_context = {
+        "nav": "efficiency",
+        "mode": "official",
+        "sub_tab": "shop",
+        "shop_category": "fc",
+        "shop_budget": 20_000,
+        "shop_style": "expected",
+        "selected": "테스트 10억 패키지",
+    }
+    cv_raw, cv_err = st.run("get_current_view", {})
+    assert not cv_err
+    cv = json.loads(cv_raw)
+    assert cv["shop"]["recommendation"]["expected_bp"] == 2_000_000_000
+    assert cv["selected_product"]["name"] == "테스트 10억 패키지"
+    assert cv["selected_product"]["components"][0]["name"] == "안정 10억 상자"
+
+
+def test_admin_html_shop_operator_controls():
+    from pathlib import Path
+
+    html = Path("fco_meta/web/static/admin.html").read_text(encoding="utf-8")
+    for elem_id in (
+        'id="shop-sync-btn"',
+        'id="shop-copy-script-btn"',
+        'id="shop-force-extract"',
+        'id="shop-prob-file"',
+        'id="shop-prob-text"',
+        'id="shop-import-btn"',
+    ):
+        assert elem_id in html
+
+
+def test_shop_cash_krw_detection_and_recommend_exclusion(db, tmp_path):
+    from fco_meta.analytics.shop import query_shop_efficiency, recommend_shop_packages
+    from fco_meta.crawler.shop import parse_shop_list_html, parse_shop_view_html
+
+    list_html = """
+    <ul class="product">
+      <li>
+        <a href="/Shop/View?strPid=101"><p class="text">현금 패키지</p></a>
+        <p class="price"><strong>9,900</strong>원</p>
+      </li>
+      <li>
+        <a href="/Shop/View?strPid=102"><p class="text">캐시 상자</p></a>
+        <p class="price cash"><strong>5,000 캐시</strong></p>
+      </li>
+    </ul>
+    """
+    listed = parse_shop_list_html(list_html, category="fc", default_currency="FC")
+    assert [(r["id"], r["price"], r["currency"]) for r in listed] == [
+        ("101", 9900, "KRW"),
+        ("102", 5000, "KRW"),
+    ]
+
+    view_won = parse_shop_view_html('<strong id="product_price" data-price="9900">9,900원</strong>')
+    assert view_won["price"] == 9900 and view_won["currency"] == "KRW"
+
+    view_fallback = parse_shop_view_html(
+        '<strong id="product_price" data-price="9900">9,900</strong>',
+        fallback_currency="KRW",
+    )
+    assert view_fallback["price"] == 9900 and view_fallback["currency"] == "KRW"
+
+    catalog = {
+        "updated_at": "2026-12-29T00:00:00+00:00",
+        "items": {
+            "fc_box": {"type": "bp", "name": "FC 1억 상자", "amount": 100_000_000},
+            "krw_box": {"type": "bp", "name": "현금 5억 상자", "amount": 500_000_000},
+        },
+        "products": [
+            {
+                "id": "p_fc",
+                "name": "FC 패키지",
+                "category": "fc",
+                "price": 1000,
+                "currency": "FC",
+                "components": [{"item_id": "fc_box", "name": "FC 1억 상자", "qty": 1}],
+            },
+            {
+                "id": "p_krw",
+                "name": "현금 패키지",
+                "category": "fc",
+                "price": 1000,
+                "currency": "KRW",
+                "components": [{"item_id": "krw_box", "name": "현금 5억 상자", "qty": 1}],
+            },
+        ],
+    }
+    cat_path = tmp_path / "shop_products.json"
+    prob_path = tmp_path / "shop_probabilities.json"
+    cat_path.write_text(json.dumps(catalog, ensure_ascii=False), encoding="utf-8")
+
+    eff = query_shop_efficiency(db.conn, category="fc", catalog_path=cat_path, prob_path=prob_path)
+    assert [(p["id"], p["currency"]) for p in eff["products"]] == [("p_krw", "KRW"), ("p_fc", "FC")]
+
+    rec = recommend_shop_packages(db.conn, 2000, category="fc", catalog_path=cat_path, prob_path=prob_path)
+    assert [pk["id"] for pk in rec["picks"]] == ["p_fc"]
+    assert rec["total_cost"] == 2000 and rec["currency"] == "FC"
+
+
+def test_shop_cli_missing_and_script_missing_only(tmp_path, capsys):
+    from fco_meta.crawler import shop as shop_crawler
+
+    catalog = {
+        "updated_at": "2026-12-29T00:00:00+00:00",
+        "items": {
+            "known_1": {"type": "unresolved", "name": "기존 팩 (11강)"},
+            "miss_1": {"type": "unresolved", "name": "신규 팩 (11강)"},
+        },
+        "products": [
+            {
+                "id": "p1",
+                "name": "테스트 상품",
+                "category": "fc",
+                "price": 1000,
+                "currency": "FC",
+                "components": [
+                    {"item_id": "known_1", "name": "기존 팩 (11강)", "qty": 1},
+                    {"item_id": "miss_1", "name": "신규 팩 (11강)", "qty": 1},
+                ],
+            }
+        ],
+    }
+    prob = {
+        "updated_at": "2026-12-29T00:00:00+00:00",
+        "items": {
+            "known_1": {"type": "bp", "name": "기존 팩 (11강)", "amount": 100_000_000},
+        },
+        "products": [],
+    }
+    cat_path = tmp_path / "shop_products.json"
+    prob_path = tmp_path / "shop_probabilities.json"
+    cat_path.write_text(json.dumps(catalog, ensure_ascii=False), encoding="utf-8")
+    prob_path.write_text(json.dumps(prob, ensure_ascii=False), encoding="utf-8")
+
+    rc = shop_crawler.main(["missing", "--catalog", str(cat_path), "--prob", str(prob_path), "--json"])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out == {"count": 1, "missing": ["신규 팩 (11강)"]}
+
+    assert shop_crawler.main(["missing", "--catalog", str(cat_path), "--prob", str(prob_path), "--exit-nonzero-if-empty"]) == 0
+    capsys.readouterr()
+
+    rc_js = shop_crawler.main([
+        "script",
+        "--catalog", str(cat_path),
+        "--prob", str(prob_path),
+        "--missing-only",
+        "--no-download",
+    ])
+    assert rc_js == 0
+    js = capsys.readouterr().out
+    assert "신규 팩 (11강)" in js
+    assert "dl.click()" not in js
+    assert "alert(" not in js
+
+    prob["items"]["miss_1"] = {"type": "bp", "name": "신규 팩 (11강)", "amount": 200_000_000}
+    prob_path.write_text(json.dumps(prob, ensure_ascii=False), encoding="utf-8")
+    assert shop_crawler.main(["missing", "--catalog", str(cat_path), "--prob", str(prob_path), "--exit-nonzero-if-empty"]) == 3
+
+
+def test_shop_sync_token_cors_and_import_guards(db, tmp_path, monkeypatch):
+    catalog = {
+        "updated_at": "2026-12-29T00:00:00+00:00",
+        "items": {"u1": {"type": "unresolved", "name": "미반영 팩 (11강)"}},
+        "products": [{
+            "id": "p1",
+            "name": "테스트 패키지",
+            "category": "fc",
+            "price": 1000,
+            "currency": "FC",
+            "components": [{"item_id": "u1", "name": "미반영 팩 (11강)", "qty": 1}],
+        }],
+    }
+    cat_path = tmp_path / "shop_products.json"
+    prob_path = tmp_path / "shop_probabilities.json"
+    cat_path.write_text(json.dumps(catalog, ensure_ascii=False), encoding="utf-8")
+
+    monkeypatch.setenv("SHOP_SYNC_TOKEN", "sync-token-123")
+    client = TestClient(
+        create_app(
+            tmp_path / "db.sqlite",
+            accounts=accounts(admin="admin-secret"),
+            shop_catalog_path=cat_path,
+            shop_prob_path=prob_path,
+        )
+    )
+    sync_auth = {"Authorization": "Bearer sync-token-123"}
+    admin_auth = {"Authorization": "Bearer admin-secret"}
+
+    # Token grants access ONLY to /api/admin/shop/*
+    assert client.get("/api/admin/shop/status", headers=sync_auth).status_code == 200
+    assert client.post("/api/admin/shop/sync?skip_crawl=true", headers=sync_auth).status_code == 200
+    assert client.get("/api/admin/shop/status", headers={"Authorization": "Bearer wrong"}).status_code == 401
+    assert client.get("/api/admin/shop/status", headers=admin_auth).status_code == 200
+    assert client.get("/api/admin/logs", headers=sync_auth).status_code == 401
+
+    # CORS scoped strictly to https://iteminfo.nexon.com (no credentials)
+    pre_ok = client.options("/api/admin/shop/import-prob", headers={"Origin": "https://iteminfo.nexon.com"})
+    assert pre_ok.status_code == 204
+    assert pre_ok.headers.get("access-control-allow-origin") == "https://iteminfo.nexon.com"
+    assert "access-control-allow-credentials" not in {k.lower() for k in pre_ok.headers.keys()}
+    assert client.options("/api/admin/shop/import-prob", headers={"Origin": "https://evil.example"}).status_code == 403
+    get_cors = client.get("/api/admin/shop/status", headers={**sync_auth, "Origin": "https://iteminfo.nexon.com"})
+    assert get_cors.status_code == 200
+    assert get_cors.headers.get("access-control-allow-origin") == "https://iteminfo.nexon.com"
+
+    # Server-side payload guards reject stopped/error/empty payloads before touching prob file
+    assert client.post(
+        "/api/admin/shop/import-prob",
+        headers=sync_auth,
+        json={"stopped_reason": "cloudflare_challenge", "pages": [{"title": "x", "tables": []}]},
+    ).status_code == 400
+    assert not prob_path.exists()
+    assert client.post(
+        "/api/admin/shop/import-prob",
+        headers=sync_auth,
+        json={"error": "no_sn_links", "pages": []},
+    ).status_code == 400
+    assert client.post(
+        "/api/admin/shop/import-prob",
+        headers=sync_auth,
+        json={"stopped_reason": None, "pages": []},
+    ).status_code == 400
+    ok_imp = client.post(
+        "/api/admin/shop/import-prob",
+        headers=sync_auth,
+        json={"stopped_reason": None, "items": {"k1": {"type": "bp", "name": "테스트", "amount": 100_000_000}}},
+    )
+    assert ok_imp.status_code == 200 and prob_path.exists()
+
+    # Beta-disabled mode: valid SHOP_SYNC_TOKEN -> 200, wrong bearer -> 401, no auth -> 404
+    monkeypatch.delenv("SUPABASE_URL", raising=False)
+    monkeypatch.delenv("SUPABASE_ANON_KEY", raising=False)
+    client_no_beta = TestClient(
+        create_app(
+            tmp_path / "db.sqlite",
+            accounts=None,
+            shop_catalog_path=cat_path,
+            shop_prob_path=prob_path,
+        )
+    )
+    assert client_no_beta.get("/api/admin/shop/status", headers=sync_auth).status_code == 200
+    assert client_no_beta.get("/api/admin/shop/status", headers={"Authorization": "Bearer wrong"}).status_code == 401
+    assert client_no_beta.get("/api/admin/shop/status").status_code == 404

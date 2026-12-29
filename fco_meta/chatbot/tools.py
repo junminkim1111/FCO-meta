@@ -58,6 +58,12 @@ from ..analytics import (
     usage_history,
 )
 from ..analytics.formation_view import all_formation_matchups
+from ..analytics.shop import (
+    SHOP_CATEGORIES,
+    SHOP_RECOMMEND_STYLES,
+    query_shop_efficiency,
+    recommend_shop_packages,
+)
 from ..analytics.query import _card_details, stat_value
 from ..analytics.training import OFF_POSITION_DROP, position_ovrs
 from ..analytics.usage import SPEND_GROUP, spend_shares
@@ -1271,16 +1277,18 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "control_panel",
         "description": (
-            "왼쪽 화면을 직접 열어 주면서 같은 데이터를 조회한다. 구단주 전적 열기('○○ 감독모드 전적 보여줘', '공식경기도 볼래'), "
+            "왼쪽 화면을 직접 열어 주거나 둘러보기·계정 설정 팝업을 실행한다. 구단주 전적 열기('○○ 감독모드 전적 보여줘', '공식경기도 볼래'), "
             "포메이션/팀컬러 분포·구단가치 필터 변경('감독모드 100억~200억 포메이션 보여줘', '공식경기도 같은 조건으로'), "
-            "메뉴/도구 열기('수수료 계산기 열어줘', '상점 효율 보여줘')에 사용한다."
+            "메뉴/도구 열기('오늘의 메타 열어줘', '수수료 계산기 열어줘', '상점 효율 보여줘'), "
+            "둘러보기(화면을 돌며 사용법 안내) 시작('둘러보기 켜줘', '투어 켜줘', '화면 구경시켜줘', '사용법 직접 보여줘'), "
+            "계정 설정 팝업 열기('내 구단주명 등록 열어줘', 'AI 맞춤 지침 열어줘')에 사용한다."
         ),
         "input_schema": _schema(
             {
                 "action": {
                     "type": "string",
-                    "enum": ["open_coach", "open_distribution", "open_nav"],
-                    "description": "수행할 화면 전환: open_coach(전적검색), open_distribution(홈 분포/필터), open_nav(사이드바 탭·계산기·효율)",
+                    "enum": ["open_coach", "open_distribution", "open_nav", "start_tour", "open_account"],
+                    "description": "수행할 화면 동작: open_coach(전적검색), open_distribution(홈 분포/필터), open_nav(사이드바 탭·오늘의 메타·계산기·효율), start_tour(둘러보기 시작), open_account(계정 창·내 구단주명·AI 맞춤 지침 팝업 열기)",
                 },
                 "mode": {
                     "type": "string",
@@ -1327,8 +1335,8 @@ TOOLS: list[dict[str, Any]] = [
                 },
                 "sub_tab": {
                     "type": "string",
-                    "enum": ["fee", "training", "upgrade", "shop"],
-                    "description": "open_nav 하위 탭: fee(수수료), training(집중훈련), upgrade(강화 효율), shop(상점 효율)",
+                    "enum": ["meta", "fee", "training", "upgrade", "shop", "coach", "prompt"],
+                    "description": "open_nav/open_account 하위 탭: meta(홈 오늘의 메타), fee(수수료), training(집중훈련), upgrade(강화 효율), shop(상점 효율), coach(내 구단주명), prompt(AI 맞춤 지침)",
                 },
             },
             ["action"],
@@ -1369,8 +1377,9 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "get_site_guide",
         "description": (
-            "FCLM 사이트의 모든 기능 위치·사용법·단축키/명령어·무료/유료 요금제 정책·스크린샷 복구 지원 여부·"
-            "데이터 출처·갱신 주기·문의처를 조회한다. 사이트 자체에 관한 질문은 추측하지 말고 먼저 호출"
+            "FCLM 사이트의 모든 기능 위치·사용법·단축키/명령어(/help, /model, /trace)·둘러보기·"
+            "무료/유료 요금제 정책·계정 동기화(보관함·관심 선수·내 구단주명·AI 맞춤 지침·유저 후기 AI 요약)·"
+            "스크린샷 복구 지원 여부·데이터 출처·갱신 주기·문의처를 조회한다. 사이트 자체에 관한 질문은 추측하지 말고 먼저 호출"
         ),
         "input_schema": _schema(
             {
@@ -1381,7 +1390,42 @@ TOOLS: list[dict[str, Any]] = [
                 },
                 "query": {
                     "type": "string",
-                    "description": "특정 기능·정책 검색어 (예: '스크린샷', '수수료', '강화 효율', '이미지 저장', '약점 코칭', '유료')",
+                    "description": "특정 기능·정책 검색어 (예: '둘러보기', '오늘의 메타', '베스트 워스트', '후기 요약', '보관함 동기화', '내 구단주명', '스크린샷', '유료')",
+                },
+            },
+            [],
+        ),
+    },
+    {
+        "name": "get_shop_efficiency",
+        "description": (
+            "웹상점 FC·마일리지·스페셜 상점 패키지의 기대 BP(평균·중간값·하위 10%·상위 10%), BP/FC 효율, 안정형/균형형/도박형 유형을 조회하고, "
+            "보유 FC·마일리지 예산에 맞춘 최적 패키지 조합(구매제한·성향 반영)을 추천한다."
+        ),
+        "input_schema": _schema(
+            {
+                "category": {
+                    "type": "string",
+                    "enum": ["fc", "mileage", "special"],
+                    "description": "상점 분류: fc(기본, FC 아이템), mileage(마일리지), special(스페셜 상점)",
+                },
+                "budget": {
+                    "type": "integer",
+                    "description": "보유 FC 또는 마일리지 예산 (예: 30000). 주면 구매제한을 반영한 최적 패키지 조합을 추천한다",
+                },
+                "style": {
+                    "type": "string",
+                    "enum": ["expected", "stable", "gamble"],
+                    "description": "정렬·추천 성향: expected(기본, 평균 효율 최고), stable(안정형·하위 10% 우선), gamble(대박형·상위 10% 우선)",
+                },
+                "risk": {
+                    "type": "string",
+                    "enum": ["stable", "balanced", "gamble"],
+                    "description": "특정 유형 상품만 필터링 (안정형 stable, 균형형 balanced, 도박형 gamble)",
+                },
+                "query": {
+                    "type": "string",
+                    "description": "특정 상품명 검색어",
                 },
             },
             [],
@@ -1835,8 +1879,12 @@ class Toolbox:
         *,
         min_sample: int = FORMATION_MIN_SAMPLE,
         team_color_info: list[dict[str, Any]] | None = None,
+        shop_catalog_path: Path | None = None,
+        shop_prob_path: Path | None = None,
     ):
         self.conn = conn
+        self.shop_catalog_path = Path(shop_catalog_path) if shop_catalog_path is not None else None
+        self.shop_prob_path = Path(shop_prob_path) if shop_prob_path is not None else None
         self._local = threading.local()  # 도구 호출 하나의 랭킹 모드 (웹은 Toolbox 하나를 여러 스레드가 나눠 쓴다)
         self._matchups_cache: dict[int, tuple[tuple[Any, ...], dict[str, dict[str, Any]]]] = {}
         self._latest_usage_cache: dict[str, tuple[tuple[Any, ...], list[tuple[int, str]]]] = {}
@@ -1887,6 +1935,7 @@ class Toolbox:
             "get_team_color_info": self.get_team_color_info,
             "get_official_info": self.get_official_info,
             "get_site_guide": self.get_site_guide,
+            "get_shop_efficiency": self.get_shop_efficiency,
             "get_card_reviews": self.get_card_reviews,
             "get_daily_chart": self.get_daily_chart,
         }
@@ -1978,6 +2027,79 @@ class Toolbox:
 
     def get_site_guide(self, topic: str = "", query: str = "") -> dict[str, Any]:
         return lookup_site_guide(topic=topic, query=query)
+
+    def get_shop_efficiency(
+        self,
+        category: str = "fc",
+        budget: int | None = None,
+        style: str = "expected",
+        risk: str | None = None,
+        query: str | None = None,
+    ) -> dict[str, Any]:
+        if category not in SHOP_CATEGORIES:
+            raise ToolError(f"category는 {', '.join(SHOP_CATEGORIES)} 중 하나여야 합니다: {category}")
+        if style not in SHOP_RECOMMEND_STYLES:
+            raise ToolError(f"style은 {', '.join(SHOP_RECOMMEND_STYLES)} 중 하나여야 합니다: {style}")
+        if risk is not None and risk not in ("stable", "balanced", "gamble"):
+            raise ToolError(f"risk는 stable, balanced, gamble 중 하나여야 합니다: {risk}")
+        metric = {"stable": "bottom10", "gamble": "top10"}.get(style, "expected")
+        res = query_shop_efficiency(
+            self.conn,
+            category=category,
+            metric=metric,
+            per_currency=True,
+            q=query,
+            catalog_path=self.shop_catalog_path,
+            prob_path=self.shop_prob_path,
+        )
+        keep_fields = (
+            "id", "name", "price", "currency", "limit", "max_purchases", "coverage",
+            "risk", "risk_label", "floor_ratio",
+            "expected_bp", "median_bp", "bottom10_bp", "top10_bp",
+            "expected", "median", "bottom10", "top10",
+            "expected_eff", "median_eff", "bottom10_eff", "top10_eff",
+        )
+        include_components = bool(query and query.strip())
+        products = []
+        for p in res.get("products") or []:
+            if risk is not None and p.get("risk") != risk:
+                continue
+            item = {k: p[k] for k in keep_fields if k in p}
+            if include_components and p.get("components"):
+                item["components"] = [
+                    {ck: cv[ck] for ck in ("name", "qty", "status", "total_expected_bp", "total_expected") if ck in cv}
+                    for cv in p["components"]
+                ]
+            products.append(item)
+
+        out: dict[str, Any] = {
+            "category": category,
+            "style": style,
+            "risk_filter": risk,
+            "status": res.get("status"),
+            "updated_at": res.get("updated_at"),
+            "prob_updated_at": res.get("prob_updated_at"),
+            "exact_count": res.get("exact_count", 0),
+            "partial_count": res.get("partial_count", 0),
+            "pending_count": res.get("pending_count", 0),
+            "non_bp_count": res.get("non_bp_count", 0),
+            "products": products,
+        }
+        if res.get("note"):
+            out["note"] = res["note"]
+        if budget is not None:
+            budget_i = int(budget)
+            if budget_i < 1:
+                raise ToolError("budget은 1 이상의 정수여야 합니다")
+            out["recommendation"] = recommend_shop_packages(
+                self.conn,
+                budget_i,
+                category=category,
+                style=style,
+                catalog_path=self.shop_catalog_path,
+                prob_path=self.shop_prob_path,
+            )
+        return out
 
     # --- helpers -----------------------------------------------------------
 
@@ -6132,4 +6254,7 @@ class Toolbox:
             c = result.get("current") or {}
             scope_dt = format_as_of(c["data_as_of"]) if c.get("data_as_of") else None
             return f"구단주 {result['nickname']} 프로필" + (f" ({scope_dt})" if scope_dt else "")
+        if name == "get_shop_efficiency" and result.get("status") == "ok":
+            cat_label = {"fc": "FC 아이템", "mileage": "마일리지", "special": "스페셜 상점"}.get(result.get("category"), "상점")
+            return f"웹상점 {cat_label} 효율 (공식 확률표·최신 시세 기준)"
         return None

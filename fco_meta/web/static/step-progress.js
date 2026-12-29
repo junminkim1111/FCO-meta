@@ -5,16 +5,17 @@ const S = (x, k, c) => ({ x, v: 0, t: x, k, c: reduce ? 2 * Math.sqrt(k) : c });
 const step = (s, dt) => { s.v += (-s.k * (s.x - s.t) - s.c * s.v) * dt; s.x += s.v * dt; };
 const clamp = (v) => Math.max(0, Math.min(1, v));
 
-export function stepProgress(names) {
+export function stepProgress(names, onPick) { // onPick(i)를 주면 점과 이름을 눌러 그 단계로 갈 수 있다
   const N = names.length, pos = (i) => `${(i / (N - 1)) * 100}%`;
   const bar = document.createElement("span"); bar.className = "stp-bar";
   const track = document.createElement("div"); track.className = "stp-track"; track.append(bar);
   const label = document.createElement("div"); label.className = "stp-names";
   const el = document.createElement("div"); el.className = "stp"; el.setAttribute("role", "list"); el.append(track, label);
   const steps = names.map((name, i) => {
-    const d = document.createElement("span"); d.className = "stp-dot"; d.style.left = pos(i);
+    const d = document.createElement(onPick ? "button" : "span"); d.className = "stp-dot"; d.style.left = pos(i);
     d.innerHTML = `<b>${i + 1}</b><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>`;
     const nm = document.createElement("span"); nm.textContent = name; nm.style.left = pos(i); nm.setAttribute("role", "listitem");
+    if (onPick) { d.type = "button"; d.ariaLabel = name; d.onclick = nm.onclick = () => onPick(i); }
     track.append(d); label.append(nm);
     return { d, num: d.firstChild, path: d.querySelector("path"), nm, f: S(0, 260, 24), c: S(0, 140, 20), p: S(1, 500, 14), on: S(0, 300, 26) };
   });

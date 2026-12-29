@@ -44,7 +44,7 @@ const TOOL_LABELS = {
   get_formation_overview: "포메이션 전적 조회", get_team_color_overview: "팀컬러 랭커 조회", get_team_color_info: "팀컬러 정보 조회",
   get_ranker_squad: "랭커 선발 조회", search_rankers: "랭커 검색", get_ranker_profile: "구단주 전적 조회",
   show_squad: "스쿼드 표시", get_current_view: "현재 화면 확인", control_panel: "화면 전환",
-  get_official_info: "공식 자료 조회", get_site_guide: "사이트 안내 조회", get_meta_trends: "메타 흐름 비교",
+  get_official_info: "공식 자료 조회", get_site_guide: "사이트 안내 조회", get_shop_efficiency: "상점 효율 계산", get_meta_trends: "메타 흐름 비교",
   get_daily_chart: "데일리 차트 조회", analyze_playstyle: "플레이스타일 분석",
   edit_squad_maker: "스쿼드 수정", get_previous_squad_context: "이전 조건 확인", show_team_import: "팀 불러오기 카드 준비", show_choice_card: "선택 카드 준비",
 };

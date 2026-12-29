@@ -316,7 +316,9 @@ export function mountSquadMakerView(container, deps) {
     });
   }
 
+  let demoKeep = null; // 화면 구경(tour.js)의 시범 중이면, 끝나고 되돌릴 원래 스쿼드
   function persistState() {
+    if (demoKeep) return;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify({
         title: state.title,
@@ -4716,6 +4718,28 @@ export function mountSquadMakerView(container, deps) {
     else greeted = false;
   }
 
+  // 화면 구경의 시범 대화: 서버에 묻지 않고, 받아 둔 답을 1초 뒤에 서버와 같은 형식으로 흘려보낸다
+  function demoReply(signal) {
+    const t = demoKeep.asked;
+    const events = [
+      { type: "tool", name: t.tool },
+      ...(t.squad ? [{ type: "squad_update", squad: t.squad, summary: t.summary }] : []),
+      ...t.a.match(/\S+\s*/g).map((text) => ({ type: "delta", text })),
+      { type: "done" },
+    ];
+    let wait = 0; // 다음 줄을 보낼 때까지 (ms)
+    return new Response(new ReadableStream({
+      async pull(out) {
+        signal.throwIfAborted();
+        await new Promise((ok, no) => { setTimeout(ok, wait); signal.addEventListener("abort", () => no(signal.reason), { once: true }); });
+        const ev = events.shift();
+        if (!ev) return out.close();
+        wait = ev.type === "tool" ? 1000 : ev.type === "delta" ? 30 : 0;
+        out.enqueue(new TextEncoder().encode(JSON.stringify(ev) + "\n"));
+      },
+    }, { highWaterMark: 0 }));
+  }
+
   async function submitAiMessage(textOverride = null) {
     const msg = (textOverride ?? chatInput.value).trim();
     if (!msg || busy) return;
@@ -4762,7 +4786,7 @@ export function mountSquadMakerView(container, deps) {
 
     try {
       recordFeature("squad_chat");
-      const res = await fetch("/api/squad-maker/chat", {
+      const res = demoKeep ? demoReply(streamerAbort.signal) : await fetch("/api/squad-maker/chat", {
         method: "POST",
         signal: streamerAbort.signal,
         headers: { "Content-Type": "application/json", ...betaHeaders() },
@@ -4934,6 +4958,74 @@ export function mountSquadMakerView(container, deps) {
   return {
     // 메인 화면 선수 메뉴의 "선수 상세": 스쿼드메이커 선수 정보 창을 그대로 연다
     openPlayerDetail,
+    // 화면 구경(tour.js)의 시범: 랭커 스쿼드에서 공격수 한 자리를 비워 두고 실제 기능을 그대로 쓴다. 저장은 하지 않고, 끝나면 쓰던 스쿼드로 돌아간다
+    // 화면 구경(tour.js)의 시범. 저장하지 않고, stop()이 쓰던 스쿼드와 대화를 되돌린다
+    demo: {
+      // 받아 둔 대화(turns)를 n번까지 마친 모습으로 (이미 그 모습이면 그대로 둔다). open: 챗봇을 열지 닫을지
+      async start(turns, n, open = chatOpen) {
+        if (!demoKeep) {
+          if (busy) streamerAbort?.abort();
+          demoKeep = { state: cloneState(), undo: [...undoStack], attached: [...smAttached], draft: chatInput.value, chatOpen, greeted, attachedTeam, choices: [...activeChoiceCards], log: [...chatLogBox.childNodes], done: -1 };
+          activeChoiceCards.clear();
+        }
+        const keep = demoKeep;
+        await ensureMeta();
+        if (demoKeep !== keep) return; // 불러오는 사이에 시범이 끝났다
+        if (keep.done !== n) {
+          streamerAbort?.abort();
+          clearTimeout(greetTimer);
+          keep.done = n;
+          smAttached.length = 0;
+          renderAttachedChips();
+          chatInput.value = "";
+          attachedTeam = null;
+          updateSessionTeamBadge();
+          chatLogBox.replaceChildren();
+          greeted = n > 0;
+          showState({ ...keep.state, title: "시범 스쿼드", mode: "official", formation: "4-2-2-2", selected_aff: null, selected_rel: null, team_colors_detail: null, slots: emptySlots("4-2-2-2"), subs: emptySubs() });
+          const past = turns.slice(0, n);
+          for (const t of past) streamer.addStaticTurn({ userText: t.q, aiText: t.a });
+          const last = past.findLast((t) => t.squad);
+          if (last) { applyRemoteState(last.squad, { highlightChanged: false }); clearTimeout(evalTimer); } // 다시 계산하면 답에 적힌 금액과 달라질 수 있다
+        }
+        setChatOpen(open);
+      },
+      async ask(turn) { // 입력창에 친 질문을 보낸다
+        const keep = demoKeep, n = keep.done;
+        keep.asked = turn;
+        const mark = keep.done = n + .5; // 답하는 중 (도중에 그만두면 start()가 처음부터 다시 맞춘다)
+        await submitAiMessage();
+        if (keep.done === mark) keep.done = n + 1;
+      },
+      empty(i) { // i번 자리를 비우고, 그 자리에 쓸 수 있는 급여를 돌려준다
+        const room = state.totals.salary_cap - state.totals.total_salary + (state.slots[i].player?.salary || 0);
+        showState({ ...state, slots: state.slots.map((s, k) => (k === i ? { ...s, player: null } : s)) });
+        return room;
+      },
+      stop() {
+        if (!demoKeep) return;
+        const keep = demoKeep;
+        document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); // 떠 있는 선수 메뉴는 바깥을 누르면 닫힌다
+        streamerAbort?.abort();
+        clearTimeout(greetTimer);
+        setChatOpen(keep.chatOpen);
+        greeted = keep.greeted;
+        chatLogBox.replaceChildren(...keep.log);
+        scrollChatLog({ force: true });
+        activeChoiceCards.clear();
+        keep.choices.forEach((c) => activeChoiceCards.add(c));
+        attachedTeam = keep.attachedTeam;
+        updateSessionTeamBadge();
+        smAttached.splice(0, smAttached.length, ...keep.attached);
+        renderAttachedChips();
+        chatInput.value = keep.draft;
+        chatInput.dispatchEvent(new Event("input", { bubbles: true }));
+        selectedTarget = null;
+        undoStack.splice(0, undoStack.length, ...keep.undo);
+        demoKeep = null;
+        showState(keep.state);
+      },
+    },
     onShow() {
       ensureMeta();
       syncAccountStorage();

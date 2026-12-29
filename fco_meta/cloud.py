@@ -168,6 +168,8 @@ def main(argv: list[str] | None = None) -> int:
         help="데이터셋 안 DB 파일명 (기본 fco_meta.sqlite, 실험용은 fco_meta.exp.sqlite 등)",
     )
     parser.add_argument("--no-redeploy", action="store_true", help="업로드 후 Render 재배포를 요청하지 않음")
+    parser.add_argument("--redeploy", action="store_true", help="push-shop 업로드 성공 후 Render 재배포 요청")
+    parser.add_argument("--catalog-only", action="store_true", help="push-shop 시 shop_products.json만 업로드 (확률표 보호)")
     args = parser.parse_args(argv)
     try:
         from huggingface_hub import HfApi
@@ -186,11 +188,19 @@ def main(argv: list[str] | None = None) -> int:
         print(f"상점 파일을 받았습니다: {pull_shop_files(data_repo(HfApi()))}")
         return 0
     if args.command == "push-shop":
+        files = [DB.parent / SHOP_FILES[0]] if args.catalog_only else [DB.parent / name for name in SHOP_FILES]
         res = push_shop_files(
-            [DB.parent / name for name in SHOP_FILES],
+            files,
             repo=os.environ.get("HF_DATA_REPO") or data_repo(HfApi()),
         )
         print(f"상점 파일 업로드 결과: {res}")
+        if res.get("error") or not res.get("uploaded"):
+            print(f"상점 파일 업로드 실패/건너뜀: {res.get('error') or res.get('skipped') or res}", file=sys.stderr)
+            return 1
+        if args.redeploy:
+            import httpx
+
+            _redeploy(httpx.post)
         return 0
     import httpx
 
