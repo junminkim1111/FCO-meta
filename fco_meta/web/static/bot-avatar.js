@@ -9,6 +9,71 @@ const lite = () => { try { return localStorage.getItem("fclm-lite") === "1"; } c
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const warmed = new Set();
 
+/* 답변 중 소품 (FCLM이 추가): setWorking(true, 종류)면 뛰는 대신 이 동작을 한다. think 생각 풍선 · search 돋보기 · laptop 노트북
+   pointer: 눈·고개가 갈 곳, pose: 몸 자세, draw: 몸 위에 그리는 소품. 좌표는 몸 한가운데가 (0, 0)이고 몸이 100×100 */
+const HOLD_MS = 900; // 도구가 순식간에 끝나도 소품이 깜빡이지 않게 한 동작을 이만큼은 보여 준다
+const lensAt = (t) => [Math.sin(t * 1.9) * 21, 1 + Math.sin(t * 3.8) * 5];
+const rounded = (c, x, y, w, h, r) => { c.beginPath(); c.roundRect(x, y, w, h, r); };
+// 노트북 뚜껑의 사과 로고 (simple-icons의 24×24 path)
+const APPLE = new Path2D("M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701");
+const ACTS = {
+  think: {
+    pointer: (t) => [0.75 + Math.sin(t * 0.9) * 0.15, -0.9],
+    pose: (p, t) => { p.roll += 0.13 + Math.sin(t * 1.6) * 0.03; },
+    origin: [44, -34],
+    draw(c, t) {
+      c.fillStyle = "#fff"; c.strokeStyle = "rgba(20, 24, 40, .22)"; c.lineWidth = 2;
+      for (const [x, y, r] of [[42, -30, 4], [50, -40, 6]]) { c.beginPath(); c.arc(x, y, r, 0, 7); c.fill(); c.stroke(); }
+      rounded(c, 40, -76, 52, 29, 14.5); c.fill(); c.stroke();
+      for (let i = 0; i < 3; i++) {
+        const up = Math.max(0, Math.sin(t * 5 - i * 0.9));
+        c.fillStyle = `rgba(38, 44, 66, ${0.4 + 0.6 * up})`;
+        c.beginPath(); c.arc(54 + i * 12, -61.5 - up * 4, 4, 0, 7); c.fill();
+      }
+    },
+  },
+  search: {
+    pointer: (t) => { const [x, y] = lensAt(t); return [x / 24, y / 24]; },
+    origin: [0, 0],
+    draw(c, t, canvas, px, dpr) {
+      const [x, y] = lensAt(t), R = 23, zoom = 1.5, u = px / 100;
+      c.lineCap = "round";
+      for (const [w, color] of [[12, "#8a5a1c"], [8, "#f0a93a"]]) {
+        c.strokeStyle = color; c.lineWidth = w;
+        c.beginPath(); c.moveTo(x + R * 0.8, y + R * 0.8); c.lineTo(x + R * 1.55, y + R * 1.55); c.stroke();
+      }
+      // 렌즈 안: 방금 그린 몸을 그대로 키워 눈이 커 보인다
+      const r = R / zoom, sx = (px * OVERSCAN / 2 + (x - r) * u) * dpr, sy = (px * (OVERSCAN / 2 + RISE) + (y - r) * u) * dpr;
+      c.save(); c.beginPath(); c.arc(x, y, R, 0, 7); c.clip();
+      c.drawImage(canvas, sx, sy, 2 * r * u * dpr, 2 * r * u * dpr, x - R, y - R, 2 * R, 2 * R);
+      c.fillStyle = "rgba(214, 240, 255, .2)"; c.fillRect(x - R, y - R, 2 * R, 2 * R);
+      c.restore();
+      for (const [w, color] of [[8, "#3a4258"], [4.5, "#eef2f8"]]) { c.strokeStyle = color; c.lineWidth = w; c.beginPath(); c.arc(x, y, R, 0, 7); c.stroke(); }
+      c.strokeStyle = "rgba(255, 255, 255, .85)"; c.lineWidth = 3;
+      c.beginPath(); c.arc(x, y, R * 0.68, Math.PI * 1.08, Math.PI * 1.42); c.stroke();
+    },
+  },
+  laptop: {
+    pointer: (t) => [((t * 0.55) % 1) * 1.1 - 0.55, 0.55], // 화면을 왼쪽에서 오른쪽으로 읽고 다음 줄로
+    pose: (p, t) => { p.y -= 9 + Math.abs(Math.sin(t * 9)) * 1.6; },
+    origin: [0, 38],
+    draw(c, t) {
+      const glow = c.createRadialGradient(0, 10, 2, 0, 10, 36);
+      glow.addColorStop(0, `rgba(205, 235, 255, ${0.5 + Math.sin(t * 3) * 0.08})`); glow.addColorStop(1, "rgba(205, 235, 255, 0)");
+      c.fillStyle = glow; c.fillRect(-36, -26, 72, 36);
+      // 맥북: 은색 알루미늄 뚜껑 + 사과. 이름표가 아래를 가려 사과는 보이는 부분의 가운데에 둔다
+      const lid = c.createLinearGradient(-36, 6, 36, 42);
+      lid.addColorStop(0, "#f4f5f7"); lid.addColorStop(0.5, "#d9dce1"); lid.addColorStop(1, "#b9bdc5");
+      c.strokeStyle = "#7d828c"; c.lineWidth = 1.5;
+      c.fillStyle = lid; rounded(c, -36, 6, 72, 36, 5); c.fill(); c.stroke();
+      c.fillStyle = "#c4c8cf"; rounded(c, -43, 40, 86, 5, 2.5); c.fill(); c.stroke();
+      c.translate(-8.4, 11.5); c.scale(0.7, 0.7);
+      c.fillStyle = "#4a4e57"; c.fill(APPLE);
+    },
+  },
+};
+const popped = (k) => 1 + 2.7 * (k - 1) ** 3 + 1.7 * (k - 1) ** 2; // 살짝 넘쳤다 제자리로 (easeOutBack)
+
 /* 옵션은 원본 BotAvatar의 props와 같은 이름·기본값이다 (vendor/bot-avatars/README.txt). FCLM 기본은 초록 육각형 털.
    type: 18가지 몸 / path: 직접 그린 몸 윤곽(100×100 SVG path) / shading: fabric·plastic·crisp·smooth·flat
    face: eyes·mouth / hat: none·beret·beanie·party·crown·santa(FCLM이 추가, 빨강. 12월에는 주지 않아도 산타 모자) / glasses: none·round·square·shades
@@ -61,6 +126,7 @@ export function botAvatar({
   const warmKey = [shading, typeKey, size, depth, lightAt, Object.values(FUR)].join("|");
   if (material && !warmed.has(warmKey)) { warmed.add(warmKey); warmPlastic(typeKey, path, size * Math.min(2, devicePixelRatio || 1), depth, fabric, FUR, lightAt, stockLights(Math.sin(lightAt * Math.PI / 180), -Math.cos(lightAt * Math.PI / 180))); }
 
+  let act = null, held = null, heldAt = 0, grown = 0, clock = 0; // act: 시킨 동작, held: 지금 들고 있는 소품, grown: 소품이 나온 정도 0~1
   const paint = (pose) => {
     const px = canvas.clientWidth / OVERSCAN || lastSize;
     if (!px) return;
@@ -74,6 +140,15 @@ export function botAvatar({
     cfg.theme = host === "light" || host === "dark" ? host : matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
     takeMissed();
     draw(ctx, px, pose, cfg);
+    if (held && grown > 0) {
+      const { origin: [x, y], draw: prop } = ACTS[held], k = popped(grown);
+      ctx.save();
+      ctx.translate(px * OVERSCAN / 2, px * (OVERSCAN / 2 + RISE));
+      ctx.scale(px / 100, px / 100);
+      ctx.translate(x, y); ctx.scale(k, k); ctx.translate(-x, -y);
+      prop(ctx, clock, canvas, px, dpr);
+      ctx.restore();
+    }
     if (!shown && !takeMissed() && !bakesPending()) show();
   };
 
@@ -87,9 +162,16 @@ export function botAvatar({
   };
   const tick = (dt) => {
     const now = performance.now();
-    sim.setState(state || (working ? "working" : now - lastActive > SLEEP_MS ? "sleeping" : "default"));
+    const want = working ? act : null;
+    clock += dt;
+    if (want !== held && (!held || !want || now - heldAt > HOLD_MS)) { // 들고 있던 것을 넣고 나서 다음 것을 꺼낸다
+      grown = held ? Math.max(0, grown - dt / 0.12) : 0;
+      if (!grown) { held = want; heldAt = now; }
+    } else if (held) grown = Math.min(1, grown + dt / 0.28);
+    sim.setState(state || (want ? "default" : working ? "working" : now - lastActive > SLEEP_MS ? "sleeping" : "default"));
     cfg.face = now < smileUntil ? "mouth" : face ?? preset.face; // 웃을 때는 입이 생긴다 (기본 상태의 입은 웃는 입)
-    if (working && focus) toward(focus);
+    if (working && held) sim.setPointer(...ACTS[held].pointer(clock), 1);
+    else if (working && focus) toward(focus);
     else if (now < sadUntil) sim.setPointer(0, 1, 1);
     else if (now < peekUntil && peekEl) toward(peekEl);
     else if (!working && !Number.isNaN(pointer.x)) {
@@ -100,6 +182,7 @@ export function botAvatar({
       sim.setPointer(dx / Math.max(1, d), dy / Math.max(1, d), inside ? 1 : 0);
     } else sim.setPointer(0, 0, 0);
     sim.update(dt * speed);
+    if (working && held) ACTS[held].pose?.(sim.pose, clock);
     paint(sim.pose);
   };
   if (cfg.still) {
@@ -112,6 +195,7 @@ export function botAvatar({
     const sync = () => {
       if (visible && !lite() && !unsub) unsub = subscribe(tick);
       else if ((!visible || lite()) && unsub) { unsub(); unsub = null; }
+      if (lite()) held = null; // 답변 중에 경량 모드를 켜면 소품이 굳은 채 남지 않게
       if (lite() && !rest) { const u = subscribe(() => { paint(restPose(state || "default")); if (shown) { u(); rest = null; } }); rest = u; }
       else if (!lite() && rest) { rest(); rest = null; }
     };
@@ -123,7 +207,12 @@ export function botAvatar({
   for (const type of ["pointermove", "keydown", "pointerdown", "wheel"]) addEventListener(type, wake, { passive: true });
   root.addEventListener("click", () => { if (!lite()) sim.poke(); }); // 누르면 뛰어올라 한 바퀴 (원본 동작)
 
-  root.setWorking = (on) => { working = on; if (!on) focus = null; wake(); };
+  root.setWorking = (on, kind = null) => { // kind(ACTS의 이름)를 주면 뛰는 대신 그 동작을 한다
+    working = on; act = kind;
+    sim.setJump({ every: on && kind ? 0 : jump?.every ?? 8 }); // 소품을 든 동안은 가끔 도는 공중제비도 쉰다 (8은 엔진 기본값)
+    if (!on) focus = null;
+    wake();
+  };
   root.lookAt = (el) => { focus = el; };
   root.peek = (el) => { peekEl = el; peekUntil = performance.now() + 1500; wake(); };
   root.sad = () => { sadUntil = performance.now() + 2200; };

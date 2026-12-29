@@ -916,7 +916,9 @@
     #dist-stage, #detail-stage, .nav-view { scroll-margin-top: calc(var(--head-h) + 32px); } /* 질문이 연 패널 위를 챗봇 칸 위와 맞춘다 */
     #squad-panel:not([hidden]) { display: flex; flex-direction: column; min-height: calc(100vh - var(--head-h) - 48px); }
     #squad-panel .tiles { margin-bottom: 12px; }
-    #squad-panel .pitch { margin-block: auto; }
+    /* 큰 화면: 남는 높이만큼 경기장을 1.2배(593px)까지 키운다 (300px = 로고 줄·여백 108 + 제목·타일·안쪽 여백). 선수·OVR 박스·버튼도 경기장(기본 494px)과 같은 비율로 */
+    #squad-panel .pitch { margin-block: auto; max-width: clamp(494px, (100vh - var(--head-h) - 240px) * 68 / 88, 593px); container: sq-pitch / inline-size; }
+    @container sq-pitch (min-width: 570px) { #squad-panel .pitch > :is(.pp, .ovr-box, .sq-to-maker) { zoom: 1.15; } }
   }
   #squad-panel .tile .val { white-space: normal; word-break: keep-all; } /* 좁은 화면: 한 줄에 안 들어가면 띄어쓰기에서 줄을 바꾼다 ('188억 / 8,300만') */
   @container sq-panel (max-width: 440px) { #squad-panel .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } } /* 좁은 칸에서 '4-2-2- / 2'처럼 갈리지 않게 2×2로 */
