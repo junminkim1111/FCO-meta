@@ -1,0 +1,13 @@
+source/
+sheets/
+out/
+public/plates
+refs/*.mp4
+refs/*.jpg
+refs/*.png
+public/posters
+public/coachline.png
+public/mix.wav
+audio/raw.wav
+node_modules/
+public/layers

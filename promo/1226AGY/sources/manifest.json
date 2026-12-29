@@ -1,0 +1,130 @@
+{
+  "project": "FCLM Promotion Video (1226AGY)",
+  "recorded_date": "2026-12-26",
+  "common_specs": {
+    "resolution": "1920x1080",
+    "width": 1920,
+    "height": 1080,
+    "fps": 60,
+    "video_codec": "h264",
+    "audio_codec": "aac",
+    "audio_status": "silent",
+    "measured_mean_volume_db": -91.0,
+    "measured_max_volume_db": -91.0
+  },
+  "viewport_crop": {
+    "description": "Chrome 상단 탭·주소·북마크 바(y < 91), Windows 11 작업표시줄(y > 1031), 좌우 가장자리 제거 후 순수 웹 앱 화면 좌표",
+    "x": 16,
+    "y": 92,
+    "width": 1888,
+    "height": 939
+  },
+  "clips": [
+    {
+      "id": "01",
+      "file": "01_squad_builder_swap.mp4",
+      "original_file": "2026-12-26 19-45-08.mp4",
+      "original_path": "/Users/junmin/Library/Application Support/orca/agent-session-attachments/8b405eff-6868-4ff9-8883-9f92deff7002/2026-12-26 19-45-08.mp4",
+      "duration_sec": 134.72,
+      "size_bytes": 12828388,
+      "page": "fclm.kr/squad-maker",
+      "title": "AI 스쿼드 봇 대화형 생성 + 선수 교체 + 후기 응답",
+      "summary": "AI 스쿼드 봇에 \"차범근을 쓰고 싶은데 팀을 하나 추천해줘\" 입력 후 4-2-2-2 선택으로 대한민국 11명 스쿼드(급여 312/315, OVR 149, 342억) 적용. 이어서 \"음..황희찬 말고 딴거 없을까?\" -> \"모재현으로 가자\"로 [TK 황희찬 +11 -> 26KB 모재현 +11] 실시간 피치 교체(급여 313/315, 332억) 및 [RM] 26KB 모재현 +11 커뮤니티/랭커 후기 응답 시연.",
+      "highlights": [
+        { "start": "0:00", "end": "0:08", "note": "초기 질문 입력 및 AI 스쿼드 추천 시작" },
+        { "start": "0:48", "end": "1:04", "note": "4-2-2-2 선택 후 대한민국 11명 스쿼드 피치 적용" },
+        { "start": "1:18", "end": "1:44", "note": "황희찬 교체 질문 -> 모재현 선택 -> RM 슬롯 실시간 교체" },
+        { "start": "1:50", "end": "2:06", "note": "26KB 모재현 +11 랭커·커뮤니티 평가 응답" }
+      ],
+      "trim_before": "2:09",
+      "trim_reason": "OBS 창 전환 노출 제거"
+    },
+    {
+      "id": "02",
+      "file": "02_player_compare.mp4",
+      "original_file": "2026-12-26 19-47-37.mp4",
+      "original_path": "/Users/junmin/Library/Application Support/orca/agent-session-attachments/c78c1c32-763d-435a-afc5-f5b8aa2c1788/2026-12-26 19-47-37.mp4",
+      "duration_sec": 13.55,
+      "size_bytes": 1966403,
+      "page": "fclm.kr/squad-maker",
+      "title": "선수 비교 모달 (WG 차범근 +11 vs TK 손흥민 +10)",
+      "summary": "스쿼드메이커 내 선수 비교 모달 팝업. WG 차범근 +11(ST 141)과 TK 손흥민 +10(ST 145)의 6대 핵심 카테고리 및 세부 능력치 녹색 증감 배지(▲18, ▲15, ▲7 등) 실시간 비교 스크롤.",
+      "highlights": [
+        { "start": "0:02.5", "end": "0:07.5", "note": "모달 진입, 6대 스탯 및 녹색 증감 배지 스크롤 비교" }
+      ],
+      "trim_before": "0:11.5",
+      "trim_reason": "OBS 창 전환 노출 제거"
+    },
+    {
+      "id": "03",
+      "file": "03_record_ai_coaching.mp4",
+      "original_file": "2026-12-26 19-48-32.mp4",
+      "original_path": "/Users/junmin/Library/Application Support/orca/agent-session-attachments/aba27024-f7b2-49f1-bd3d-e66f6756a8bc/2026-12-26 19-48-32.mp4",
+      "duration_sec": 57.83,
+      "size_bytes": 6537308,
+      "page": "fclm.kr/record",
+      "title": "전적검색 + 원클릭 AI 약점 코칭 리포트",
+      "summary": "슈퍼 챔피언스 1위 NoIZ(ELO 3,021, 최근 10경기 승률 100%, 평균 득/실 4.07/1.2, 점유율 51.9%, 4-2-2-1-1 대한민국 2,817억) 조회 후 AI 약점 코칭 원클릭. 랭커 179명 비교 추론을 거쳐 최근 20경기 플레이스타일 표(19승 1무 0패, 승률 95%), 강점·보완점, 11명 스쿼드 진단 표, 코칭 포인트 리포트 출력.",
+      "highlights": [
+        { "start": "0:00", "end": "0:05", "note": "NoIZ 랭커 전적 카드 + AI 약점 코칭 버튼 클릭" },
+        { "start": "0:14", "end": "0:18", "note": "랭커 179명 비교 분석 진행 단계 (고속 램프용)" },
+        { "start": "0:36", "end": "0:53", "note": "20경기 표·강점/보완점·스쿼드 진단 표·코칭 포인트 스크롤" }
+      ],
+      "trim_before": "0:54.5",
+      "trim_reason": "OBS 창 전환 노출 제거"
+    },
+    {
+      "id": "04",
+      "file": "04_squad_import.mp4",
+      "original_file": "2026-12-26 19-49-44.mp4",
+      "original_path": "/Users/junmin/Library/Application Support/orca/agent-session-attachments/8c977672-5b3f-45ae-84b8-f88dfcee16f6/2026-12-26 19-49-44.mp4",
+      "duration_sec": 16.03,
+      "size_bytes": 1631569,
+      "page": "fclm.kr/squad-maker",
+      "title": "채팅 인라인 위젯으로 내 팀 즉시 불러오기",
+      "summary": "빈 스쿼드 피치에서 \"내 팀을 가져오고 싶어요\" 입력 시 채팅 내 인라인 스쿼드 불러오기 위젯 노출. 구단주명 noiz 입력 후 @noiz 스쿼드 전체(4-2-2-1-1, 급여 315/315, OVR 152, 2,817억) 피치 즉시 로드.",
+      "highlights": [
+        { "start": "0:00", "end": "0:14.0", "note": "빈 피치 -> 채팅 위젯 -> noiz 입력 -> 11명 스쿼드 즉시 로드" }
+      ],
+      "trim_before": "0:14.2",
+      "trim_reason": "OBS 창 전환 노출 제거"
+    },
+    {
+      "id": "05",
+      "file": "05_meta_player_ask.mp4",
+      "original_file": "2026-12-26 19-52-17.mp4",
+      "original_path": "/Users/junmin/Library/Application Support/orca/agent-session-attachments/6b6bc14f-ad56-497d-a562-68b2a5fcbb37/2026-12-26 19-52-17.mp4",
+      "duration_sec": 24.18,
+      "size_bytes": 2818676,
+      "page": "fclm.kr",
+      "title": "랭커 포메이션 메타 + 선수 칩 첨부 즉석 평가",
+      "summary": "4-2-2-2 메타 통계(사용률 1위 34.1%, 승률 56.6%, 평균 ELO 2197, 10위 고흥 스쿼드 및 상대 포메이션 전적 바) 화면에서 [RCB] 26KB 조위제 +11 칩을 첨부해 질문. 랭커 205명 중 54명(26.3%) 사용률·시세·능력치 표 즉시 답변.",
+      "highlights": [
+        { "start": "0:00", "end": "0:04", "note": "4-2-2-2 메타 통계·고흥 스쿼드·선수 칩 질문 구도" },
+        { "start": "0:14", "end": "0:21", "note": "랭커 데이터 기반 조위제 평가 표 응답" }
+      ],
+      "trim_before": "0:22.0",
+      "trim_reason": "OBS 창 전환 노출 제거"
+    },
+    {
+      "id": "06",
+      "file": "06_squad_poster_export.mp4",
+      "original_file": "2026-12-26 19-53-45.mp4",
+      "original_path": "/Users/junmin/Library/Application Support/orca/agent-session-attachments/7a68ab41-e212-4cb0-9ad3-8b17ade10d5f/2026-12-26 19-53-45.mp4",
+      "duration_sec": 79.22,
+      "size_bytes": 9444933,
+      "page": "fclm.kr/squad-maker",
+      "title": "미니페이스온 커스텀 + Starting XI 매거진 포스터 PNG 저장",
+      "summary": "스쿼드 이미지 저장하기 메뉴 진입 -> 2단계 미니페이스온 확정(차범근 17장, 김진호 7장 등 대체 사진 선택) -> 3단계 Starting XI 매거진 포스터 꾸미기 및 PNG 저장 -> 완성본 Starting XI.png(1080x1350, 대한민국 · 2,817억 · 4-2-2-1-1 · FW 157 / MF 153 / DF 152 · fclm.kr) 공개.",
+      "highlights": [
+        { "start": "0:03", "end": "0:06", "note": "스쿼드 이미지 저장하기 진입" },
+        { "start": "0:09", "end": "0:19", "note": "미니페이스온 교체 선택 (고속 몽타주용)" },
+        { "start": "0:23", "end": "0:28", "note": "Starting XI 포스터 꾸미기 및 PNG 저장" },
+        { "start": "0:35", "end": "0:41", "note": "완성된 Starting XI.png 단독 노출 (Windows 사진 앱 프레임 크롭 필수)" }
+      ],
+      "trim_before": "0:43.0",
+      "trim_note": "하단 플로팅 봇 장면이 필요할 경우 1:02까지 별도 확인 후 사용 가능",
+      "trim_reason": "Windows 사진 앱 종료 후 작업 전환/OBS 노출 제거"
+    }
+  ]
+}
