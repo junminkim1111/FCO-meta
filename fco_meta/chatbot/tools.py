@@ -70,7 +70,7 @@ from ..crawler.teamcolors import TeamColorCatalog, highest_stage_players, season
 from . import player_search
 from .site_guide import lookup_site_guide
 from ..market.money import format_bp, parse_bp
-from ..market.roles import ROLES, resolve_roles
+from ..market.roles import ROLE_GROUP_ALIASES, ROLES, resolve_roles
 from ..market.storage import ensure_market_schema
 from ..openapi import MATCH_TYPES
 from ..pipeline.formation import FORMATIONS, FormationTable
@@ -562,15 +562,17 @@ class _Squad:
     must_season: dict[str, list[str]] = field(default_factory=dict)  # 넣을 선수 중 시즌을 정한 선수 (이름 → 시즌들)
     setup_notes: list[str] = field(default_factory=list)  # 인자를 그대로 반영하지 못한 것 (결과의 note에)
     must_roles: dict[str, dict[str, int]] = field(default_factory=dict)  # 넣을 선수를 랭커들이 쓴 자리 (이름 → 역할 → 랭커 수)
-    picked: dict[str, Any] = field(default_factory=dict)  # 말하지 않아 사용률 비례로 뽑은 팀컬러·포메이션
+    picked: dict[str, Any] = field(default_factory=dict)  # 말하지 않아 사용률 비례나 카드 조건으로 고른 팀컬러
     include_resolved: dict[str, str] = field(default_factory=dict)  # 여러 선수에 걸린 이름 → 이 범위 랭커가 쓴 선수의 전체 이름
     card_roles: dict[str, str] = field(default_factory=dict)  # 자리를 안 줬고 랭커 기록도 없어 카드 주 포지션 자리에 넣은 선수 (이름 → 설명)
     targets: dict[str, float] = field(default_factory=dict)  # 역할 → 랭커 비율로 본 그 자리 한 장 값 (BP), 비율이 없으면 빈 값
     slack: float = SHARE_SLACK  # 한 장에 targets의 이 배까지
+    knobs: dict[str, Any] = field(default_factory=dict)  # 같은 쪽 자리로 옮긴 카드 조건 포함
 
 
 FILLING_TRIES = 12  # 빈자리가 생길 때 다 채워지는지 볼 다른 포메이션 수  # ponytail: 많이 쓰는 순 12개까지, 드문 포메이션은 보지 않는다
 MAX_FILLING = 3  # 그중 사용자에게 권할 수
+COMPARE_MIN_SAMPLE, MAX_COMPARED = 100, 3  # 카드 조건으로 팀컬러 비교: 팀·자리마다 필요한 표본 수, 보여 줄 팀 수
 MAX_UPGRADES = 2  # recommend_squad의 upgrades: 자리마다 보여 줄 강화·시즌 선택지 수
 MAX_SQUAD_CANDIDATES = 5  # squad_candidates: 자리마다 보여 줄 선수 수 (그 자리 인원 + 3, 많아야 5명)
 _ATTACK_STATS = ("goal", "assist", "effective_shoot", "dribble_success_rate")
@@ -1561,6 +1563,10 @@ _KNOBS = {
     "min_salary": {"type": "array", "description": "자리별 카드 급여 하한 (예: [{'role': 'GK', 'min_salary': 25}]). 이 급여 이상인 카드만",
                    "items": {"type": "object", "required": ["role", "min_salary"], "properties": {
                        "role": {"type": "string"}, "min_salary": {"type": "integer"}}}},
+    "min_weak_foot": {"type": "array", "description": "자리별 카드 약발 하한 (예: 양발 윙어 = [{'role': '윙어', 'min_weak_foot': 5}]). 이 약발 이상인 카드만. '양발'은 5. "
+                      "결과 카드의 weak_foot이 약발",
+                      "items": {"type": "object", "required": ["role", "min_weak_foot"], "properties": {
+                          "role": {"type": "string"}, "min_weak_foot": {"type": "integer", "minimum": 1, "maximum": 5}}}},
     "prefer": {"type": "array", "description": "자리별로 원하는 능력치 (예: [{'role': 'ST', 'stat': '키'}]). 그 자리는 이 능력치가 높은 선수 우선. 결과 lineup의 preferred_stat이 그 능력치 값(1강 기준)",
                "items": {"type": "object", "required": ["role", "stat"], "properties": {"role": {"type": "string"}, "stat": {"type": "string"}}}},
     "trait_rules": {"type": "array", "description": "자리별 신규특성 조건들 (예: [{'roles': ['RAM', 'LAM', 'ST'], 'traits': ['라인 브레이커', '트릭스터']}, "
@@ -1573,7 +1579,7 @@ _KNOBS = {
     "raise_to": {"type": "array", "items": {"type": "string"},
                  "description": "앞 결과의 budget.raise_options에서 고른 카드의 raise_to 값 그대로. 그 스쿼드에서 그 자리만 이 카드로 바꾸고 남은 돈을 이어서 쓴다"},
 }  # fmt: skip
-_HARD_SQUAD_ARGS = {k: _KNOBS[k] for k in ("exclude", "owned", "min_grade", "min_salary", "min_total_salary", "trait_rules")}
+_HARD_SQUAD_ARGS = {k: _KNOBS[k] for k in ("exclude", "owned", "min_grade", "min_salary", "min_weak_foot", "min_total_salary", "trait_rules")}
 for _tool in TOOLS:
     if _tool["name"] == "recommend_squad":
         _tool["input_schema"] = {**_SQUAD_ARGS, "properties": {**_SQUAD_ARGS["properties"], **_KNOBS}}
@@ -1840,6 +1846,7 @@ class Toolbox:
         self._card_salary_cache: dict[int, int | None] = {}
         self._card_ovr_cache: dict[int, int | None] = {}
         self._card_traits_cache: dict[int, list[str] | None] = {}
+        self._card_weak_foot_cache: dict[int, int | None] = {}
         self._card_positions_cache: dict[int, dict[str, int] | None] = {}
         self._position_ovrs_cache: dict[int, dict[str, int]] = {}
         self._price_cache: dict[tuple[int, int], dict[str, Any] | None] = {}
@@ -2094,6 +2101,7 @@ class Toolbox:
             self._card_salary_cache.clear()
             self._card_ovr_cache.clear()
             self._card_traits_cache.clear()
+            self._card_weak_foot_cache.clear()
             self._card_positions_cache.clear()
             self._position_ovrs_cache.clear()
             self._price_cache.clear()
@@ -2132,6 +2140,7 @@ class Toolbox:
             self._card_salary_cache.clear()
             self._card_ovr_cache.clear()
             self._card_traits_cache.clear()
+            self._card_weak_foot_cache.clear()
             self._card_positions_cache.clear()
             self._position_ovrs_cache.clear()
         if len(self._price_cache) > 20_000 or len(self._price_loaded_spids) + len(uniq) > 10_000:
@@ -2157,13 +2166,15 @@ class Toolbox:
             chunk = missing_detail[i : i + 500]
             for sp in chunk:
                 self._card_traits_cache[sp] = None
+                self._card_weak_foot_cache[sp] = None
                 self._card_positions_cache[sp] = None
                 self._position_ovrs_cache[sp] = {}
             marks = ",".join("?" * len(chunk))
             try:
-                for sp, traits_raw, pos_raw, stats_raw in self.conn.execute(
-                    f"SELECT spid, traits, positions, stats FROM card_detail WHERE spid IN ({marks})", chunk
+                for sp, traits_raw, pos_raw, stats_raw, left, right in self.conn.execute(
+                    f"SELECT spid, traits, positions, stats, left_foot, right_foot FROM card_detail WHERE spid IN ({marks})", chunk
                 ):
+                    self._card_weak_foot_cache[sp] = min(left, right) if left and right else None
                     self._card_traits_cache[sp] = [t for t in json.loads(traits_raw) if t in NEW_TRAITS]
                     self._card_positions_cache[sp] = json.loads(pos_raw) if pos_raw else {}
                     self._position_ovrs_cache[sp] = position_ovrs(json.loads(stats_raw or "{}"))
@@ -2851,6 +2862,13 @@ class Toolbox:
             self._prefetch_cards([sp_id], with_prices=False)
         return self._card_traits_cache.get(sp_id)
 
+    def _weak_foot(self, sp_id: int) -> int | None:
+        """The card's weaker foot (1~5, 5 = 양발), or None when its details are not collected."""
+        self._sync_caches()
+        if sp_id not in self._card_weak_foot_cache:
+            self._prefetch_cards([sp_id], with_prices=False)
+        return self._card_weak_foot_cache.get(sp_id)
+
     def _with_traits(self, card: dict[str, Any], wanted: list[str]) -> bool:
         """Keep a card that has one of the wanted new traits (none has two yet: "트릭 스스" = 트릭 or 스스); a wanted one
         it lacks is noted as addable_trait (8강+ can add one more)."""
@@ -2992,6 +3010,66 @@ class Toolbox:
         total = sum(n for _, n in pool)
         return {"id": tc, "share": round(counts[tc] / total, 4), "usage_rank": [t for t, _ in pool].index(tc) + 1}
 
+    def _teams_by_card_rules(self, knobs: dict[str, Any]) -> list[dict[str, Any]]:
+        """Club and national team colors, best match first, by the share of their rankers' starters that meet the card
+        conditions (min_weak_foot, trait_rules). Each condition is counted over its own spots and the shares are multiplied:
+        a squad mixes cards of different rankers, so one ranker's winger and another's striker both count."""
+        rules = {k: knobs[k] for k in ("min_weak_foot", "trait_rules") if knobs.get(k)}
+        foot, traits = rules.get("min_weak_foot", {}), rules.get("trait_rules", {})
+        by_rule: dict[str, list[str]] = {}
+        for role in ROLES:
+            named = foot.get(role), traits.get(role, [])
+            if any(named):
+                by_rule.setdefault(repr(named), []).append(role)
+        spots: dict[str, tuple[list[str], set[str]]] = {}  # 자리 묶음 이름 → (조건을 말한 역할들, 기록을 셀 역할들)
+        for rem in by_rule.values():
+            rem_set = set(rem)
+            for group in ("미드필더", "윙어", "수비수", "공격수", "측면공격수", "측면수비수", "풀백", "윙백", "측면미드필더"):
+                members = ROLE_GROUP_ALIASES[group]
+                if set(members) <= rem_set:
+                    spots[group] = (list(members), {r for role in members for r in _same_side(role)})
+                    rem_set -= set(members)
+            left: dict[str, list[str]] = {}
+            for role in rem:
+                if role in rem_set:
+                    kind = next((k for k in ("윙어", "측면수비수") if role in ROLE_GROUP_ALIASES[k]), role)
+                    left.setdefault(kind, []).append(role)
+            for roles in left.values():
+                spots["·".join(roles)] = (roles, {r for role in roles for r in _same_side(role)})
+        if "*" in traits:
+            claimed = {r for _, family in spots.values() for r in family}
+            rest = [r for r in ROLES if r not in claimed]
+            if rest:
+                spots["모든 자리" if not spots else "나머지 자리"] = (rest, set(rest))
+        if not spots:
+            return []
+        counted = sorted({r for _, family in spots.values() for r in family})
+        teams = {t.id for t in self.catalog.entries if t.category in ("club", "nationality")}
+        rows = [
+            r
+            for r in self.conn.execute(
+                "SELECT s.team_color_id, s.squads, u.role, u.sp_id, u.ranker_count FROM usage_sample s"
+                " JOIN usage_stats u USING (data_as_of, mode, team_color_id, formation, strict)"
+                " WHERE s.data_as_of = (SELECT MAX(data_as_of) FROM usage_sample WHERE mode = ?) AND s.mode = ?"
+                f" AND s.formation = '*' AND s.strict = 0 AND s.squads >= ? AND u.role IN ({','.join('?' * len(counted))})",
+                (self.mode, self.mode, COMPARE_MIN_SAMPLE, *counted),
+            )
+            if r[0] in teams
+        ]  # fmt: skip
+        self._prefetch_cards((sp_id for _, _, _, sp_id, _ in rows), with_prices=False)
+        squads, total, met = {}, Counter(), Counter()
+        for tc, n, role, sp_id, count in rows:
+            squads[tc] = n
+            for spot, (roles, family) in spots.items():
+                if role in family:
+                    total[tc, spot] += count
+                    if self._matches_card_rules(roles[0], {"sp_id": sp_id, "salary": None}, rules):
+                        met[tc, spot] += count
+        out = [{"id": tc, "team_color": self._scope_name(tc), "squads": n, "roles": [family for _, family in spots.values()],
+                "share": {spot: round(met[tc, spot] / total[tc, spot], 4) for spot in spots}}
+               for tc, n in squads.items() if all(met[tc, spot] and total[tc, spot] >= COMPARE_MIN_SAMPLE for spot in spots)]
+        return sorted(out, key=lambda t: (-math.prod(t["share"].values()), t["team_color"]))
+
     def _most_used_formation(self, team_color_id: int) -> str | None:
         row = self.conn.execute(
             "SELECT formation FROM usage_sample WHERE team_color_id = :tc AND mode = :mode AND strict = 0 AND formation != '*'"
@@ -3001,7 +3079,7 @@ class Toolbox:
         ).fetchone()
         return row[0] if row else None
 
-    def _formations_that_fill(self, sq: _Squad, setup: Callable[[str], _Squad | dict[str, Any]]) -> list[tuple[_Squad, int]]:
+    def _formations_that_fill(self, sq: _Squad, setup: Callable[[str], _Squad | dict[str, Any]], need: Iterable[set[str]] = ()) -> list[tuple[_Squad, int]]:
         """Other formations whose 11 slots all have a card rankers used under the same conditions (`setup`), with how many
         of this team color's rankers play it: the ones they play first, then the most used overall. At most MAX_FILLING."""
         from ..web.squadfeed import SLOTS  # 화면(경기장·스쿼드메이커)에 있는 포메이션만 권한다. web이 이 모듈을 불러오므로 여기서 부른다
@@ -3013,8 +3091,9 @@ class Toolbox:
             " GROUP BY formation ORDER BY own DESC, SUM(squads) DESC, formation",
             {"tc": sq.usage_id, "mode": self.mode, "fm": sq.formation},
         ).fetchall()
+        fms = [r for r in rows if r[0] in SLOTS and (not need or all(roles & set(self._role_slots(r[0])[0]) for roles in need))]
         out = []
-        for fm, own in [r for r in rows if r[0] in SLOTS][:FILLING_TRIES]:
+        for fm, own in fms[:FILLING_TRIES]:
             other = setup(fm)
             if isinstance(other, _Squad) and None not in _seat(other.slot_options, [None] * len(other.slot_options)):
                 out.append((other, own))
@@ -3056,10 +3135,11 @@ class Toolbox:
         trait_rules: list[dict[str, Any]] | None = None,
         high_salary: list[str] | None = None,
         min_salary: list[dict[str, Any]] | None = None,
+        min_weak_foot: list[dict[str, Any]] | None = None,
         min_total_salary: int | None = None,
         raise_to: list[str] | None = None,
     ) -> dict[str, Any]:
-        knobs = self._squad_knobs(exclude, owned, min_grade, save, invest, prefer, trait_rules, high_salary, min_salary, min_total_salary)
+        knobs = self._squad_knobs(exclude, owned, min_grade, save, invest, prefer, trait_rules, high_salary, min_salary, min_total_salary, min_weak_foot)
         requested_floor = knobs.get("min_total_salary", 0)
 
         def setup(fm: str | None) -> _Squad | dict[str, Any]:
@@ -3067,11 +3147,40 @@ class Toolbox:
                 team_color, fm, strict, max_total_price_bp, max_total_salary, slots, chemistry, include, knobs=knobs, pick=True
             )
 
-        sq = setup(formation)
+        def unfilled(sq: _Squad) -> bool:  # 랭커가 쓴 카드로 11명이 안 채워진다
+            return None in _seat(sq.slot_options, [None] * len(sq.slot_options))
+
+        compared: list[dict[str, Any]] = []
+        picked_sq: _Squad | None = None
+        filling, switched = [], None
+        if team_color is None and not (slots or chemistry or include or owned):  # 카드 조건만 말했으면 그 조건에 가장 맞는 팀컬러로
+            for team in self._teams_by_card_rules(knobs):
+                team_color = team["id"]
+                cand = setup(formation)
+                has_spots = lambda s: all(roles & set(s.layout) for roles in team["roles"])  # noqa: E731
+                from_fm, from_fill = None, False
+                if isinstance(cand, _Squad) and formation is None and (unfilled(cand) or not has_spots(cand)):
+                    if filled := self._formations_that_fill(cand, setup, need=team["roles"]):
+                        from_fm = cand.formation if unfilled(cand) else None
+                        cand, from_fill = filled[0][0], True
+                # 조건을 건 자리가 있는 포메이션으로 11명이 채워지는 팀만
+                if isinstance(cand, _Squad) and not unfilled(cand) and has_spots(cand):
+                    compared.append(team)
+                    if picked_sq is None:
+                        picked_sq, switched = cand, from_fm
+                        if from_fill:
+                            picked_sq.source = "filled"
+                    if len(compared) == MAX_COMPARED:
+                        break
+            team_color = compared[0]["id"] if compared else None
+        sq = picked_sq if picked_sq is not None else setup(formation)
         if isinstance(sq, dict):
             return sq
-        filling, switched = [], None
-        if not slots and None in _seat(sq.slot_options, [None] * len(sq.slot_options)):  # 랭커가 쓴 카드로 11명이 안 채워진다
+        if compared:
+            sq.picked = {"teams": [{k: team[k] for k in ("team_color", "squads", "share")} for team in compared]}
+            if formation is None:
+                formation = sq.formation
+        if not slots and unfilled(sq):
             if sq.picked:  # 뽑은 팀컬러를 다시 뽑지 않는다
                 team_color = sq.tc.id
             filling = self._formations_that_fill(sq, setup)
@@ -3149,8 +3258,12 @@ class Toolbox:
             }  # fmt: skip
         if problems := self._squad_problems(sq, chosen, out, knobs if min_total_salary is not None else {**knobs, "min_total_salary": 0}):
             out["problems"] = problems
-        if sq.picked:  # 말하지 않은 팀컬러를 사용률 비례로 뽑았다
-            out["picked"] = {**sq.picked, "note": "팀컬러는 랭커 사용률에 비례해 무작위로 고름. 다시 부를 때는 결과의 team_color·formation을 넘길 것"}
+        if sq.picked:  # 말하지 않은 팀컬러를 카드 조건이나 사용률 비례로 골랐다
+            why = (f"스쿼드 {COMPARE_MIN_SAMPLE}개 이상 수집된 클럽·국가 팀컬러를 카드 조건(약발·특성)으로 비교한 상위 팀이고, 스쿼드는 1위 팀으로 짬."
+                   " share = 그 자리에 선발로 쓴 카드 중 조건에 맞는 비율(자리마다 따로 셈 — 한 스쿼드가 조건을 다 갖춘 비율이 아님), 순위는 비율의 곱."
+                   " 답에서 teams의 자리별 비율을 먼저 비교하고 1위 팀 스쿼드를 설명할 것" if compared
+                   else "팀컬러는 랭커 사용률에 비례해 무작위로 고름")  # fmt: skip
+            out["picked"] = {**sq.picked, "note": f"{why}. 다시 부를 때는 결과의 team_color·formation을 넘길 것"}
         if invested is not None:
             out["invest"] = invested
         if "min_total_salary" in knobs:
@@ -3293,7 +3406,7 @@ class Toolbox:
 
     def _squad_knobs(
         self, exclude=None, owned=None, min_grade=None, save=None, invest=None, prefer=None,
-        trait_rules=None, high_salary=None, min_salary=None, min_total_salary=None,
+        trait_rules=None, high_salary=None, min_salary=None, min_total_salary=None, min_weak_foot=None,
     ) -> dict[str, Any]:
         knobs: dict[str, Any] = {}
         if exclude:
@@ -3337,15 +3450,28 @@ class Toolbox:
                 knobs["high_salary"] = set(self._roles(ranking))
             if old_floors:
                 min_salary = _items(min_salary) + old_floors
-        if min_salary:
-            floors = {}
-            for rule in _items(min_salary):
-                floor = int(rule["min_salary"])
-                if floor < 1:
-                    raise ToolError("min_salary는 양수여야 합니다")
-                for role in self._roles(rule["role"]):
-                    floors[role] = max(floors.get(role, 0), floor)
-            knobs["min_salary"] = floors
+        for key, value in (("min_salary", min_salary), ("min_weak_foot", min_weak_foot)):
+            if value:
+                if isinstance(value, dict):
+                    value = [{"role": r, key: v} for r, v in value.items()]
+                floors = {}
+                for rule in _items(value):
+                    if isinstance(rule, str):
+                        role, _, num = rule.partition(":")
+                        rule = {"role": role, key: num}
+                    if not isinstance(rule, dict) or not rule.get("role") or rule.get(key) is None:
+                        raise ToolError(f"{key}는 [{{'role': '윙어', '{key}': 5}}] 형식이어야 합니다")
+                    try:
+                        floor = int(rule[key])
+                    except (TypeError, ValueError):
+                        raise ToolError(f"{key}의 값은 정수여야 합니다: {rule[key]}") from None
+                    if floor < 1:
+                        raise ToolError(f"{key}는 양수여야 합니다")
+                    if key == "min_weak_foot" and floor > 5:
+                        raise ToolError("min_weak_foot는 1~5입니다 (양발 = 5)")
+                    for role in self._roles(rule["role"]):
+                        floors[role] = max(floors.get(role, 0), floor)
+                knobs[key] = floors
         if prefer:
             if isinstance(prefer, dict):
                 prefer = [{"role": r, "stat": v} for r, v in prefer.items()]
@@ -3736,13 +3862,15 @@ class Toolbox:
         owned: list[dict[str, Any]] | None = None,
         min_grade: int | None = None,
         min_salary: list[dict[str, Any]] | None = None,
+        min_weak_foot: list[dict[str, Any]] | None = None,
         min_total_salary: int | None = None,
         trait_rules: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Per slot 3~5 players with the data to judge them; the model picks and check_squad verifies.
 
         Include the players of a feasible combination when found."""
-        knobs = self._squad_knobs(exclude=exclude, trait_rules=trait_rules, min_grade=min_grade, min_salary=min_salary, min_total_salary=min_total_salary, owned=owned)
+        knobs = self._squad_knobs(exclude=exclude, trait_rules=trait_rules, min_grade=min_grade, min_salary=min_salary, min_total_salary=min_total_salary, owned=owned,
+                                 min_weak_foot=min_weak_foot)
         sq = self._squad_setup(team_color, formation, strict, max_total_price_bp, max_total_salary, slots, chemistry, include, knobs=knobs)
         if isinstance(sq, dict):
             return sq
@@ -3872,6 +4000,7 @@ class Toolbox:
         owned: list[dict[str, Any]] | None = None,
         min_grade: int | None = None,
         min_salary: list[dict[str, Any]] | None = None,
+        min_weak_foot: list[dict[str, Any]] | None = None,
         min_total_salary: int | None = None,
         trait_rules: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
@@ -3880,7 +4009,7 @@ class Toolbox:
             raise ToolError("picks는 [{role, player, season, grade}] 목록 (예: [{'role': 'ST', 'player': '홀란', 'season': '25 UCL'}])")
         names = ["".join(str(p.get("player") or "").replace("★", "").split()) for p in picks]  # 답 표의 케미 표시 ★는 이름이 아니다
         knobs = self._squad_knobs(exclude=exclude, trait_rules=trait_rules, min_grade=min_grade, min_salary=min_salary,
-                                 min_total_salary=min_total_salary, owned=owned)
+                                 min_total_salary=min_total_salary, owned=owned, min_weak_foot=min_weak_foot)
         sq = self._squad_setup(team_color, formation, strict, max_total_price_bp, max_total_salary, slots, chemistry, include, names,
                                knobs=knobs, checking=True)
         if isinstance(sq, dict):
@@ -3909,7 +4038,7 @@ class Toolbox:
                     found = self._owned_cards(matches[0]["entry"]["pid"], season, sq.fits if not sq.season_rule else None)
                     same = [{**matches[0], "card": c, "salary": c["salary"], "price": None,
                              "tags": {"chem"} & matches[0]["tags"] | ({"season"} if sq.season_rule and sq.fits(c["sp_id"]) else set())}
-                            for c in found[:1] if self._matches_card_rules(role, c, knobs)]  # fmt: skip
+                            for c in found[:1] if self._matches_card_rules(role, c, sq.knobs)]  # fmt: skip
                 matches = same
                 if not matches:
                     problems.append(f"{label}: '{pick.get('season')}' 카드는 이 범위 랭커들이 이 자리에 쓴 카드가 아님 "
@@ -4106,6 +4235,10 @@ class Toolbox:
 
     def _matches_card_rules(self, role: str, card: dict[str, Any], knobs: dict[str, Any]) -> bool:
         floor = knobs.get("min_salary", {}).get(role, 0)
+        if foot := knobs.get("min_weak_foot", {}).get(role):
+            card["weak_foot"] = self._weak_foot(card["sp_id"])
+            if (card["weak_foot"] or 0) < foot:
+                return False
         rules = knobs.get("trait_rules", {})
         return ((card["salary"] or 0) >= floor
                 and all(self._with_traits(card, traits) for traits in rules.get("*", []) + rules.get(role, [])))
@@ -4261,6 +4394,23 @@ class Toolbox:
                     else:
                         setup_notes.append(f"prefer의 {r}는 이 포메이션에 없는 자리라 반영하지 않음 (자리: {', '.join(layout)})")
             knobs = {**knobs, "prefer": moved}
+        if foot := knobs.get("min_weak_foot"):  # "RW 양발"인데 4-2-2-2면 RM에: 없는 자리의 카드 조건도 같은 쪽 자리로 합친다
+            moved = dict(foot)
+            for r, v in foot.items():
+                if r not in layout:
+                    for twin in _same_side(r):
+                        if twin in layout:
+                            moved[twin] = max(moved.get(twin, 0), v)
+            knobs = {**knobs, "min_weak_foot": moved}
+        if traits := knobs.get("trait_rules"):
+            moved = {r: list(v) for r, v in traits.items()}
+            for r, v in traits.items():
+                if r not in layout:
+                    for twin in _same_side(r):
+                        if twin in layout:
+                            bucket = moved.setdefault(twin, [])
+                            bucket.extend(x for x in v if x not in bucket)
+            knobs = {**knobs, "trait_rules": moved}
         for role in layout:
             preferences = [k for k in ("prefer", "high_salary", "save", "invest") if role in knobs.get(k, ())]
             if len(preferences) > 1:
@@ -4448,7 +4598,7 @@ class Toolbox:
             tc=tc, tc_name=tc_name, fits=fits, season_rule=season_rule, usage_id=usage_id, chem=chem, derived=derived,
             include_clubs=include_clubs, must=must, formation=formation, source=source, layout=layout, layout_squads=layout_squads, slots=slots,
             strict=bool(strict), reqs=reqs, limits=limits, slot_options=slot_options, first=first, must_season=wanted_season, must_grade=wanted_grade, pinned_roles=pinned,
-            setup_notes=setup_notes, picked=picked, card_roles=card_roles, include_resolved=resolved,
+            setup_notes=setup_notes, picked=picked, card_roles=card_roles, include_resolved=resolved, knobs=knobs,
             must_roles={name: {role: max(o["entry"]["rankers"] for o in mine) for role, opts in dict(slot_options).items()
                                if (mine := [o for o in opts if name in "".join((o["entry"]["name"] or "").split())])} for name in must},
         )  # fmt: skip
@@ -4493,7 +4643,7 @@ class Toolbox:
                 **({"off_position": off} if (off := self._off_position(card["sp_id"], role)) else {}),
                 "rating": round(e["avg_rating_in_match"], 1) if e.get("avg_rating_in_match") is not None else None,
                 "card": {**{k: card[k] for k in ("sp_id", "season", "season_img", "rankers", "most_used_grade",
-                                                 "price_at_most_used_grade", "salary", "new_traits", "addable_trait") if k in card},
+                                                 "price_at_most_used_grade", "salary", "new_traits", "addable_trait", "weak_foot") if k in card},
                          **({"ranker_grade": ranker_grade} if ranker_grade and ranker_grade != card["most_used_grade"] else {})},
             })  # fmt: skip
         picked = {c["entry"]["pid"] for c in chosen if c}

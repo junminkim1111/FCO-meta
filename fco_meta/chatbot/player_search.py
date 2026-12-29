@@ -12,6 +12,7 @@ from selectolax.parser import HTMLParser
 
 from ..market.parser import parse_player_list, parse_player_preview
 from ..market.money import format_bp, parse_bp
+from ..market.roles import resolve_roles
 
 URL = "https://fconline.nexon.com/datacenter"
 FIELDS = {
@@ -47,6 +48,8 @@ PROPERTIES = {
     "roles": {**STRINGS, "description": "FW(ST, CF, LW, RW), MF(CM, CAM, CDM, LM, RM), DF(CB, RB, LB, RWB, LWB), GK"},
     "seasons": STRINGS, "body_types": {**STRINGS, "items": {**TEXT, "enum": ["마름", "보통", "건장"]}},
     **{k: {**INTEGER, "minimum": lo, "maximum": hi} for k, (_, lo, hi) in NUMBERS.items()},
+    "weak_foot": {**INTEGER, "minimum": 1, "maximum": 5,
+                  "description": "약발. 정확히 그 값만 찾음(이상 아님: 4 이상이면 4와 5를 따로 검색). '양발'은 5"},
     "adaptation": {**INTEGER, "enum": [1, 5]},
     "club_history": {"type": "boolean", "description": "과거 소속 포함 (기본 true)"},
     "collapse_players": {"type": "boolean", "description": "동일 선수 접기"},
@@ -160,7 +163,11 @@ def _search_html(args):
     for key, field in MULTIPLE.items():
         values = items(key)
         if key == "roles":
-            values = list(dict.fromkeys(p for v in values for p in ROLE_ALIASES.get(str(v).upper(), (v,))))
+            # 데이터센터 묶음과 같은 한국어 큰 묶음(미드필더 등)은 그대로 MF·FW·DF로 넘겨 RW·LW가 섞이지 않게 한다
+            groups = {"공격수": ("FW",), "포워드": ("FW",), "미드필더": ("MF",), "수비수": ("DF",)}
+            values = [r for v in map(str, values)
+                      for r in groups.get("".join(v.split())) or (not v.isascii() and resolve_roles(v)) or (v,)]
+            values = list(dict.fromkeys(p for v in values for p in ROLE_ALIASES.get(v.upper(), (v,))))
         values = [option(field, v, key) for v in values]
         if values:
             form[field] = "," + ",".join(values) + ","
