@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import math
 import random
+import re
 import sqlite3
 from bisect import bisect_left
 from pathlib import Path
@@ -17,22 +19,40 @@ DEFAULT_SHOP_CATALOG = _DATA_DIR / "shop_products.json"
 DEFAULT_SHOP_PROBABILITIES = _DATA_DIR / "shop_probabilities.json"
 SHOP_CATEGORIES = ("fc", "mileage", "special")
 SHOP_METRICS = ("expected", "median", "top10", "bottom10")
+SHOP_RECOMMEND_STYLES = ("expected", "stable", "gamble")
+RISK_LABELS = {"stable": "안정형", "balanced": "균형형", "gamble": "도박형"}
+STYLE_LABELS = {"expected": "평균 효율 최고", "stable": "안정형 우선", "gamble": "대박형 우선"}
+_LIMIT_RE = re.compile(r"(\d+)\s*회")
 _MONTE_CARLO_SAMPLES = 10_000
 _MAX_EXACT_PMF = 2500
+_MAX_KNAPSACK_CELLS = 5000
+
+
+def parse_purchase_limit(limit: str | None) -> int | None:
+    """Parse purchase cap integer from strings like '구매제한계정3회' or '구매제한월50회'."""
+    if not limit:
+        return None
+    m = _LIMIT_RE.search(str(limit))
+    if not m:
+        return None
+    val = int(m.group(1))
+    return val if val > 0 else None
 
 
 def risk_type(expected: float, median: float, bottom10: float, top10: float) -> str | None:
-    """평균 대비 분포 모양으로 상품 성격을 나눈다: stable(안정형) / balanced(균형형) / gamble(도박형).
+    """평균 대비 바닥 방어력과 변동폭·쏠림으로 상품 성격을 나눈다: stable(안정형) / balanced(균형형) / gamble(도박형).
 
-    도박형: 중간값이 평균의 60% 미만 — 대부분은 평균보다 한참 덜 받고, 평균은 드문 대박이 끌어올린 값.
-    안정형: p10~p90 폭이 평균의 30% 이하 — 누가 사도 결과가 거의 같다.
+    안정형: 하위 10%가 평균의 70% 이상이고, p10~p90 폭이 평균의 75% 이하 — 바닥이 탄탄하고 편차가 작다.
+    도박형: 중간값이 평균의 65% 미만이거나, 하위 10%가 평균의 45% 미만이거나, p10~p90 폭이 평균의 130% 초과.
     """
-    # ponytail: 기준 0.6·0.3은 현재 상품 13+4개 분포를 보고 정한 값. 상품이 늘어 애매한 게 많아지면 다시 본다
     if expected <= 0:
         return None
-    if median / expected < 0.6:
+    floor = bottom10 / expected
+    med_ratio = median / expected
+    spread = (top10 - bottom10) / expected
+    if med_ratio < 0.65 or floor < 0.45 or spread > 1.30:
         return "gamble"
-    if (top10 - bottom10) / expected <= 0.3:
+    if floor >= 0.70 and spread <= 0.75:
         return "stable"
     return "balanced"
 
@@ -41,14 +61,16 @@ def weighted_quantile(pmf: list[tuple[float, float]], q: float) -> float:
     """Return value at cumulative probability `q` in [0, 1] from `(value, prob)` pairs."""
     if not pmf:
         return 0.0
-    ordered = sorted(pmf, key=lambda kv: kv[0])
+    ordered = [(v, w) for v, w in sorted(pmf, key=lambda kv: kv[0]) if w > 0]
+    if not ordered:
+        return sorted(pmf, key=lambda kv: kv[0])[0][0]
     total_w = sum(w for _, w in ordered)
-    if total_w <= 0:
-        return ordered[0][0]
     target = max(0.0, min(1.0, q)) * total_w
     acc = 0.0
-    for val, w in ordered:
+    for i, (val, w) in enumerate(ordered):
         acc += w
+        if abs(q - 0.5) <= 1e-12 and abs(acc - target) <= 1e-12 and i + 1 < len(ordered):
+            return (val + ordered[i + 1][0]) / 2.0
         if acc + 1e-12 >= target:
             return val
     return ordered[-1][0]
@@ -591,21 +613,17 @@ def evaluate_bundle_distribution(
     }
 
 
-def query_shop_efficiency(
+def _evaluate_shop_products(
     conn: sqlite3.Connection,
     *,
     category: str = "fc",
-    metric: str = "expected",
-    per_currency: bool = True,
     q: str | None = None,
     catalog_path: Path | None = None,
     prob_path: Path | None = None,
-) -> dict[str, Any]:
-    """Evaluate shop products sorted descending by expected / median / top 10% / bottom 10% BP."""
+) -> tuple[dict[str, Any], list[tuple[dict[str, Any], list[tuple[list[tuple[float, float]], int]]]]]:
+    """Load catalog/probabilities and compute per-product distribution rows paired with component PMFs."""
     if category not in SHOP_CATEGORIES:
         raise ValueError(f"category must be one of {SHOP_CATEGORIES}")
-    if metric not in SHOP_METRICS:
-        raise ValueError(f"metric must be one of {SHOP_METRICS}")
 
     path = catalog_path or DEFAULT_SHOP_CATALOG
     resolved_prob_path = prob_path if prob_path is not None else (DEFAULT_SHOP_PROBABILITIES if catalog_path is None else None)
@@ -615,15 +633,13 @@ def query_shop_efficiency(
 
     if not path.exists() and not (prob_data and prob_data.get("products")):
         return {
-            "category": category,
-            "metric": metric,
-            "per_currency": per_currency,
             "status": "awaiting_sync",
             "updated_at": None,
+            "prob_updated_at": None,
             "prob_url": PROBABILITY_PAGE_URL,
+            "has_special": False,
             "note": "넥슨 웹상점(shop.fconline.nexon.com) 상품·확률 데이터 동기화가 필요합니다.",
-            "products": [],
-        }
+        }, []
 
     catalog = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     raw_products = list(catalog.get("products") or [])
@@ -663,19 +679,17 @@ def query_shop_efficiency(
     updated_at = catalog.get("updated_at") or (prob_data.get("updated_at") if prob_data else None)
     prob_updated_at = prob_data.get("updated_at") if prob_data else None
     prob_url = str(catalog.get("probability_url") or (prob_data.get("probability_url") if prob_data else "") or PROBABILITY_PAGE_URL)
+    has_special = any(p.get("category") == "special" for p in raw_products)
 
     if not raw_products:
         return {
-            "category": category,
-            "metric": metric,
-            "per_currency": per_currency,
             "status": "awaiting_sync",
             "updated_at": updated_at,
             "prob_updated_at": prob_updated_at,
             "prob_url": prob_url,
+            "has_special": False,
             "note": "등록된 상점 상품 데이터가 아직 없어요.",
-            "products": [],
-        }
+        }, []
 
     def lookup_spec(item_id: Any = None, item_name: Any = None) -> tuple[str, dict[str, Any] | None]:
         sid = str(item_id).strip() if item_id is not None and str(item_id).strip() else ""
@@ -704,7 +718,7 @@ def query_shop_efficiency(
 
     pmf_cache: dict[str, tuple[list[tuple[float, float]], str]] = {}
     search_q = q.strip().lower() if q and q.strip() else None
-    rows: list[dict[str, Any]] = []
+    evaluated: list[tuple[dict[str, Any], list[tuple[list[tuple[float, float]], int]]]] = []
 
     for prod in raw_products:
         if prod.get("category") != category:
@@ -714,6 +728,7 @@ def query_shop_efficiency(
             continue
         price = int(prod.get("price") or 0)
         currency = str(prod.get("currency") or ("MP" if category == "mileage" else "FC"))
+        limit_text = prod.get("limit")
 
         comp_pmfs: list[tuple[list[tuple[float, float]], int]] = []
         comp_views: list[dict[str, Any]] = []
@@ -764,7 +779,8 @@ def query_shop_efficiency(
         t10_bp = round(dist["top10_bp"])
         b10_bp = round(dist["bottom10_bp"])
         div = price if price > 0 else 1
-        rows.append({
+        r_type = risk_type(exp_bp, med_bp, b10_bp, t10_bp) if coverage in ("exact", "partial") else None
+        row = {
             "id": prod.get("id"),
             "name": name,
             "category": category,
@@ -773,9 +789,12 @@ def query_shop_efficiency(
             "image": prod.get("image"),
             "url": prod.get("url"),
             "period": prod.get("period"),
-            "limit": prod.get("limit"),
+            "limit": limit_text,
+            "max_purchases": parse_purchase_limit(limit_text),
             "coverage": coverage,
-            "risk": risk_type(exp_bp, med_bp, b10_bp, t10_bp) if coverage in ("exact", "partial") else None,
+            "risk": r_type,
+            "risk_label": RISK_LABELS.get(r_type) if r_type else None,
+            "floor_ratio": round(b10_bp / exp_bp, 2) if (exp_bp > 0 and coverage in ("exact", "partial")) else None,
             "unresolved_count": unresolved_count,
             "expected_bp": exp_bp,
             "median_bp": med_bp,
@@ -790,8 +809,57 @@ def query_shop_efficiency(
             "top10_eff": round(t10_bp / div, 1) if price > 0 else None,
             "bottom10_eff": round(b10_bp / div, 1) if price > 0 else None,
             "components": comp_views,
-        })
+        }
+        evaluated.append((row, comp_pmfs))
 
+    meta = {
+        "status": "ok",
+        "updated_at": updated_at,
+        "prob_updated_at": prob_updated_at,
+        "prob_url": prob_url,
+        "has_special": has_special,
+    }
+    return meta, evaluated
+
+
+def query_shop_efficiency(
+    conn: sqlite3.Connection,
+    *,
+    category: str = "fc",
+    metric: str = "expected",
+    per_currency: bool = True,
+    q: str | None = None,
+    catalog_path: Path | None = None,
+    prob_path: Path | None = None,
+) -> dict[str, Any]:
+    """Evaluate shop products sorted descending by expected / median / top 10% / bottom 10% BP."""
+    if category not in SHOP_CATEGORIES:
+        raise ValueError(f"category must be one of {SHOP_CATEGORIES}")
+    if metric not in SHOP_METRICS:
+        raise ValueError(f"metric must be one of {SHOP_METRICS}")
+
+    meta, evaluated = _evaluate_shop_products(
+        conn,
+        category=category,
+        q=q,
+        catalog_path=catalog_path,
+        prob_path=prob_path,
+    )
+    if meta["status"] == "awaiting_sync":
+        return {
+            "category": category,
+            "metric": metric,
+            "per_currency": per_currency,
+            "status": "awaiting_sync",
+            "updated_at": meta["updated_at"],
+            **({"prob_updated_at": meta["prob_updated_at"]} if meta["prob_updated_at"] is not None else {}),
+            "prob_url": meta["prob_url"],
+            "has_special": False,
+            "note": meta["note"],
+            "products": [],
+        }
+
+    rows = [row for row, _ in evaluated]
     sort_key = f"{metric}_eff" if per_currency else f"{metric}_bp"
 
     def _sort_row(r: dict[str, Any]) -> tuple[Any, ...]:
@@ -802,6 +870,7 @@ def query_shop_efficiency(
         return (tier, -r["price"], r["name"])
 
     rows.sort(key=_sort_row)
+    search_q = q.strip().lower() if q and q.strip() else None
     note = None
     if not rows and category == "special":
         note = "웹상점에는 FC·마일리지 상품만 게시됩니다. 인게임 스페셜 상점 상품은 data/shop_probabilities.json에 추가할 수 있어요."
@@ -813,9 +882,10 @@ def query_shop_efficiency(
         "metric": metric,
         "per_currency": per_currency,
         "status": "ok",
-        "updated_at": updated_at,
-        "prob_updated_at": prob_updated_at,
-        "prob_url": prob_url,
+        "updated_at": meta["updated_at"],
+        "prob_updated_at": meta["prob_updated_at"],
+        "prob_url": meta["prob_url"],
+        "has_special": meta["has_special"],
         "total": len(rows),
         "exact_count": sum(1 for r in rows if r["coverage"] == "exact"),
         "partial_count": sum(1 for r in rows if r["coverage"] == "partial"),
@@ -823,4 +893,349 @@ def query_shop_efficiency(
         "non_bp_count": sum(1 for r in rows if r["coverage"] == "non_bp"),
         **({"note": note} if note else {}),
         "products": rows,
+    }
+
+
+def _score_product(row: dict[str, Any], style: str) -> float:
+    if style == "stable":
+        return float(row["bottom10_bp"]) + 0.15 * float(row["median_bp"])
+    if style == "gamble":
+        return float(row["top10_bp"]) + 0.10 * float(row["expected_bp"])
+    return float(row["expected_bp"])
+
+
+def _solve_bounded_knapsack(
+    candidates: list[dict[str, Any]],
+    budget: int,
+    style: str,
+) -> dict[int, int]:
+    """Return `{candidate_index: qty}` maximizing style score without exceeding budget or caps."""
+    if budget <= 0 or not candidates:
+        return {}
+
+    counts: dict[int, int] = {}
+    items: list[dict[str, Any]] = []
+    for idx, row in enumerate(candidates):
+        price = int(row["price"])
+        if price <= 0 or price > budget:
+            continue
+        cap = budget // price
+        if row.get("max_purchases") is not None:
+            cap = min(cap, int(row["max_purchases"]))
+        if cap <= 0:
+            continue
+        items.append({
+            "idx": idx,
+            "price": price,
+            "cap": cap,
+            "unlimited": row.get("max_purchases") is None,
+            "score": _score_product(row, style),
+            "eff": float(row.get("expected_eff") or 0),
+        })
+    if not items:
+        return {}
+
+    # If total cost of capped items covers the budget or everything fits, handle quickly
+    rem_budget = budget
+    step = math.gcd(*(it["price"] for it in items)) or 1
+    all_capped_cost = sum(it["price"] * it["cap"] for it in items)
+    if all(not it["unlimited"] for it in items) and all_capped_cost <= rem_budget:
+        return {it["idx"]: it["cap"] for it in items}
+
+    # For very large budgets with unlimited items, bulk-allocate best score/price item leaving a DP window
+    unlimited_items = [it for it in items if it["unlimited"]]
+    if rem_budget // step > _MAX_KNAPSACK_CELLS and unlimited_items:
+        best_ul = max(unlimited_items, key=lambda it: (it["score"] / it["price"], it["eff"], -it["price"]))
+        max_price = max(it["price"] for it in items)
+        limited_spend = sum(it["price"] * it["cap"] for it in items if not it["unlimited"])
+        window = min(rem_budget, max(max_price * 4, limited_spend + max_price * 2))
+        excess = rem_budget - window
+        if excess >= best_ul["price"]:
+            bulk_qty = excess // best_ul["price"]
+            counts[best_ul["idx"]] = counts.get(best_ul["idx"], 0) + bulk_qty
+            rem_budget -= bulk_qty * best_ul["price"]
+
+    # Binary-split 0/1 knapsack DP
+    eff_step = step if (rem_budget // step) <= _MAX_KNAPSACK_CELLS else max(step, math.ceil(rem_budget / 4000))
+    W = rem_budget // eff_step
+    bundles: list[tuple[int, int, int, float]] = []  # (idx, qty, weight_units, bundle_score)
+    for it in items:
+        avail = min(it["cap"], rem_budget // it["price"])
+        if it["idx"] in counts:
+            avail = min(avail, max(0, it["cap"] - counts[it["idx"]]))
+        k = 1
+        while avail > 0:
+            take = min(k, avail)
+            w_units = math.ceil((it["price"] * take) / eff_step)
+            if w_units <= W:
+                bundles.append((it["idx"], take, w_units, it["score"] * take))
+            avail -= take
+            k <<= 1
+
+    dp = [-1.0] * (W + 1)
+    dp[0] = 0.0
+    used: list[bytearray] = []
+    for _, _, w_units, b_score in bundles:
+        row_used = bytearray(W + 1)
+        for w in range(W, w_units - 1, -1):
+            prev = dp[w - w_units]
+            if prev < 0:
+                continue
+            cand = prev + b_score
+            if cand > dp[w] + 1e-9:
+                dp[w] = cand
+                row_used[w] = 1
+        used.append(row_used)
+
+    best_w = 0
+    best_score = dp[0]
+    for w in range(1, W + 1):
+        if dp[w] > best_score + 1e-9:
+            best_score = dp[w]
+            best_w = w
+
+    cur_w = best_w
+    for b_i in range(len(bundles) - 1, -1, -1):
+        if used[b_i][cur_w]:
+            idx, qty, w_units, _ = bundles[b_i]
+            counts[idx] = counts.get(idx, 0) + qty
+            cur_w -= w_units
+
+    # Exact leftover check & greedy top-up if coarsened eff_step left enough budget
+    if eff_step > step:
+        spent = sum(candidates[idx]["price"] * qty for idx, qty in counts.items())
+        left = budget - spent
+        ranked = sorted(items, key=lambda it: (it["score"] / it["price"], it["eff"], -it["price"]), reverse=True)
+        for it in ranked:
+            while left >= it["price"] and counts.get(it["idx"], 0) < it["cap"]:
+                counts[it["idx"]] = counts.get(it["idx"], 0) + 1
+                left -= it["price"]
+
+    return {idx: qty for idx, qty in counts.items() if qty > 0}
+
+
+def _evaluate_bundle_selection(
+    candidates: list[tuple[dict[str, Any], list[tuple[list[tuple[float, float]], int]]]],
+    counts: dict[int, int],
+    *,
+    budget: int,
+    currency: str,
+) -> dict[str, Any]:
+    total_cost = 0
+    combined_pmfs: list[tuple[list[tuple[float, float]], int]] = []
+    picks: list[dict[str, Any]] = []
+
+    ordered = sorted(
+        counts.items(),
+        key=lambda kv: (-candidates[kv[0]][0]["price"] * kv[1], -candidates[kv[0]][0]["expected_bp"], candidates[kv[0]][0]["name"]),
+    )
+    for idx, qty in ordered:
+        row, comp_pmfs = candidates[idx]
+        line_cost = int(row["price"]) * qty
+        total_cost += line_cost
+        for pmf, c_qty in comp_pmfs:
+            combined_pmfs.append((pmf, c_qty * qty))
+        line_exp = int(row["expected_bp"]) * qty
+        picks.append({
+            "id": row["id"],
+            "name": row["name"],
+            "qty": qty,
+            "unit_price": int(row["price"]),
+            "total_price": line_cost,
+            "currency": row["currency"],
+            "limit": row["limit"],
+            "max_purchases": row["max_purchases"],
+            "risk": row["risk"],
+            "risk_label": row["risk_label"],
+            "coverage": row["coverage"],
+            "unit_expected_bp": int(row["expected_bp"]),
+            "total_expected_bp": line_exp,
+            "total_expected": format_bp(line_exp),
+            "expected_eff": row["expected_eff"],
+        })
+
+    dist = evaluate_bundle_distribution(combined_pmfs, seed=42) if combined_pmfs else {
+        "expected_bp": 0.0,
+        "median_bp": 0.0,
+        "top10_bp": 0.0,
+        "bottom10_bp": 0.0,
+    }
+    exp_bp = round(dist["expected_bp"])
+    med_bp = round(dist["median_bp"])
+    t10_bp = round(dist["top10_bp"])
+    b10_bp = round(dist["bottom10_bp"])
+    div = total_cost if total_cost > 0 else 1
+    r_type = risk_type(exp_bp, med_bp, b10_bp, t10_bp) if exp_bp > 0 else None
+
+    return {
+        "total_cost": total_cost,
+        "leftover": budget - total_cost,
+        "currency": currency,
+        "risk": r_type,
+        "risk_label": RISK_LABELS.get(r_type) if r_type else None,
+        "expected_bp": exp_bp,
+        "median_bp": med_bp,
+        "top10_bp": t10_bp,
+        "bottom10_bp": b10_bp,
+        "expected": format_bp(exp_bp),
+        "median": format_bp(med_bp),
+        "top10": format_bp(t10_bp),
+        "bottom10": format_bp(b10_bp),
+        "expected_eff": round(exp_bp / div, 1) if total_cost > 0 else 0.0,
+        "median_eff": round(med_bp / div, 1) if total_cost > 0 else 0.0,
+        "top10_eff": round(t10_bp / div, 1) if total_cost > 0 else 0.0,
+        "bottom10_eff": round(b10_bp / div, 1) if total_cost > 0 else 0.0,
+        "picks": picks,
+    }
+
+
+def _select_candidates(
+    all_calculable: list[tuple[dict[str, Any], list[tuple[list[tuple[float, float]], int]]]],
+    *,
+    budget: int,
+    style: str,
+) -> tuple[list[tuple[dict[str, Any], list[tuple[list[tuple[float, float]], int]]]], bool]:
+    best_eff = max((float(row.get("expected_eff") or 0) for row, _ in all_calculable), default=0.0)
+    main_cands = [
+        item for item in all_calculable
+        if float(item[0].get("expected_eff") or 0) >= best_eff * 0.1 and int(item[0]["price"]) <= budget
+    ]
+    if main_cands:
+        pool = main_cands
+        used_fallback = False
+    else:
+        pool = [item for item in all_calculable if int(item[0]["price"]) <= budget]
+        used_fallback = bool(pool)
+    if style == "stable":
+        non_gamble = [item for item in pool if item[0].get("risk") != "gamble"]
+        if non_gamble:
+            pool = non_gamble
+    return pool, used_fallback
+
+
+def recommend_shop_packages(
+    conn: sqlite3.Connection,
+    budget: int,
+    *,
+    category: str = "fc",
+    style: str = "expected",
+    catalog_path: Path | None = None,
+    prob_path: Path | None = None,
+) -> dict[str, Any]:
+    """Recommend an optimal purchase combination for a given FC/MP budget respecting purchase limits and style."""
+    if category not in SHOP_CATEGORIES:
+        raise ValueError(f"category must be one of {SHOP_CATEGORIES}")
+    if style not in SHOP_RECOMMEND_STYLES:
+        raise ValueError(f"style must be one of {SHOP_RECOMMEND_STYLES}")
+    budget_i = int(budget)
+    if budget_i < 1:
+        raise ValueError("budget must be >= 1")
+
+    currency = "MP" if category == "mileage" else "FC"
+    meta, evaluated = _evaluate_shop_products(
+        conn,
+        category=category,
+        catalog_path=catalog_path,
+        prob_path=prob_path,
+    )
+    all_calculable = [
+        (row, comp_pmfs)
+        for row, comp_pmfs in evaluated
+        if row["coverage"] in ("exact", "partial")
+        and int(row["price"]) > 0
+        and int(row["expected_bp"]) > 0
+        and str(row.get("currency") or currency).strip().upper() == currency
+    ]
+    base_res = {
+        "category": category,
+        "budget": budget_i,
+        "currency": currency,
+        "style": style,
+        "style_label": STYLE_LABELS[style],
+        "updated_at": meta["updated_at"],
+        "prob_updated_at": meta["prob_updated_at"],
+        "has_special": meta["has_special"],
+    }
+    if not all_calculable:
+        return {
+            **base_res,
+            "status": meta["status"],
+            "total_cost": 0,
+            "leftover": budget_i,
+            "risk": None,
+            "risk_label": None,
+            "expected_bp": 0,
+            "median_bp": 0,
+            "top10_bp": 0,
+            "bottom10_bp": 0,
+            "expected": format_bp(0),
+            "median": format_bp(0),
+            "top10": format_bp(0),
+            "bottom10": format_bp(0),
+            "expected_eff": 0.0,
+            "median_eff": 0.0,
+            "top10_eff": 0.0,
+            "bottom10_eff": 0.0,
+            "picks": [],
+            "alternatives": [],
+            "note": meta.get("note") or "확률과 시세가 확인된 계산 가능 상품이 아직 없어요.",
+        }
+
+    def _run_style(st: str) -> tuple[dict[str, int], dict[str, Any], bool]:
+        pool, used_fallback = _select_candidates(all_calculable, budget=budget_i, style=st)
+        if not pool:
+            return {}, _evaluate_bundle_selection([], {}, budget=budget_i, currency=currency), used_fallback
+        counts = _solve_bounded_knapsack([row for row, _ in pool], budget_i, st)
+        sig_map = {str(pool[idx][0]["id"] or pool[idx][0]["name"]): qty for idx, qty in counts.items()}
+        bundle = _evaluate_bundle_selection(pool, counts, budget=budget_i, currency=currency)
+        return sig_map, bundle, used_fallback
+
+    primary_sig, primary_bundle, used_fallback = _run_style(style)
+    note: str | None = None
+    if not primary_bundle["picks"]:
+        best_eff = max(float(row.get("expected_eff") or 0) for row, _ in all_calculable)
+        min_main = min(
+            (int(row["price"]) for row, _ in all_calculable if float(row.get("expected_eff") or 0) >= best_eff * 0.1),
+            default=min(int(row["price"]) for row, _ in all_calculable),
+        )
+        note = f"현재 예산({budget_i:,} {currency})으로 살 수 있는 상품이 없어요. 주력 효율 상품은 최소 {min_main:,} {currency}부터예요."
+    elif used_fallback:
+        best_eff = max(float(row.get("expected_eff") or 0) for row, _ in all_calculable)
+        min_main = min(
+            (int(row["price"]) for row, _ in all_calculable if float(row.get("expected_eff") or 0) >= best_eff * 0.1),
+            default=min(int(row["price"]) for row, _ in all_calculable),
+        )
+        note = f"주력 효율 상품(최소 {min_main:,} {currency})보다 예산이 작아 소액 상품으로 조합했어요."
+
+    alternatives: list[dict[str, Any]] = []
+    if primary_bundle["picks"]:
+        for alt_style in SHOP_RECOMMEND_STYLES:
+            if alt_style == style:
+                continue
+            alt_sig, alt_bundle, _ = _run_style(alt_style)
+            if not alt_bundle["picks"] or alt_sig == primary_sig:
+                continue
+            alternatives.append({
+                "style": alt_style,
+                "style_label": STYLE_LABELS[alt_style],
+                "total_cost": alt_bundle["total_cost"],
+                "leftover": alt_bundle["leftover"],
+                "risk": alt_bundle["risk"],
+                "risk_label": alt_bundle["risk_label"],
+                "expected_bp": alt_bundle["expected_bp"],
+                "expected": alt_bundle["expected"],
+                "expected_eff": alt_bundle["expected_eff"],
+                "bottom10_bp": alt_bundle["bottom10_bp"],
+                "bottom10": alt_bundle["bottom10"],
+                "top10_bp": alt_bundle["top10_bp"],
+                "top10": alt_bundle["top10"],
+                "picks_summary": ", ".join(f"{pk['name']} ×{pk['qty']}" for pk in alt_bundle["picks"]),
+            })
+
+    return {
+        **base_res,
+        "status": "ok",
+        **primary_bundle,
+        "alternatives": alternatives,
+        **({"note": note} if note else {}),
     }

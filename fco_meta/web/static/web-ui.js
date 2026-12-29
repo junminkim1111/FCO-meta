@@ -546,6 +546,24 @@ function buildViewContext(focus = null) {
       summary,
       tagLabel: ">" + summary,
     };
+    if (activeNav === "efficiency") {
+      const evc = mountedViews.efficiency?.getViewContext?.();
+      if (evc && evc.sub_tab === "shop") {
+        vc.sub_tab = "shop";
+        if (evc.shop_category) vc.shop_category = evc.shop_category;
+        if (evc.shop_budget) vc.shop_budget = evc.shop_budget;
+        if (evc.shop_style) vc.shop_style = evc.shop_style;
+        if (evc.selected) vc.selected = evc.selected;
+        const catLabel = { fc: "FC 아이템", mileage: "마일리지", special: "스페셜 상점" }[evc.shop_category] || "상점";
+        const cur = evc.shop_category === "mileage" ? "MP" : "FC";
+        vc.summary = evc.selected
+          ? `상점 효율 · ${evc.selected}`
+          : evc.shop_budget
+            ? `상점 효율 · ${catLabel} · ${Number(evc.shop_budget).toLocaleString()} ${cur}`
+            : `상점 효율 · ${catLabel}`;
+        vc.tagLabel = ">" + vc.summary;
+      }
+    }
   }
   if (focus) {
     vc.focus = {
@@ -1534,6 +1552,37 @@ async function requestCoachCoaching(nickname, rm = "official", btn = null) {
   }
 }
 
+async function askShopChat({ category = "fc", budget = null, style = "expected", selected = null, prompt = "" } = {}) {
+  const text = String(prompt || "").trim();
+  if (!text || inflight) return false;
+  recordFeature("shop_ask_chat");
+  if (activeNav !== "efficiency") setNavView("efficiency", { skipOnShow: true });
+  const catLabel = { fc: "FC 아이템", mileage: "마일리지", special: "스페셜 상점" }[category] || "상점";
+  const cur = category === "mileage" ? "MP" : "FC";
+  const parsedBudget = budget && Number.isFinite(Number(budget)) && Number(budget) >= 1 ? Math.round(Number(budget)) : null;
+  const sel = selected ? String(selected).trim().slice(0, 60) : null;
+  const summary = sel
+    ? `상점 효율 · ${sel}`
+    : parsedBudget
+      ? `상점 효율 · ${catLabel} · ${parsedBudget.toLocaleString()} ${cur}`
+      : `상점 효율 · ${catLabel}`;
+  viewTag = {
+    nav: "efficiency",
+    mode: rankMode,
+    sub_tab: "shop",
+    shop_category: category,
+    ...(parsedBudget ? { shop_budget: parsedBudget } : {}),
+    shop_style: style || "expected",
+    ...(sel ? { selected: sel } : {}),
+    summary,
+    tagLabel: ">" + summary,
+  };
+  showViewTag();
+  if (NARROW.matches) document.querySelector(".side")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  send(text);
+  return true;
+}
+
 async function showDetail(name, rm = rankMode, { closePanels = true } = {}) {
   if (closePanels) showSquad(null); // 위에서 항목을 고르면 열려 있던 스쿼드는 접힌다
   const st = modeState[rm], f = FACES[rm];
@@ -2080,6 +2129,7 @@ const TOOL_STATUS = {
   escalate: () => "공개 웹에서 FC온라인 자료를 조사하고 있어요…",
   resolve_terms: () => "팀컬러·포지션 이름을 확인하고 있어요…",
   get_site_guide: () => "FCLM 사이트 안내를 확인하고 있어요…",
+  get_shop_efficiency: (a) => a.budget ? `${Number(a.budget).toLocaleString()} ${a.category === "mileage" ? "MP" : "FC"} 예산에 맞는 상점 조합을 계산하고 있어요…` : "상점 패키지 효율과 기대 BP를 계산하고 있어요…",
   list_available_data: () => "수집된 데이터 범위를 확인하고 있어요…",
   list_formations: (a) => `${tc(a)}포메이션 사용률을 세고 있어요…`,
   search_players: () => "데이터센터에서 조건에 맞는 선수를 찾고 있어요…",
@@ -2096,7 +2146,13 @@ const TOOL_STATUS = {
     ? `${a.nickname ? a.nickname + " " : ""}전적 화면을 열고 있어요…`
     : a.action === "open_distribution"
       ? "조건에 맞춰 랭커 분포 화면을 바꾸고 있어요…"
-      : "요청하신 화면을 열고 있어요…",
+      : a.action === "start_tour"
+        ? "둘러보기를 준비하고 있어요…"
+        : a.action === "open_account"
+          ? (a.sub_tab === "coach" ? "내 구단주명 설정을 열고 있어요…" : a.sub_tab === "prompt" ? "AI 맞춤 지침을 열고 있어요…" : "계정 창을 열고 있어요…")
+          : a.action === "open_nav" && a.sub_tab === "meta"
+            ? "오늘의 메타 탭을 열고 있어요…"
+            : "요청하신 화면을 열고 있어요…",
   analyze_playstyle: () => "최근 경기 기록을 모아 플레이스타일을 분석하고 있어요…",
   compare_players: () => "두 선수의 카드와 랭커 기록을 비교하고 있어요…",
   get_player_detail: (a) => `${a.player || a.name ? (a.player || a.name) + " " : ""}선수 기록을 살펴보고 있어요…`,
@@ -2717,6 +2773,7 @@ async function send(text) {
   let stopOrb = wait(), answer = "", shown = 0, frame = 0, answerId = null, squad = false, built = null, mine = null;
   const views = new Map();
   const uiActions = [];
+  let deferredModalAction = null;
   let comparison = null;
   const links = new Set(), reviewSources = new Set(); // 후기 출처는 작업 과정에서만 연다
   let expectedPanel = shownSquad;
@@ -2808,12 +2865,16 @@ async function send(text) {
         }
         if (ev.type === "ui_action") {
           const { type: _t, coach_data: _cd, ...cleanSpec } = ev;
-          const sig = JSON.stringify([cleanSpec.action, cleanSpec.mode, cleanSpec.nickname, cleanSpec.dist_mode, cleanSpec.sv_min, cleanSpec.sv_max, cleanSpec.selected, cleanSpec.highlight, cleanSpec.nav, cleanSpec.sub_tab]);
+          const sig = JSON.stringify([cleanSpec.action, cleanSpec.mode, cleanSpec.nickname, cleanSpec.dist_mode, cleanSpec.sv_min, cleanSpec.sv_max, cleanSpec.selected, cleanSpec.highlight, cleanSpec.nav, cleanSpec.sub_tab, cleanSpec.shop_category, cleanSpec.shop_budget, cleanSpec.shop_style, cleanSpec.shop_risk]);
           if (!uiActions.some((u) => u.sig === sig)) uiActions.push({ sig, spec: cleanSpec });
-          if (ev.auto_open && !NARROW.matches) {
-            const overlay = !!(built || mine || comparison || views.size);
-            applyUiAction(ev, { keepOverlay: overlay });
-            if (!overlay) requestAnimationFrame(() => alignToChat(ev)); // 질문이 연 왼쪽 패널의 위를 챗봇 칸 위와 맞춘다 (스쿼드 칸처럼)
+          const isModal = cleanSpec.action === "start_tour" || cleanSpec.action === "open_account";
+          if (ev.auto_open) {
+            if (isModal) deferredModalAction = cleanSpec;
+            else if (!NARROW.matches) {
+              const overlay = !!(built || mine || comparison || views.size);
+              applyUiAction(ev, { keepOverlay: overlay });
+              if (!overlay) requestAnimationFrame(() => alignToChat(ev)); // 질문이 연 왼쪽 패널의 위를 챗봇 칸 위와 맞춘다 (스쿼드 칸처럼)
+            }
           }
         }
         if (ev.type === "delta" && !answer && mine && shownSquad === mine) squadStatus("설명을 쓰고 있어요…", false);
@@ -2880,6 +2941,10 @@ async function send(text) {
         return btn;
       }));
     bubble.after(row);
+  }
+  if (deferredModalAction && !ctrl.signal.aborted) {
+    const modalAct = deferredModalAction;
+    setTimeout(() => applyUiAction(modalAct), 260);
   }
   if (choices && !ctrl.signal.aborted) bubble.after(choiceRow(choices));
   if (!ctrl.signal.aborted && answer && sessionsEnabled) {
@@ -3287,6 +3352,22 @@ $("msg").addEventListener("keydown", (ev) => { // Enter는 보내기 (한글 조
 });
 let tabFill = "";
 function setHint(text, fill = false) { $("msg").placeholder = text; tabFill = fill ? text : ""; }
+// 입력창의 글씨를 지우고 새 글씨를 한 글자씩 친다 (타자기). 다 치면 done. as: 회색 글씨(placeholder)로 칠지 진짜 글씨(value)로 칠지
+let typing = 0;
+function typeHint(text, done, as = "placeholder") {
+  clearTimeout(typing); // 앞 문장을 아직 치는 중이면 그만둔다
+  const msg = $("msg");
+  let shown = [...msg[as]], typed = 0;
+  tabFill = ""; // 치는 동안은 Tab으로 채우지 않는다
+  (function tick() {
+    if ($("log").childElementCount && !touring) return;
+    if (shown.length) { shown.pop(); msg[as] = shown.join(""); typing = setTimeout(tick, 18); return; }
+    msg[as] = [...text].slice(0, ++typed).join("");
+    updateSendButton();
+    if (typed < [...text].length) { typing = setTimeout(tick, 45); return; }
+    done();
+  })();
+}
 // @닉네임: 빈 입력창에 @를 치면 위에 작은 칸이 뜨고, 그 유저의 최근 경기 선발 11명을 불러와 다음 질문에 붙인다 (멘션처럼 그 질문 한 번)
 // #피드ID: 같은 칸으로 스쿼드메이커 피드의 선발 11명을 붙인다
 let teamMark = "@";
@@ -4111,11 +4192,9 @@ function command(text) {
     return note(traceOn ? "/trace 적용: 모델이 생각하는 과정을 보여 줘요." : "/trace 해제: 모델이 생각하는 과정을 더는 보여 주지 않아요.");
   }
   if (cmd === "/model" && !flags.length) return pickModel(); // 모델 선택창
-  if (cmd === "/help" && !flags.length) { // 가이드를 새 탭에 (Enter로 보낸 직후라 팝업 차단에 걸리지 않는다)
-    const tab = window.open("/guide", "_blank");
-    if (tab) { tab.opener = null; return note("/help: 가이드를 새 탭에서 열었어요."); }
-    note("/help: 새 탭이 막혀 열지 못했어요. ").append(el("a", { href: "/guide", target: "_blank", rel: "noopener", text: "가이드 열기" }));
-    return;
+  if ((cmd === "/help" || cmd === "/tour") && !flags.length) { // /tour는 처음 이름
+    note(`${cmd}: 둘러보기를 시작해요.`);
+    return launchTour();
   }
   invalidCommand();
 }
@@ -4206,23 +4285,13 @@ loadLines("/static/examples.txt").then((examples) => {
   // 인사 단어가 다 굴러가고(10초) 조금 뒤인 15초부터 9초마다 예시를 바꾼다. 두 번째는 @ 도움말 (Tab으로 채우지 않음). 첫 질문을 보내면 멈춘다
   // 바꿀 때는 지금 글씨를 지우고 새 글씨를 한 글자씩 친다 (타자기)
   // 창이 가려져 있는 동안은 건너뛴다: 브라우저가 숨은 탭의 타이머를 몰아 두었다가 돌아올 때 한꺼번에 돌려 예시가 수십 번 휙휙 바뀌었다
-  let turn = 0, typing = 0;
+  let turn = 0;
   const rotate = () => {
+    if (document.hidden || touring) return setTimeout(rotate, 9000); // 화면을 구경하는 동안은 tourChat이 쓴다
     if (!desktop || !pool.length || $("log").childElementCount) return;
-    if (document.hidden) return setTimeout(rotate, 9000);
-    clearTimeout(typing); // 앞 문장을 아직 치는 중이면 그만둔다
     const help = ++turn === 2 && chatGuides.find((line) => line.startsWith("@"));
-    const text = help || pickLine(pool), msg = $("msg");
-    let shown = [...msg.placeholder], typed = 0;
-    tabFill = ""; // 치는 동안은 Tab으로 채우지 않는다
-    const tick = () => {
-      if ($("log").childElementCount) return;
-      if (shown.length) { shown.pop(); msg.placeholder = shown.join(""); typing = setTimeout(tick, 18); return; }
-      msg.placeholder = [...text].slice(0, ++typed).join("");
-      if (typed < [...text].length) { typing = setTimeout(tick, 45); return; }
-      setHint(text, !help);
-    };
-    tick();
+    const text = help || pickLine(pool);
+    typeHint(text, () => setHint(text, !help));
     setTimeout(rotate, 9000);
   };
   setTimeout(rotate, 15000);
@@ -4385,7 +4454,7 @@ for (const [rm, f] of Object.entries(FACES)) {
 // --- 사이드바 네비게이션 + 왼쪽 칸 뷰 전환 (홈 / 전적검색 / 편의 기능 / 효율) ---
 const sharedDeps = {
   api, el, pct, toEok, plain, tile, pitch, photo, IMG, tcImg,
-  renderSparkline, attachRankerTeam, sendToSquadMaker, requestCoachCoaching, rankerMenu, TIER_SHORT,
+  renderSparkline, attachRankerTeam, sendToSquadMaker, requestCoachCoaching, askShopChat, rankerMenu, TIER_SHORT,
 };
 function getPanel(id) {
   if (mountedViews[id]) return mountedViews[id];
@@ -4463,6 +4532,8 @@ function loadSquadMaker() {
   });
 }
 let sidebar = null;
+const tourHash = location.hash.match(/^#tour(?:=([1-7]))?$/); // 가이드 홈의 "둘러보기"(#tour)나 카드(#tour=단계 번호)로 들어왔다 (tour.js)
+let touring = !!tourHash; // 도는 동안은 이용 통계·소식 말풍선을 쉰다
 let smExpandRaf = 0;
 function animateSquadMakerExpand(fromW, onDone) { // 끝나면 onDone (애니메이션이 없으면 바로)
   cancelAnimationFrame(smExpandRaf);
@@ -4512,7 +4583,7 @@ function setNavView(next, { skipOnShow = false, push = true } = {}) {
   const prevColW = prevNav !== "squad-maker" && next === "squad-maker" && !NARROW.matches
     ? document.querySelector("main .col")?.getBoundingClientRect().width || 0
     : 0;
-  if (next !== prevNav) {
+  if (next !== prevNav && !touring) {
     recordFeature(next);
     reportVisit(NAV_META[next].path, "");
   }
@@ -4550,8 +4621,86 @@ function setNavView(next, { skipOnShow = false, push = true } = {}) {
   // 폭이 늘어나는 동안엔 검색·렌더를 미뤄 프레임을 비운다 (끝난 뒤 실행)
   if (next === "squad-maker" && prevColW > 0) animateSquadMakerExpand(prevColW, show); else show();
 }
+// 화면 구경(tour.js)의 챗봇 시범: 서버에 묻지 않고 받아 둔 답을 보여준다. clear()가 붙인 말풍선을 떼고 쓰던 글을 돌려놓는다
+let tourKeep = null;
+const tourChat = {
+  start() {
+    clearTimeout(typing);
+    tourKeep ??= { draft: $("msg").value, hint: $("msg").placeholder, fill: tabFill, nodes: [], timer: 0, stopOrb: null };
+    $("msg").value = "";
+  },
+  ask({ q, a }) {
+    const keep = tourKeep, log = $("log"), question = el("div", { class: "msg me", text: q }), bubble = el("div");
+    $("msg").value = "";
+    $("msg").dispatchEvent(new Event("input"));
+    keep.nodes.push(question, bubble);
+    log.append(question, bubble);
+    pinQuestion(question, bubble);
+    keep.stopOrb = thinking(bubble);
+    let shown = 0;
+    keep.timer = setTimeout(function draw() {
+      if (!shown) { keep.stopOrb(); bubble.className = "msg bot arrive"; bubble.removeAttribute("title"); }
+      shown += Math.max(2, Math.ceil((a.length - shown) / 12));
+      renderMarkdown(bubble, a.slice(0, shown), new Set(), new Set());
+      fillPin();
+      if (shown < a.length) keep.timer = setTimeout(draw, 16);
+    }, 1000);
+  },
+  hints(lines, i = 0) { // 예시 질문을 쳤다 지웠다 한다
+    $("msg").placeholder = ""; // 다 지운 사이에 회색 글씨가 비치지 않게
+    typeHint(lines[i], () => { typing = setTimeout(() => tourChat.hints(lines, (i + 1) % lines.length), 1500); }, "value");
+  },
+  clear() {
+    if (!tourKeep) return;
+    const { draft, hint, fill, nodes, timer, stopOrb } = tourKeep;
+    tourKeep = null;
+    stopOrb?.();
+    clearTimeout(timer);
+    clearTimeout(typing);
+    if (nodes.length) { pinned = null; $("log").style.paddingBottom = ""; nodes.forEach((n) => n.remove()); }
+    $("msg").value = draft;
+    $("msg").dispatchEvent(new Event("input"));
+    $("msg").placeholder = hint; tabFill = fill;
+  },
+};
+function resetStats() { // 통계 칸을 처음 모습(공식경기 · 포메이션 분포)으로
+  if (metaTabOpen) setMetaTab(false);
+  if (rankMode !== "official" || modeState.official.mode !== "formation") showDistribution("official", "formation", null, null);
+}
+function launchTour(from = 0) {
+  if (touring && document.querySelector("dialog.tour[open]")) return;
+  touring = true;
+  for (const id of ["account-dialog", "acc-coach-dialog", "acc-prompt-dialog", "login-dialog", "model-dialog"]) {
+    const dlg = $(id);
+    if (dlg?.open) dlg.close();
+  }
+  showSquad(null);
+  showComparison(null);
+  setSessDrawer(false);
+  gooMenu.close();
+  if (activeNav !== "home") setNavView("home", { push: false });
+  resetStats();
+  Promise.all([import("/static/tour.js"), firstPaint]).then(([{ startTour }]) => startTour({
+    go: (view) => setNavView(view, { push: false }),
+    stats: resetStats,
+    sidebar,
+    goo: { open: () => gooMenu.open(), close: () => gooMenu.close() },
+    chat: tourChat,
+    record: (data) => getPanel("record").openCoachWithData(data),
+    demo: () => loadSquadMaker().then((v) => v.demo),
+    onEnd: () => { touring = false; },
+  }, from)).catch((err) => { touring = false; console.error("tour failed:", err); });
+}
 function applyUiAction(act, { fromClick = false, keepOverlay = false } = {}) {
   if (!act || !act.action) return;
+  if (act.action === "start_tour") {
+    launchTour();
+    return;
+  }
+  if (act.action === "open_account") {
+    openAccount({ focusCoach: act.sub_tab === "coach", focusPrompt: act.sub_tab === "prompt" });
+    return;
+  }
   if (act.action === "open_coach") {
     showSquad(null);
     showComparison(null);
@@ -4582,8 +4731,28 @@ function applyUiAction(act, { fromClick = false, keepOverlay = false } = {}) {
       showComparison(null);
     }
     setNavView(act.nav);
+    if (act.nav === "home") {
+      if (act.sub_tab === "meta") {
+        if (act.mode === "official" || act.mode === "manager") metaMode = act.mode;
+        setMetaTab(true);
+      } else if (metaTabOpen) {
+        setMetaTab(false);
+      }
+    }
     if (act.nav === "tools" && act.sub_tab) getPanel("tools").setTab(act.sub_tab);
-    if (act.nav === "efficiency" && act.sub_tab) getPanel("efficiency").setTab(act.sub_tab);
+    if (act.nav === "efficiency" && act.sub_tab) {
+      const panel = getPanel("efficiency");
+      if (act.sub_tab === "shop" && (act.shop_category || act.shop_budget || act.shop_style || act.shop_risk) && panel.setShopState) {
+        panel.setShopState({
+          category: act.shop_category,
+          budget: act.shop_budget,
+          style: act.shop_style,
+          risk: act.shop_risk,
+        });
+      } else {
+        panel.setTab(act.sub_tab);
+      }
+    }
   }
 }
 function openRecordFor(nickname, mode = rankMode) {
@@ -4640,7 +4809,7 @@ function markSquadMakerSeen() {
   document.querySelectorAll('[data-id="squad-maker"].has-new').forEach((b) => b.classList.remove("has-new"));
 }
 if (store("fclm-sm-seen") !== "1") document.querySelectorAll('.sb-it[data-id="squad-maker"], .mnav-btn[data-id="squad-maker"]').forEach((b) => b.classList.add("has-new"));
-const smNews = store("fclm-sm-news") !== "1";
+const smNews = !touring && store("fclm-sm-news") !== "1";
 let guideLater = store("fclm-guide-later") === "1";
 if (smNews) {
   store("fclm-sm-news", "1");
@@ -4688,8 +4857,14 @@ function showSquadNews() {
   bubble.addEventListener("pointerleave", folded);
 }
 
+if (touring) {
+  history.replaceState(history.state, "", location.pathname); // 새로고침하면 다시 시작하지 않게
+  touring = false;
+  launchTour(Number(tourHash[1]) || 0);
+}
+
 const guideBubble = document.querySelector(".guide-bubble");
-if (guideBubble && firstVisit) {
+if (guideBubble && firstVisit && !touring) {
   let dismissed = false;
   const hide = () => {
     if (dismissed) return;

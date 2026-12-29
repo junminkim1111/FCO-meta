@@ -31,7 +31,7 @@ import httpx
 from ..chatbot import research
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exception_handlers import http_exception_handler
-from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -49,6 +49,7 @@ from ..analytics import (
     query_shop_efficiency,
     ranker_benchmarks,
     ranker_profile,
+    recommend_shop_packages,
     search_cards_for_tools,
     search_rankers,
     tier_cutlines,
@@ -116,7 +117,8 @@ from ..crawler.shop import (
 log = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).parent / "static"
-GUIDE_TOPICS = ("screen", "ask", "team", "feed", "record", "squad", "etc", "data")  # /guide/<주제> → static/guide-<주제>.html
+GUIDE_TOPICS = ("data",)  # /guide/<주제> → static/guide-<주제>.html
+OLD_GUIDE_TOPICS = ("screen", "ask", "team", "feed", "record", "squad", "etc")  # 둘러보기로 바뀌어 없앤 페이지: 옛 주소는 가이드 홈으로
 SPA_PAGES: dict[str, dict[str, str]] = {
     "/record": {
         "title": "전적검색 | FCLM",
@@ -833,7 +835,7 @@ class FeatureUsage(BaseModel):
                    "home", "record", "tools", "efficiency", "squad-maker", "main_chat", "squad_chat",
                    "record_search", "record_result", "record_failed", "rank_detail", "squad_view", "comparison",
                    "team_attach", "feedback", "squad_ai_apply", "squad_export", "squad_edit", "player_search", "player_detail", "formation_change",
-                   "shop_search", "shop_product", "shop_external", "squad_chat_panel", "squad_search_panel",
+                   "shop_search", "shop_product", "shop_external", "shop_recommend", "shop_ask_chat", "squad_chat_panel", "squad_search_panel",
                    "training", "fee", "upgrade", "simulator", "special_open", "guide", "changelog", "send",
                    "record_ai_coaching", "meta_briefing_click",
                    "squad_screenshot", "squad_screenshot_ok", "squad_screenshot_fail", "squad_screenshot_pick"]
@@ -849,12 +851,12 @@ class Visit(BaseModel):
 SITE_FEATURES: dict[str, dict[str, Any]] = {
     "home": {
         "label": "홈 (랭커 분포)",
-        "summary": "공식경기·감독모드 상위 10,000명 랭커의 포메이션·팀컬러 사용률, 승률, 베스트11, 구단가치 범위별 통계를 확인합니다.",
-        "sub_tabs": {"formation": "포메이션 분포", "team": "팀컬러 분포"},
+        "summary": "공식경기·감독모드 상위 10,000명 랭커의 포메이션·팀컬러 사용률, 승률, 베스트11, 구단가치 범위별 통계와 오늘의 메타(3줄 브리핑·급상승 TOP 3·슈챔/챔스 커트라인·급등/급락 카드)를 확인합니다.",
+        "sub_tabs": {"formation": "포메이션 분포", "team": "팀컬러 분포", "meta": "오늘의 메타"},
     },
     "record": {
         "label": "전적검색",
-        "summary": "구단주 닉네임으로 공식경기·감독모드 티어(최고/현재), 30일 ELO 추이, 최근 15경기 득실점 경로·패스·최다 득점자·선발 스쿼드를 봅니다.",
+        "summary": "구단주 닉네임으로 공식경기·감독모드 티어(최고/현재), 30일 ELO 추이, 선발 스쿼드, 베스트·워스트 플레이어(세부 스탯 기여도), TOP 10,000 랭커 평균 대비 내 위치, 최근 15경기 박스스코어·득실점 경로를 봅니다.",
     },
     "tools": {
         "label": "편의 기능",
@@ -868,7 +870,7 @@ SITE_FEATURES: dict[str, dict[str, Any]] = {
     },
     "squad-maker": {
         "label": "스쿼드메이커",
-        "summary": "11명 선발 스쿼드를 직접 구성하고, 선수 검색·강화/급여 계산·스쿼드 AI 편집을 지원합니다.",
+        "summary": "18인 스쿼드 구성, 선수 검색·관심 선수/보관함 계정 동기화, PC 다중 선택, 가져오기(나의 스쿼드·구단주명·피드 ID·스크린샷), 6종 이미지 저장, 메인 챗봇 연동 및 스쿼드 AI 편집을 지원합니다.",
     },
 }
 
@@ -1111,6 +1113,9 @@ class ViewContext(BaseModel):
     selected: str | None = Field(default=None, max_length=60)
     coach: str | None = Field(default=None, max_length=40)
     sub_tab: str | None = Field(default=None, max_length=24)
+    shop_category: Literal["fc", "mileage", "special"] | None = None
+    shop_budget: int | None = Field(default=None, ge=1, le=10_000_000)
+    shop_style: Literal["expected", "stable", "gamble"] | None = None
     focus: ViewFocus | None = None
     summary: str | None = Field(default=None, max_length=160)
 
@@ -1242,7 +1247,7 @@ def create_app(
     live_cache = LiveCardCache(cache_file)
     conn = _open_readonly(db_path)
     lock = threading.Lock()  # sqlite 연결 하나를 스레드풀 요청이 나눠 쓴다
-    toolbox = Toolbox(conn)
+    toolbox = Toolbox(conn, shop_catalog_path=shop_cat, shop_prob_path=shop_prob)
     locked_tools = _LockedTools(toolbox, lock)
     rules = RuleBot(toolbox)
     answers = AnswerCache(db_path)
@@ -1378,6 +1383,21 @@ def create_app(
         if "admin" not in acct[1]:
             raise HTTPException(status_code=403, detail="관리자 계정이 아니에요.")
 
+    _SHOP_SYNC_PATHS = frozenset({"/api/admin/shop/status", "/api/admin/shop/sync", "/api/admin/shop/import-prob"})
+    _SHOP_SYNC_CORS_ORIGINS = frozenset({"https://iteminfo.nexon.com"})
+
+    def require_shop_sync_or_admin(request: Request) -> None:
+        """상점 동기화 전용 Bearer 토큰(SHOP_SYNC_TOKEN) 또는 기존 관리자 인증."""
+        expected = os.environ.get("SHOP_SYNC_TOKEN", "").strip()
+        auth = request.headers.get("authorization", "").strip()
+        if expected and auth.lower().startswith("bearer "):
+            provided = auth[7:].strip()
+            if provided and hmac.compare_digest(provided, expected):
+                return
+            if not beta.enabled:
+                raise HTTPException(status_code=401, detail="유효하지 않은 상점 동기화 토큰이에요.")
+        require_admin(request)
+
     def kid_for(request: Request) -> str | None:
         """Whose daily question count a question goes to: a member (member_id), else this visitor's daily trial id. Login off = None (per IP)."""
         if not beta.enabled:
@@ -1416,8 +1436,26 @@ def create_app(
 
     @app.middleware("http")
     async def revalidate(request, call_next):
+        is_shop_sync = request.url.path in _SHOP_SYNC_PATHS
+        origin = request.headers.get("origin", "")
+        if is_shop_sync and request.method == "OPTIONS":
+            if origin in _SHOP_SYNC_CORS_ORIGINS:
+                return Response(
+                    status_code=204,
+                    headers={
+                        "Access-Control-Allow-Origin": origin,
+                        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+                        "Access-Control-Allow-Headers": "Authorization, Content-Type",
+                        "Access-Control-Max-Age": "600",
+                        "Vary": "Origin",
+                    },
+                )
+            return Response(status_code=403)
         # 브라우저가 옛 화면을 저장해 두고 쓰지 않도록 매번 확인하게 한다 (바뀌지 않았으면 304로 가볍게)
         response = await call_next(request)
+        if is_shop_sync and origin in _SHOP_SYNC_CORS_ORIGINS:
+            response.headers["Access-Control-Allow-Origin"] = origin
+            response.headers["Vary"] = "Origin"
         response.headers.setdefault("Cache-Control", "no-cache")
         response.headers.setdefault("X-Frame-Options", "DENY")  # 다른 사이트가 iframe으로 끼워 넣지 못하게 (/admin 등)
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")  # https로만 (Cloudflare·Render 모두 https)
@@ -2518,6 +2556,34 @@ def create_app(
             ),
         )
 
+    @app.get("/api/efficiency/shop/recommend")
+    def api_shop_recommend(
+        budget: int = Query(ge=1, le=10_000_000),
+        category: Literal["fc", "mileage", "special"] = Query(default="fc"),
+        style: Literal["expected", "stable", "gamble"] = Query(default="expected"),
+    ) -> dict[str, Any]:
+        """보유 FC·마일리지 예산별 최적 패키지 조합 추천."""
+        mtime = shop_cat.stat().st_mtime_ns if shop_cat.exists() else None
+        prob_mtime = shop_prob.stat().st_mtime_ns if shop_prob.exists() else None
+        return cached_query(
+            "api_shop_recommend",
+            {
+                "budget": budget,
+                "category": category,
+                "style": style,
+                "mtime": mtime,
+                "prob_mtime": prob_mtime,
+            },
+            lambda: recommend_shop_packages(
+                conn,
+                budget,
+                category=category,
+                style=style,
+                catalog_path=shop_cat,
+                prob_path=shop_prob,
+            ),
+        )
+
     def session_for(session_id: str, pool: OrderedDict[str, _Session] | None = None) -> _Session:
         target = pool if pool is not None else sessions
         with lock:
@@ -3495,10 +3561,12 @@ def create_app(
     # --- 관리자: 답변 기록 (ADMIN_KEY가 없으면 없는 페이지, 5회 틀린 IP는 막힘) ---
     @app.get("/guide", include_in_schema=False)
     def guide_page() -> FileResponse:
-        return FileResponse(STATIC_DIR / "guide.html")  # 사용법 목록 (주제마다 움직이는 화면이 있는 개별 페이지로)
+        return FileResponse(STATIC_DIR / "guide.html")  # FCLM 소개와 둘러보기 버튼·카드
 
     @app.get("/guide/{topic}", include_in_schema=False)
-    def guide_topic(topic: str) -> FileResponse:
+    def guide_topic(topic: str) -> Response:
+        if topic in OLD_GUIDE_TOPICS:
+            return RedirectResponse("/guide", status_code=301)
         if topic not in GUIDE_TOPICS:
             raise HTTPException(status_code=404, detail="없는 가이드예요.")
         return FileResponse(STATIC_DIR / f"guide-{topic}.html")
@@ -3559,7 +3627,7 @@ def create_app(
 
     @app.get("/api/admin/shop/status", include_in_schema=False)
     def admin_shop_status(request: Request) -> dict[str, Any]:
-        require_admin(request)
+        require_shop_sync_or_admin(request)
         with shop_lock:
             cat_exists = shop_cat.exists()
             prob_exists = shop_prob.exists()
@@ -3586,7 +3654,7 @@ def create_app(
         force: bool = Query(default=False),
         skip_crawl: bool = Query(default=False),
     ) -> dict[str, Any]:
-        require_admin(request)
+        require_shop_sync_or_admin(request)
         with shop_lock:
             if not skip_crawl:
                 try:
@@ -3625,7 +3693,7 @@ def create_app(
     async def admin_shop_import_prob(
         request: Request,
     ) -> dict[str, Any]:
-        require_admin(request)
+        require_shop_sync_or_admin(request)
         body = await request.body()
         if len(body) > 10 * 1024 * 1024:
             raise HTTPException(status_code=413, detail="요청 본문이 10MB를 초과했어요.")
@@ -3635,6 +3703,18 @@ def create_app(
             raise HTTPException(status_code=400, detail=f"올바른 JSON이 아니에요: {exc}") from exc
         if not isinstance(payload, dict):
             raise HTTPException(status_code=400, detail="JSON 최상위 값은 객체여야 합니다.")
+        if payload.get("stopped_reason") not in (None, ""):
+            raise HTTPException(
+                status_code=400,
+                detail=f"추출이 중단된 데이터는 반영할 수 없어요 (stopped_reason={payload.get('stopped_reason')}).",
+            )
+        if payload.get("error"):
+            raise HTTPException(
+                status_code=400,
+                detail=f"오류가 포함된 데이터는 반영할 수 없어요 (error={payload.get('error')}).",
+            )
+        if "pages" in payload and not payload.get("pages") and not payload.get("items") and not payload.get("products"):
+            raise HTTPException(status_code=400, detail="추출된 확률 페이지(pages)가 비어 있어요.")
 
         def _apply_import() -> dict[str, Any]:
             with shop_lock:
@@ -3800,6 +3880,38 @@ class _SessionTools(_LockedTools):
         }
         if nav == "record" and not vc.get("coach") and self.fetch_rankers:
             info["rankers_preview"] = self.fetch_rankers(m)
+        if nav == "efficiency" and vc.get("sub_tab") == "shop":
+            shop_cat_val = vc.get("shop_category") if vc.get("shop_category") in ("fc", "mileage", "special") else "fc"
+            shop_style_val = vc.get("shop_style") if vc.get("shop_style") in ("expected", "stable", "gamble") else "expected"
+            shop_budget_val = vc.get("shop_budget")
+            sel_name = str(vc.get("selected") or "").strip()
+            try:
+                with self._db_lock():
+                    shop_payload = self.toolbox.get_shop_efficiency(
+                        category=shop_cat_val,
+                        budget=int(shop_budget_val) if shop_budget_val else None,
+                        style=shop_style_val,
+                    )
+                    if sel_name:
+                        full = query_shop_efficiency(
+                            self.toolbox.conn,
+                            category=shop_cat_val,
+                            per_currency=True,
+                            catalog_path=self.toolbox.shop_catalog_path,
+                            prob_path=self.toolbox.shop_prob_path,
+                        )
+                        match = next(
+                            (p for p in full.get("products") or [] if str(p.get("name") or "").startswith(sel_name)),
+                            None,
+                        ) or next(
+                            (p for p in full.get("products") or [] if sel_name in str(p.get("name") or "")),
+                            None,
+                        )
+                        if match:
+                            info["selected_product"] = match
+                info["shop"] = shop_payload
+            except (ToolError, ValueError):
+                pass
         return json.dumps(info, ensure_ascii=False), False
 
     def _control_panel(self, tool_input: dict[str, Any]) -> tuple[str, bool]:
@@ -3909,27 +4021,58 @@ class _SessionTools(_LockedTools):
             feat = SITE_FEATURES[nav]
             sub_label = (feat.get("sub_tabs") or {}).get(sub_tab) if sub_tab else None
             label = sub_label or feat["label"]
+            req_mode = tool_input.get("mode")
+            m = req_mode if req_mode in MODES else (vc.get("mode") if vc.get("mode") in MODES else "official")
             self.session.view_context = {
                 "nav": nav,
-                "mode": vc.get("mode") or "official",
+                "mode": m,
                 "sub_tab": sub_tab,
                 "summary": label,
             }
             self.session.last_panel_context = dict(self.session.view_context)
-            self.session.turn_ui_actions.append({
+            ui_act: dict[str, Any] = {
                 "action": "open_nav",
                 "auto_open": True,
                 "nav": nav,
                 "sub_tab": sub_tab,
                 "label": f"{label} 열기",
-            })
+            }
+            if nav == "home" and sub_tab == "meta":
+                ui_act["mode"] = m
+            self.session.turn_ui_actions.append(ui_act)
             return json.dumps({
                 "ok": True,
                 "nav": nav,
                 "sub_tab": sub_tab,
+                **({"mode": m} if nav == "home" and sub_tab == "meta" else {}),
                 "feature": feat,
                 "all_features": SITE_FEATURES,
             }, ensure_ascii=False), False
+
+        if action == "start_tour":
+            label = "둘러보기"
+            self.session.turn_ui_actions.append({
+                "action": "start_tour",
+                "auto_open": True,
+                "label": label,
+            })
+            return json.dumps({"ok": True, "action": "start_tour", "label": label}, ensure_ascii=False), False
+
+        if action == "open_account":
+            sub_tab = str(tool_input.get("sub_tab") or "").strip() or None
+            if sub_tab not in (None, "coach", "prompt"):
+                return json.dumps({"error": f"지원하지 않는 계정 설정 항목이에요: {sub_tab}"}, ensure_ascii=False), True
+            label = {
+                "coach": "내 구단주명 설정 열기",
+                "prompt": "AI 맞춤 지침 열기",
+            }.get(sub_tab, "계정 창 열기")
+            self.session.turn_ui_actions.append({
+                "action": "open_account",
+                "auto_open": True,
+                "sub_tab": sub_tab,
+                "label": label,
+            })
+            return json.dumps({"ok": True, "action": "open_account", "sub_tab": sub_tab, "label": label}, ensure_ascii=False), False
 
         return json.dumps({"error": f"지원하지 않는 control_panel action이에요: {action}"}, ensure_ascii=False), True
 
@@ -3968,6 +4111,43 @@ class _SessionTools(_LockedTools):
                 dm = "team" if group_by == "team_color" else "formation"
                 selected = rows[0].get("team_color" if dm == "team" else "formation")
                 label_target = "팀컬러 분포" if dm == "team" else "포메이션 분포"
+
+        if name == "get_shop_efficiency":
+            cat = tool_input.get("category") if tool_input.get("category") in ("fc", "mileage", "special") else "fc"
+            style = tool_input.get("style") if tool_input.get("style") in ("expected", "stable", "gamble") else "expected"
+            risk = tool_input.get("risk") if tool_input.get("risk") in ("stable", "balanced", "gamble") else None
+            raw_budget = tool_input.get("budget")
+            try:
+                budget = int(raw_budget) if raw_budget is not None and int(raw_budget) >= 1 else None
+            except (TypeError, ValueError):
+                budget = None
+            cat_label = {"fc": "FC 아이템", "mileage": "마일리지", "special": "스페셜 상점"}[cat]
+            cur = "MP" if cat == "mileage" else "FC"
+            self.session.last_panel_context = {
+                "nav": "efficiency",
+                "mode": "official",
+                "sub_tab": "shop",
+                "shop_category": cat,
+                **({"shop_budget": budget} if budget else {}),
+                "shop_style": style,
+                "summary": f"상점 효율 · {cat_label}",
+            }
+            label_parts = [f"상점 효율 · {cat_label}"]
+            if budget:
+                label_parts.append(f"{budget:,} {cur}")
+            ui_act: dict[str, Any] = {
+                "action": "open_nav",
+                "auto_open": True,
+                "nav": "efficiency",
+                "sub_tab": "shop",
+                "shop_category": cat,
+                **({"shop_budget": budget} if budget else {}),
+                "shop_style": style,
+                **({"shop_risk": risk} if risk else {}),
+                "label": " · ".join(label_parts) + " 보기",
+            }
+            self.session.turn_ui_actions.append(ui_act)
+            return
 
         if not dm:
             return
@@ -4021,7 +4201,7 @@ class _SessionTools(_LockedTools):
                 return json.dumps({"error": str(exc)}, ensure_ascii=False), True
             return json.dumps(result, ensure_ascii=False), False
         content, is_error = super().run(name, tool_input)
-        if not is_error and name in ("get_formation_overview", "get_team_color_overview", "list_formations", "query_rankers"):
+        if not is_error and name in ("get_formation_overview", "get_team_color_overview", "list_formations", "query_rankers", "get_shop_efficiency"):
             try:
                 parsed = json.loads(content)
             except json.JSONDecodeError:

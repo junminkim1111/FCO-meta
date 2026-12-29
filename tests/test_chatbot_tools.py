@@ -2331,7 +2331,9 @@ def test_get_site_guide_tool_and_dynamic_flags(toolbox, monkeypatch):  # noqa: F
 
     ov = run(toolbox, "get_site_guide", {"topic": "overview"})
     assert ov["overview"]["service"] == "FCLM (fclm.kr)"
-    assert len(ov["feature_directory"]) >= 12
+    assert "설정" in ov["overview"]["layout"]["sidebar_controls"]
+    assert ov["overview"]["tour_command"] == "/help"
+    assert len(ov["feature_directory"]) >= 15
     assert ov["data_and_contact"]["contact"]["email"] == "fclmdev@gmail.com"
     assert ov["pricing"]["beta"]["closed_beta_active"] is False
 
@@ -2342,6 +2344,8 @@ def test_get_site_guide_tool_and_dynamic_flags(toolbox, monkeypatch):  # noqa: F
     ft = run(toolbox, "get_site_guide", {"topic": "features"})["features"]
     ss = next(f for f in ft if f["id"] == "squad_screenshot")
     assert ss["access"] == "admin_only" and "유료" in ss["access_note"]
+    sm = next(f for f in ft if f["id"] == "squad_maker")
+    assert "로컬 보관함" not in sm["summary"] and all("로컬 보관함" not in line for line in sm["how_to"])
 
     fq = run(toolbox, "get_site_guide", {"topic": "faq"})
     assert fq["faq"] and any("스크린샷" in item["q"] for item in fq["faq"])
@@ -2356,6 +2360,15 @@ def test_get_site_guide_tool_and_dynamic_flags(toolbox, monkeypatch):  # noqa: F
         ("집중훈련 계산기", "training_calculator"),
         ("상점 효율", "shop_efficiency"),
         ("포스터", "squad_maker"),
+        ("투어", "site_tour"),
+        ("베스트 워스트", "record_search"),
+        ("박스스코어", "record_search"),
+        ("유저 후기 요약", "player_detail_modal"),
+        ("내 구단주명", "my_squad"),
+        ("오늘의 메타 커트라인", "meta_briefing"),
+        ("보관함 동기화", "squad_maker"),
+        ("다중 선택", "squad_maker"),
+        ("수묵화", "squad_maker"),
     ]:
         res = run(toolbox, "get_site_guide", {"query": q})
         assert expected_id in [f["id"] for f in res["matched_features"]], q

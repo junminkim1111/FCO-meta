@@ -21,10 +21,10 @@ function formatBpShort(val) {
 }
 
 export function mountEfficiencyView(container, deps) {
-  const { api, el, photo } = deps;
+  const { api, el, photo, askShopChat } = deps;
 
   const state = {
-    tab: "upgrade", // "upgrade" | "shop"
+    tab: "shop",    // "shop" | "upgrade"
     upgSub: "top",  // "top" | "sim"
     saleType: "pc", // "pc" | "home" | "use"
     topClass: true,
@@ -39,25 +39,40 @@ export function mountEfficiencyView(container, deps) {
     overrides: { material: null, current: null, success: null },
     shopCategory: "fc",
     shopQuery: "",
+    shopMetric: "expected",
+    shopPerCurrency: true,
+    shopRisk: "all",
+    shopHasSpecial: false,
+    shopBudget: 10_000,
+    shopBudgetByCat: { fc: 10_000, mileage: 100_000, special: 10_000 },
+    shopStyle: "expected",
+    shopProducts: [],
+    shopMeta: null,
+    shopRec: null,
+    shopRecIds: new Set(),
+    shopRecLoadedKey: null,
+    shopSelected: null,
+    shopListScrollY: 0,
     upgSeq: 0,
     shopSeq: 0,
+    shopRecSeq: 0,
   };
 
   const tabSeg = rubberSegment({
     ariaLabel: "효율 메뉴",
     value: state.tab,
-    items: [{ value: "upgrade", label: "강화 효율" }, { value: "shop", label: "상점 효율" }],
+    items: [{ value: "shop", label: "상점 효율" }, { value: "upgrade", label: "강화 효율" }],
     onChange: (v) => setTab(v),
   });
 
   const head = el("div", { class: "tools-head" },
     el("div", { class: "rec-title-wrap" },
       el("h2", { text: "효율 분석" }),
-      el("span", { class: "stat", text: "강화 기대값·회수율 · 상점 상품 분포" })),
+      el("span", { class: "stat", text: "상점 상품 분포 · 강화 기대값·회수율" })),
     tabSeg);
 
-  const upgPane = el("div", { class: "eff-pane" });
-  const shopPane = el("div", { class: "eff-pane", hidden: true });
+  const upgPane = el("div", { class: "eff-pane", hidden: true });
+  const shopPane = el("div", { class: "eff-pane" });
   container.replaceChildren(head, upgPane, shopPane);
 
   // =========================================================================
@@ -424,148 +439,596 @@ export function mountEfficiencyView(container, deps) {
   });
 
   // =========================================================================
-  // 2. 상점 효율 (기댓값 · 중간값 · 상위 10% · 하위 10%)
+  // 2. 상점 효율 (기댓값 · 중간값 · 상위 10% · 하위 10% · 예산별 추천 · 챗봇 연동)
   // =========================================================================
+  const RISK_LABELS = { stable: "안정형", balanced: "균형형", gamble: "도박형" };
+  const STYLE_LABELS = { expected: "평균 효율 최고", stable: "안정형 우선", gamble: "대박형 우선" };
+  const BUDGET_PRESETS = {
+    fc: [[10000, "1만"], [30000, "3만"], [50000, "5만"]],
+    mileage: [[10000, "1만"], [100000, "10만"], [200000, "20만"]],
+    special: [[10000, "1만"], [30000, "3만"], [50000, "5만"]],
+  };
+  const num = (v) => Math.round(Number(v) || 0).toLocaleString();
+  const curLabelOf = (cat = state.shopCategory) => (cat === "mileage" ? "MP" : "FC");
+  const isWonCurrency = (cur) => /^(krw|won|cash|원|캐시)$/i.test(String(cur || "").trim());
+  const formatPrice = (price, cur) => {
+    const p = Number(price || 0).toLocaleString();
+    return isWonCurrency(cur) ? `${p}원` : `${p} ${cur}`;
+  };
+  const effUnit = (cur) => (isWonCurrency(cur) ? "BP/won" : `BP/${cur}`);
+  const recKey = () => `${state.shopCategory}:${state.shopBudget}:${state.shopStyle}`;
+  const sortOptionValue = () => (state.shopPerCurrency ? `${state.shopMetric}_eff` : "expected_bp");
+  const shortDate = (iso) => (iso ? String(iso).slice(5, 10).replace("-", ".") : "");
+  const shortPeriod = (period) => {
+    if (!period) return "";
+    const parts = String(period).split("~");
+    if (parts.length === 2) {
+      const end = parts[1].trim().match(/(\d{2}\.\d{2})/);
+      if (end) return `~${end[1]}`;
+    }
+    return String(period).trim();
+  };
+
+  const shopListWrap = el("div", { class: "shop-list-wrap" });
+  const shopDetailWrap = el("div", { class: "shop-detail-page", hidden: true });
   const shopControls = el("div", { class: "shop-controls" });
+  const shopRecCard = el("details", { class: "shop-rec-card", ariaLabel: "예산별 추천 조합" });
+  const shopFilterBar = el("div", { class: "shop-filter-bar" });
   const shopList = el("div", { class: "shop-list" });
-  shopPane.replaceChildren(shopControls, shopList);
+  shopListWrap.replaceChildren(shopControls, shopRecCard, shopFilterBar, shopList);
+  shopPane.replaceChildren(shopListWrap, shopDetailWrap);
 
   function trackShop() {
     recordFeature(state.shopCategory + "_open");
   }
-  const catSeg = rubberSegment({
-    ariaLabel: "상점 분류",
-    value: state.shopCategory,
-    items: [{ value: "fc", label: "FC 아이템" }, { value: "mileage", label: "마일리지" }, { value: "special", label: "스페셜 상점" }],
-    onChange: (v) => { if (v !== state.shopCategory) { state.shopCategory = v; trackShop(); loadShop(); } },
+
+  const catSegSlot = el("div", { class: "shop-cat-slot" });
+  let catSeg = null;
+  let catSegHasSpecial = null;
+  function ensureCatSeg(hasSpecial) {
+    const showSpecial = Boolean(hasSpecial || state.shopCategory === "special");
+    if (catSeg && catSegHasSpecial === showSpecial) {
+      catSeg.set(state.shopCategory);
+      return;
+    }
+    catSegHasSpecial = showSpecial;
+    const items = [
+      { value: "fc", label: "FC 아이템" },
+      { value: "mileage", label: "마일리지" },
+      ...(showSpecial ? [{ value: "special", label: "스페셜 상점" }] : []),
+    ];
+    catSeg = rubberSegment({
+      ariaLabel: "상점 분류",
+      value: state.shopCategory,
+      items,
+      onChange: (v) => {
+        if (v === state.shopCategory) return;
+        closeShopProduct({ restoreScroll: false });
+        state.shopBudgetByCat[state.shopCategory] = state.shopBudget;
+        state.shopCategory = v;
+        state.shopBudget = state.shopBudgetByCat[v] ?? (v === "mileage" ? 100_000 : 10_000);
+        state.shopRisk = "all";
+        state.shopRecLoadedKey = null;
+        state.shopRec = null;
+        state.shopRecIds = new Set();
+        syncRecControls();
+        trackShop();
+        loadShop();
+        if (shopRecCard.open) loadShopRecommend();
+      },
+    });
+    catSegSlot.replaceChildren(catSeg);
+  }
+
+  // 정렬 선택칸은 한 번만 만든다
+  const sortSel = glideSelect({
+    ariaLabel: "상점 정렬 기준",
+    align: "right",
+    value: sortOptionValue(),
+    options: [
+      { value: "expected_eff", label: "평균 BP/재화 순" },
+      { value: "bottom10_eff", label: "안정순 (하위10%)" },
+      { value: "median_eff", label: "중간값 순" },
+      { value: "top10_eff", label: "대박순 (상위10%)" },
+      { value: "expected_bp", label: "총 기대 BP 순" },
+    ],
+    onChange: (v) => {
+      if (v === "expected_bp") {
+        state.shopMetric = "expected";
+        state.shopPerCurrency = false;
+      } else {
+        state.shopMetric = v.replace(/_eff$/, "");
+        state.shopPerCurrency = true;
+      }
+      loadShop();
+    },
   });
 
-  // 검색칸은 한 번만 만든다 (목록을 부를 때마다 새로 만들면 입력하던 글자와 포커스를 잃는다)
-  const shopSearchIn = el("input", {
-    type: "search", class: "rk-search", placeholder: "상품명 검색…", ariaLabel: "상품명 검색",
+  ensureCatSeg(false);
+  shopControls.replaceChildren(el("div", { class: "eff-filter-row" }, catSegSlot, sortSel));
+
+  // --- 슬림 예산 추천 바 (1줄 입력·성향 + 1줄 요약·챗봇 + 추천 칩) ---
+  const styleSeg = rubberSegment({
+    ariaLabel: "추천 성향",
+    value: state.shopStyle,
+    items: [
+      { value: "expected", label: "평균" },
+      { value: "stable", label: "안정" },
+      { value: "gamble", label: "대박" },
+    ],
+    onChange: (v) => {
+      if (v === state.shopStyle) return;
+      state.shopStyle = v;
+      loadShopRecommend();
+    },
   });
-  let shopTimer = 0;
-  shopSearchIn.addEventListener("input", () => {
-    clearTimeout(shopTimer);
-    shopTimer = setTimeout(() => { state.shopQuery = shopSearchIn.value.trim(); if (state.shopQuery) recordFeature("shop_search"); loadShop(); }, 250);
+
+  const budgetIn = el("input", {
+    type: "number",
+    min: "1",
+    max: "10000000",
+    step: "100",
+    class: "shop-budget-in",
+    value: String(state.shopBudget),
+    ariaLabel: "보유 재화 예산",
+    placeholder: "보유 FC 입력",
   });
-  shopControls.replaceChildren(
-    el("div", { class: "eff-filter-row" }, catSeg, el("span", { class: "stat", text: "평균 BP / 재화 1 높은 순" })),
-    shopSearchIn);
+  const budgetUnit = el("span", { class: "shop-budget-unit", text: curLabelOf() });
+  const presetWrap = el("div", { class: "shop-rec-presets", role: "group", ariaLabel: "예산 프리셋" });
+  const recBody = el("div", { class: "shop-rec-body" });
+
+  let recTimer = 0;
+  const commitBudget = (raw, { immediate = false } = {}) => {
+    const parsed = Math.round(Number(raw));
+    if (!Number.isFinite(parsed) || parsed < 1) return;
+    const clamped = Math.min(10_000_000, parsed);
+    state.shopBudget = clamped;
+    state.shopBudgetByCat[state.shopCategory] = clamped;
+    clearTimeout(recTimer);
+    if (immediate) {
+      recordFeature("shop_recommend");
+      loadShopRecommend();
+    } else {
+      recTimer = setTimeout(() => {
+        recordFeature("shop_recommend");
+        loadShopRecommend();
+      }, 280);
+    }
+  };
+  budgetIn.addEventListener("input", () => commitBudget(budgetIn.value));
+  budgetIn.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      commitBudget(budgetIn.value, { immediate: true });
+    }
+  });
+
+  function renderPresets() {
+    const cur = curLabelOf();
+    const list = BUDGET_PRESETS[state.shopCategory] || BUDGET_PRESETS.fc;
+    presetWrap.replaceChildren(...list.map(([val, lbl]) => {
+      const b = el("button", {
+        type: "button",
+        class: state.shopBudget === val ? "shop-preset on" : "shop-preset",
+        text: lbl,
+      });
+      b.addEventListener("click", () => {
+        state.shopBudget = val;
+        state.shopBudgetByCat[state.shopCategory] = val;
+        budgetIn.value = String(val);
+        renderPresets();
+        recordFeature("shop_recommend");
+        loadShopRecommend();
+      });
+      return b;
+    }));
+  }
+
+  const recHintEl = el("span", { class: "stat" });
+  const recSummaryEl = el("summary", { class: "shop-rec-toggle" },
+    el("span", { class: "shop-rec-toggle-text" },
+      el("strong", { text: "예산별 추천 조합" }),
+      recHintEl));
+
+  function syncRecControls() {
+    const cur = curLabelOf();
+    recHintEl.textContent = `보유 ${cur}별 최적 패키지 추천`;
+    budgetUnit.textContent = cur;
+    budgetIn.ariaLabel = `보유 ${cur} 예산`;
+    budgetIn.placeholder = `보유 ${cur} 입력`;
+    budgetIn.value = String(state.shopBudget);
+    styleSeg.set(state.shopStyle);
+    renderPresets();
+  }
+
+  const recPanel = el("div", { class: "shop-rec-panel" },
+    el("div", { class: "shop-rec-top" },
+      el("div", { class: "shop-rec-input-group" },
+        el("label", { class: "shop-budget-field" }, budgetIn, budgetUnit),
+        presetWrap),
+      styleSeg),
+    recBody);
+  shopRecCard.replaceChildren(recSummaryEl, recPanel);
+  shopRecCard.addEventListener("toggle", () => {
+    if (shopRecCard.open && state.shopRecLoadedKey !== recKey()) {
+      loadShopRecommend();
+    }
+  });
+  syncRecControls();
+
+  function closeShopProduct({ restoreScroll = true } = {}) {
+    if (!state.shopSelected && shopDetailWrap.hidden) return;
+    state.shopSelected = null;
+    shopDetailWrap.hidden = true;
+    shopListWrap.hidden = false;
+    if (restoreScroll) {
+      const y = state.shopListScrollY;
+      requestAnimationFrame(() => window.scrollTo({ top: y, behavior: "auto" }));
+    }
+  }
+
+  function openShopProduct(prod) {
+    if (!prod) return;
+    if (!shopListWrap.hidden) state.shopListScrollY = window.scrollY || 0;
+    state.shopSelected = prod;
+    shopListWrap.hidden = true;
+    shopDetailWrap.hidden = false;
+    renderShopDetail(prod);
+    recordFeature("shop_product");
+    const rect = container.getBoundingClientRect();
+    if (rect.top < 0) {
+      container.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
+    }
+  }
+
+  function focusProductRow(prodId) {
+    if (prodId == null) return;
+    const found = (state.shopProducts || []).find((p) => p.id != null && String(p.id) === String(prodId));
+    if (found) openShopProduct(found);
+  }
+
+  function renderShopRecommend(rec) {
+    state.shopRec = rec;
+    state.shopRecIds = new Set((rec?.picks || []).filter((pk) => pk.id != null).map((pk) => String(pk.id)));
+    renderPresets();
+    if (!rec || !rec.picks?.length) {
+      recBody.replaceChildren(el("p", { class: "stat shop-rec-empty", text: rec?.note || "추천 가능한 상품이 아직 없어요." }));
+      return;
+    }
+
+    const cur = rec.currency || curLabelOf();
+    const summaryText = el("div", { class: "shop-rec-nums" },
+      el("strong", { class: "v", text: `평균 ${formatBpShort(rec.expected_bp)} BP` }),
+      el("span", { class: "stat", text: `${num(rec.expected_eff)} ${effUnit(cur)} · ${formatPrice(rec.total_cost, cur)}` }),
+      rec.leftover > 0 ? el("span", { class: "shop-rec-left", text: `잔여 ${num(rec.leftover)}` }) : null);
+
+    const chatBtn = askShopChat
+      ? el("button", {
+          type: "button",
+          class: "shop-rec-chat-btn",
+          text: "챗봇에 물어보기",
+          onclick: () => askShopChat({
+            category: state.shopCategory,
+            budget: state.shopBudget,
+            style: state.shopStyle,
+            prompt: `${state.shopBudget.toLocaleString()} ${cur} 예산으로 ${STYLE_LABELS[state.shopStyle] || "평균 효율 최고"} 기준으로 상점 패키지 추천 이유랑 안정형/도박형 대안 비교해 줘.`,
+          }),
+        })
+      : null;
+
+    const summaryRow = el("div", { class: "shop-rec-summary" }, summaryText, chatBtn);
+
+    const picksWrap = el("div", { class: "shop-rec-picks" },
+      ...rec.picks.map((pk) => {
+        const chip = el("button", { type: "button", class: "shop-rec-pick" },
+          el("span", { class: "pk-name", text: `${pk.name} ×${pk.qty}` }),
+          el("span", { class: "pk-meta", text: formatPrice(pk.total_price, pk.currency) }));
+        chip.addEventListener("click", () => focusProductRow(pk.id));
+        return chip;
+      }));
+
+    recBody.replaceChildren(
+      ...[
+        summaryRow,
+        picksWrap,
+        rec.note ? el("p", { class: "stat shop-rec-note", text: rec.note }) : null,
+      ].filter(Boolean));
+  }
+
+  async function loadShopRecommend() {
+    const seq = ++state.shopRecSeq;
+    const budget = Math.max(1, Math.round(Number(state.shopBudget) || 1));
+    const reqKey = recKey();
+    recBody.replaceChildren(el("p", { class: "stat shop-rec-empty", text: "최적 조합을 계산하고 있어요…" }));
+    try {
+      const q = new URLSearchParams({
+        budget: String(budget),
+        category: state.shopCategory,
+        style: state.shopStyle,
+      });
+      const rec = await api("/api/efficiency/shop/recommend?" + q.toString());
+      if (seq !== state.shopRecSeq) return;
+      state.shopRecLoadedKey = reqKey;
+      renderShopRecommend(rec);
+    } catch (e) {
+      if (seq !== state.shopRecSeq) return;
+      recBody.replaceChildren(el("p", { class: "error shop-rec-empty", text: e.message }));
+    }
+  }
+
+  function renderShopFilterBar() {
+    const items = [
+      ["all", "전체"],
+      ["stable", "안정형"],
+      ["balanced", "균형형"],
+      ["gamble", "도박형"],
+    ];
+    const d = state.shopMeta;
+    const dateTxt = shortDate(d?.updated_at);
+    const metaRight = el("div", { class: "shop-meta-inline" },
+      dateTxt ? el("span", { class: "stat", text: `${dateTxt} 기준` }) : null,
+      d?.prob_url ? el("a", { class: "shop-meta-link", href: d.prob_url, target: "_blank", rel: "noopener noreferrer", text: "확률표 ↗" }) : null);
+
+    shopFilterBar.replaceChildren(
+      el("div", { class: "shop-risk-filters", role: "group", ariaLabel: "상품 유형 필터" },
+        ...items.map(([key, label]) => {
+          const b = el("button", {
+            type: "button",
+            class: state.shopRisk === key ? "eff-pill on" : "eff-pill",
+            text: label,
+          });
+          b.addEventListener("click", () => {
+            state.shopRisk = key;
+            renderShopList();
+          });
+          return b;
+        })),
+      metaRight);
+  }
+
+  function renderShopList() {
+    const d = state.shopMeta;
+    const allProds = state.shopProducts || [];
+    renderShopFilterBar();
+
+    if (!allProds.length) {
+      shopList.replaceChildren(el("div", { class: "shop-empty" },
+        el("strong", { text: "상점 데이터 동기화 대기 중" }),
+        el("p", { class: "stat", text: d?.note || "조건에 맞는 상품이 없어요." })));
+      return;
+    }
+
+    const prods = state.shopRisk === "all"
+      ? allProds
+      : allProds.filter((p) => p.risk === state.shopRisk);
+
+    if (!prods.length) {
+      shopList.replaceChildren(el("p", { class: "stat shop-rec-empty", text: `'${RISK_LABELS[state.shopRisk] || state.shopRisk}' 유형 상품이 없어요.` }));
+      return;
+    }
+
+    const rows = prods.map((p) => {
+      const cov = p.coverage || "exact";
+      const hasDist = (cov === "exact" || cov === "partial") && p.risk;
+      const statusPill = hasDist
+        ? el("span", { class: `shop-risk ${p.risk}`, text: RISK_LABELS[p.risk] || p.risk })
+        : el("span", { class: `shop-badge ${cov === "pending_prob" ? "pending" : "non-bp"}`, text: cov === "pending_prob" ? "확률 대기" : "비BP" });
+
+      const bpCell = hasDist
+        ? el("td", { class: "col-bp" }, el("strong", { class: "shop-main-val", text: formatBpShort(p.expected_bp) }))
+        : el("td", { class: "col-bp" }, el("span", { class: "shop-main-val muted", text: "-" }));
+
+      const effCell = hasDist
+        ? el("td", { class: "col-eff" },
+            el("div", { class: "shop-cell-eff" },
+              el("span", { class: "shop-eff-num", text: num(p.expected_eff) }),
+              el("span", { class: "shop-eff-unit", text: effUnit(p.currency) })))
+        : el("td", { class: "col-eff" }, el("span", { class: "shop-main-val muted", text: "-" }));
+
+      const tr = el("tr", {
+        class: `shop-row cov-${cov}`,
+        "data-product-id": p.id != null ? String(p.id) : "",
+        tabindex: "0",
+        role: "button",
+        ariaLabel: `${p.name} 상세 보기`,
+      },
+        el("td", { class: "col-item" },
+          el("div", { class: "shop-cell-item" },
+            p.image ? el("img", { src: p.image, alt: "", class: "shop-thumb", loading: "lazy", onerror() { this.remove(); } }) : null,
+            el("div", { class: "shop-name-inline" },
+              el("strong", { class: "shop-row-name", text: p.name }), " ",
+              statusPill,
+              el("span", { class: "shop-price-inline", text: formatPrice(p.price, p.currency) })))),
+        el("td", { class: "col-price", text: formatPrice(p.price, p.currency) }),
+        bpCell,
+        effCell);
+      tr.addEventListener("click", () => openShopProduct(p));
+      tr.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          openShopProduct(p);
+        }
+      });
+      return tr;
+    });
+
+    const table = el("table", { class: "shop-table" },
+      el("thead", {},
+        el("tr", {},
+          el("th", { scope: "col", class: "col-item", text: "상품" }),
+          el("th", { scope: "col", class: "col-price", text: "가격" }),
+          el("th", { scope: "col", class: "col-bp", text: "기댓값 (BP)" }),
+          el("th", { scope: "col", class: "col-eff", text: "효율" }))),
+      el("tbody", {}, ...rows));
+    shopList.replaceChildren(el("div", { class: "shop-table-wrap" }, table));
+  }
+
+  function renderShopDetail(p) {
+    const cov = p.coverage || "exact";
+    const hasDist = (cov === "exact" || cov === "partial") && p.risk;
+    const inRec = p.id != null && state.shopRecIds.has(String(p.id));
+    const probUrl = state.shopMeta?.prob_url || null;
+
+    const backBtn = el("button", { type: "button", class: "rec-back", text: "← 목록" });
+    backBtn.addEventListener("click", () => closeShopProduct());
+
+    const askBtn = askShopChat
+      ? el("button", {
+          type: "button",
+          class: "shop-rec-chat-btn",
+          text: "챗봇에 물어보기",
+          onclick: () => askShopChat({
+            category: state.shopCategory,
+            budget: state.shopBudget,
+            style: state.shopStyle,
+            selected: p.name.slice(0, 60),
+            prompt: `${p.name} (${formatPrice(p.price, p.currency)}) 기대 BP·효율이랑 안정형/도박형 성격, 살 만한지 분석해 줘.`,
+          }),
+        })
+      : null;
+
+    const topBar = el("div", { class: "shop-detail-top" }, backBtn, askBtn);
+
+    const metaParts = [formatPrice(p.price, p.currency)];
+    if (p.limit) metaParts.push(p.limit);
+    const sp = shortPeriod(p.period);
+    if (sp) metaParts.push(sp);
+
+    const heroHeadline = hasDist
+      ? el("div", { class: "shop-detail-headline" },
+          el("div", { class: "shop-detail-main-nums" },
+            el("strong", { class: "shop-detail-bp", text: `평균 ${formatBpShort(p.expected_bp)} BP` }),
+            el("span", { class: "shop-eff-val", text: `${num(p.expected_eff)} ${effUnit(p.currency)}` })),
+          el("div", { class: "shop-detail-type" },
+            el("span", { class: `shop-risk ${p.risk}`, text: RISK_LABELS[p.risk] || p.risk }),
+            p.floor_ratio != null ? el("span", { class: "stat", text: `하위10% = 평균의 ${Math.round(p.floor_ratio * 100)}%` }) : null))
+      : null;
+
+    const hero = el("section", { class: "shop-detail-hero" },
+      el("div", { class: "shop-detail-hero-head" },
+        p.image ? el("img", { src: p.image, alt: "", class: "shop-detail-thumb", onerror() { this.remove(); } }) : null,
+        el("div", { class: "shop-detail-title-wrap" },
+          el("div", { class: "shop-title-line" },
+            el("h3", { class: "shop-detail-title", text: p.name }),
+            inRec ? el("span", { class: "shop-in-rec", text: "추천" }) : null),
+          el("p", { class: "stat shop-detail-meta", text: metaParts.join(" · ") }))),
+      heroHeadline);
+
+    const pos = (v, mean) => `${Math.min(100, Math.max(0, (v / (2 * Math.max(1, mean))) * 100)).toFixed(1)}%`;
+    const distSection = hasDist
+      ? el("section", { class: "shop-detail-section" },
+          el("h4", { text: "기대 BP 분포" }),
+          el("div", {
+            class: "shop-bar",
+            role: "img",
+            ariaLabel: `하위 10% ${formatBpShort(p.bottom10_bp)} BP, 중간값 ${formatBpShort(p.median_bp)} BP, 평균 ${formatBpShort(p.expected_bp)} BP, 상위 10% ${formatBpShort(p.top10_bp)} BP`,
+          },
+            el("span", { class: `shop-bar-range ${p.risk}`, style: `left:${pos(Number(p.bottom10_bp), Number(p.expected_bp))};width:calc(${pos(Number(p.top10_bp), Number(p.expected_bp))} - ${pos(Number(p.bottom10_bp), Number(p.expected_bp))})` }),
+            el("span", { class: "shop-bar-mean", title: "평균" }),
+            el("span", { class: "shop-bar-median", style: `left:${pos(Number(p.median_bp), Number(p.expected_bp))}`, title: "중간값" })),
+          el("div", { class: "shop-detail-grid" },
+            ...[
+              ["하위 10%", p.bottom10_bp, p.bottom10_eff],
+              ["중간값", p.median_bp, p.median_eff],
+              ["평균", p.expected_bp, p.expected_eff],
+              ["상위 10%", p.top10_bp, p.top10_eff],
+            ].map(([label, bp, eff]) => el("div", { class: "shop-detail-cell" },
+              el("span", { class: "k", text: label }),
+              el("strong", { class: "v", text: `${formatBpShort(bp)} BP` }),
+              el("span", { class: "s", text: `${num(eff)} ${effUnit(p.currency)}` })))),
+          p.max_purchases && p.max_purchases > 1
+            ? el("p", {
+                class: "stat shop-max-note",
+                text: `최대 ${p.max_purchases}회 (${formatPrice(p.price * p.max_purchases, p.currency)}) 구매 시 평균 약 ${formatBpShort(p.expected_bp * p.max_purchases)} BP`,
+              })
+            : null)
+      : null;
+
+    const compStatusLabel = (c) => {
+      if (c.status === "exact") return c.total_expected;
+      if (c.status === "partial") return `${c.total_expected} (일부)`;
+      if (c.status === "no_price_data") return "시세 없음";
+      if (c.status === "non_bp") return "비BP";
+      return "확률 대기";
+    };
+
+    const compsList = p.components || [];
+    const compsSection = el("section", { class: "shop-detail-section" },
+      el("h4", { text: `구성품 (${compsList.length}종)` }),
+      compsList.length
+        ? el("div", { class: "shop-detail-comps" },
+            ...compsList.map((c) => {
+              const share = p.expected_bp > 0 && c.total_expected_bp > 0
+                ? `${Math.round((c.total_expected_bp / p.expected_bp) * 100)}%`
+                : null;
+              const subList = c.sub_items || [];
+              const subNode = subList.length >= 4
+                ? el("details", { class: "shop-sub-fold" },
+                    el("summary", { text: `세부 구성품 ${subList.length}종 보기` }),
+                    el("div", { class: "shop-sub-items" }, ...subList.map((si) => el("span", { text: `· ${si}` }))))
+                : subList.length
+                  ? el("div", { class: "shop-sub-items" }, ...subList.map((si) => el("span", { text: `· ${si}` })))
+                  : null;
+              return el("div", { class: "shop-detail-comp" },
+                el("div", { class: "shop-comp-row" },
+                  el("strong", { text: `${c.name} ×${c.qty}` }),
+                  el("div", { class: "shop-comp-right" },
+                    share ? el("span", { class: "shop-comp-share", text: share }) : null,
+                    el("span", { class: c.status === "exact" ? "stat" : "shop-comp-warn", text: compStatusLabel(c) }))),
+                c.qty > 1 && c.status === "exact"
+                  ? el("span", { class: "stat shop-comp-unit", text: `개당 ${c.unit_expected}` })
+                  : null,
+                subNode);
+            }))
+        : el("p", { class: "stat", text: "등록된 구성품 정보가 없어요." }));
+
+    const statusNote = cov === "partial"
+      ? ((p.unresolved_count || 0) === 0
+        ? "비BP 구성품은 BP 계산에서 제외됐어요."
+        : `확률표 미반영 구성품(${p.unresolved_count}종)을 제외한 수치예요.`)
+      : cov === "pending_prob"
+        ? "확률표 미반영으로 기대 BP를 계산할 수 없어요."
+        : cov === "non_bp"
+          ? "BP로 환산되지 않는 이벤트·시뮬레이션 재화 상품이에요."
+          : null;
+
+    const foot = el("div", { class: "shop-detail-foot" },
+      statusNote ? el("p", { class: "stat shop-detail-status", text: statusNote }) : null,
+      el("div", { class: "shop-links" },
+        p.url ? el("a", { href: p.url, onclick: () => recordFeature("shop_external"), target: "_blank", rel: "noopener noreferrer", text: "웹상점 ↗" }) : null,
+        probUrl ? el("a", { href: probUrl, target: "_blank", rel: "noopener noreferrer", text: "공식 확률표 ↗" }) : null));
+
+    shopDetailWrap.replaceChildren(...[topBar, hero, distSection, compsSection, foot].filter(Boolean));
+  }
 
   async function loadShop() {
-    catSeg.set(state.shopCategory);
+    ensureCatSeg(state.shopHasSpecial);
+    sortSel.value = sortOptionValue();
     const seq = ++state.shopSeq;
     shopList.replaceChildren(el("div", { class: "rec-loading" }, el("div", { class: "logo-loader", role: "status", ariaLabel: "불러오는 중" })));
     try {
-      const q = new URLSearchParams({ category: state.shopCategory }); // 기본 정렬 = 평균(expected) BP/재화
+      const q = new URLSearchParams({
+        category: state.shopCategory,
+        metric: state.shopMetric,
+        per_currency: String(state.shopPerCurrency),
+      });
       if (state.shopQuery) q.set("q", state.shopQuery);
       const d = await api("/api/efficiency/shop?" + q.toString());
       if (seq !== state.shopSeq) return;
-
-      const prods = d.products || [];
-      if (!prods.length) {
-        shopList.replaceChildren(el("div", { class: "shop-empty" },
-          el("strong", { text: "상점 상품·확률 데이터 동기화 대기 중" }),
-          el("p", { class: "stat", text: d.note || "조건에 맞는 상품이 없어요." }),
-          el("div", { class: "shop-empty-chips" },
-            el("span", { class: "match-chip", text: "기댓값 분포 엔진 준비 완료" }),
-            el("span", { class: "match-chip", text: "중간값 · 상위 10% · 하위 10% 정렬 지원" }),
-            d.prob_url ? el("a", { class: "match-chip shop-link-chip", href: d.prob_url, target: "_blank", rel: "noopener noreferrer", text: "넥슨 공식 확률표 ↗" }) : null)));
-        return;
-      }
-
-      const exactCount = (d.exact_count || 0) + (d.partial_count || 0);
-      const pendingCount = d.pending_count || 0;
-      const syncDate = d.updated_at ? String(d.updated_at).slice(0, 10) : "-";
-      const metaSummary = pendingCount === 0
-        ? `웹상점 동기화 ${syncDate} · 공식 확률 반영 ${exactCount}개`
-        : `웹상점 동기화 ${syncDate} · 계산 가능 ${exactCount}개 · 확률표 대기 ${pendingCount}개`;
-      const metaBar = el("div", { class: "shop-meta-bar" },
-        el("span", { class: "stat", text: metaSummary }),
-        d.prob_url ? el("a", { class: "shop-meta-link", href: d.prob_url, target: "_blank", rel: "noopener noreferrer", text: "넥슨 공식 확률표 ↗" }) : null);
-
-      const badgeFor = (cov, prod) => {
-        if (cov === "partial") {
-          const text = (prod?.unresolved_count || 0) === 0 ? "비BP 포함" : "일부 확률 반영";
-          return el("span", { class: "shop-badge partial", text });
+      state.shopHasSpecial = Boolean(d.has_special);
+      ensureCatSeg(state.shopHasSpecial);
+      state.shopMeta = d;
+      state.shopProducts = d.products || [];
+      renderShopList();
+      if (state.shopSelected) {
+        const refreshed = state.shopProducts.find((p) => p.id != null && String(p.id) === String(state.shopSelected.id));
+        if (refreshed) {
+          state.shopSelected = refreshed;
+          renderShopDetail(refreshed);
+        } else {
+          closeShopProduct({ restoreScroll: false });
         }
-        if (cov === "pending_prob") return el("span", { class: "shop-badge pending", text: "확률표 필요" });
-        if (cov === "non_bp") return el("span", { class: "shop-badge non-bp", text: "비BP 상품" });
-        return null;
-      };
-
-      const compStatusText = (c) => {
-        if (c.status === "exact") return c.total_expected;
-        if (c.status === "partial") return `${c.total_expected} (비BP 제외)`;
-        if (c.status === "no_price_data") return "시세 없음";
-        if (c.status === "non_bp") return "비BP";
-        return "확률표 필요";
-      };
-
-      const riskLabels = { stable: "안정형", balanced: "균형형", gamble: "도박형" };
-      // 막대: 0 ~ 평균의 2배. 평균은 늘 가운데라, 막대 모양만으로 상품끼리 분포를 비교할 수 있다.
-      const num = (v) => Math.round(v).toLocaleString();
-      const pos = (v, mean) => `${Math.min(100, Math.max(0, (v / (2 * mean)) * 100)).toFixed(1)}%`;
-      const distBar = (p) => {
-        const mean = Number(p.expected_eff);
-        const lo = Number(p.bottom10_eff), mid = Number(p.median_eff), hi = Number(p.top10_eff);
-        const per = `BP/${p.currency}`;
-        return el("div", { class: "shop-dist" },
-          el("span", { class: `shop-risk ${p.risk}`, text: riskLabels[p.risk] }),
-          el("div", { class: "shop-bar", role: "img",
-            ariaLabel: `하위 10% ${num(lo)}, 중간값 ${num(mid)}, 평균 ${num(mean)}, 상위 10% ${num(hi)} ${per}` },
-            el("span", { class: `shop-bar-range ${p.risk}`, style: `left:${pos(lo, mean)};width:calc(${pos(hi, mean)} - ${pos(lo, mean)})` }),
-            el("span", { class: "shop-bar-mean", title: "평균" }),
-            el("span", { class: "shop-bar-median", style: `left:${pos(mid, mean)}`, title: "중간값" })),
-          el("span", { class: "stat shop-dist-nums", text: `하위10% ${num(lo)} · 중간 ${num(mid)} · 상위10% ${num(hi)}` }));
-      };
-
-      const rows = prods.map((p, idx) => {
-        const cov = p.coverage || "exact";
-        const hasDist = (cov === "exact" || cov === "partial") && p.risk;
-        const middle = hasDist
-          ? distBar(p)
-          : el("span", { class: "stat", text: cov === "non_bp" ? "비BP 상품 (시뮬·이벤트 재화)" : "확률표가 없어 계산 못 함 · 구성품 보기 ▾" });
-        const valCol = hasDist
-          ? el("div", { class: "shop-val-col" },
-              el("strong", { class: "shop-main-val", text: num(Number(p.expected_eff)) }),
-              el("span", { class: "stat", text: `평균 BP/${p.currency}` }))
-          : el("div", { class: "shop-val-col" }, el("strong", { class: "shop-main-val muted", text: "-" }));
-
-        const subSummary = `${p.price.toLocaleString()} ${p.currency}` + (p.limit ? ` · ${p.limit}` : "");
-
-        const comps = (p.components || []).map((c) => el("div", { class: "shop-comp-block" },
-          el("div", { class: "shop-comp-row" },
-            el("span", { text: `${c.name} × ${c.qty}` }),
-            el("span", { class: c.status === "exact" ? "stat" : "shop-comp-warn", text: compStatusText(c) })),
-          c.sub_items?.length
-            ? el("div", { class: "shop-sub-items" }, ...c.sub_items.map((si) => el("span", { text: `· ${si}` })))
-            : null));
-
-        const links = (p.url || d.prob_url)
-          ? el("div", { class: "shop-links" },
-              p.url ? el("a", { href: p.url, onclick: () => recordFeature("shop_external"), target: "_blank", rel: "noopener noreferrer", text: "웹상점 보기 ↗" }) : null,
-              d.prob_url && cov !== "exact" && cov !== "non_bp"
-                ? el("a", { href: d.prob_url, target: "_blank", rel: "noopener noreferrer", text: "공식 확률 확인 ↗" })
-                : null)
-          : null;
-
-        return el("details", { class: `shop-row cov-${cov}`, ontoggle(e) { if (e.currentTarget.open) recordFeature("shop_product"); } },
-          el("summary", {},
-            el("span", { class: "rk-num", text: String(idx + 1) }),
-            el("div", { class: "shop-lead" },
-              p.image ? el("img", { src: p.image, alt: "", class: "shop-thumb", loading: "lazy", onerror() { this.remove(); } }) : null,
-              el("div", { class: "shop-name-wrap" },
-                el("div", { class: "shop-title-line" },
-                  el("strong", { text: p.name }),
-                  badgeFor(cov, p)),
-                el("span", { class: "stat", text: subSummary }))),
-            middle,
-            valCol),
-          (comps.length || links) ? el("div", { class: "shop-comp-list" }, ...comps, links) : null);
-      });
-      shopList.replaceChildren(metaBar, ...rows);
+      }
     } catch (e) {
       if (seq !== state.shopSeq) return;
       shopList.replaceChildren(el("p", { class: "error", text: e.message }));
@@ -581,11 +1044,68 @@ export function mountEfficiencyView(container, deps) {
     upgPane.hidden = state.tab !== "upgrade";
     shopPane.hidden = state.tab !== "shop";
     if (state.tab === "upgrade") {
+      closeShopProduct({ restoreScroll: false });
       renderFeeBar();
       setUpgSub(state.upgSub);
     } else {
+      syncRecControls();
       loadShop();
+      if (shopRecCard.open) loadShopRecommend();
     }
+  }
+
+  function setShopState({ category, budget, style, risk } = {}) {
+    if (category && ["fc", "mileage", "special"].includes(category)) {
+      if (category !== state.shopCategory) {
+        state.shopBudgetByCat[state.shopCategory] = state.shopBudget;
+        state.shopCategory = category;
+        state.shopRecLoadedKey = null;
+        state.shopRec = null;
+        state.shopRecIds = new Set();
+        if (budget == null) {
+          state.shopBudget = state.shopBudgetByCat[category] ?? (category === "mileage" ? 100_000 : 10_000);
+        }
+      }
+    }
+    if (budget != null && Number.isFinite(Number(budget)) && Number(budget) >= 1) {
+      state.shopBudget = Math.min(10_000_000, Math.round(Number(budget)));
+      state.shopBudgetByCat[state.shopCategory] = state.shopBudget;
+      state.shopRecLoadedKey = null;
+      shopRecCard.open = true;
+    }
+    if (style && ["expected", "stable", "gamble"].includes(style)) {
+      state.shopStyle = style;
+      state.shopMetric = style === "stable" ? "bottom10" : style === "gamble" ? "top10" : "expected";
+      state.shopPerCurrency = true;
+      state.shopRecLoadedKey = null;
+    }
+    if (risk && ["all", "stable", "balanced", "gamble"].includes(risk)) {
+      state.shopRisk = risk;
+    }
+    state.tab = "shop";
+    tabSeg.set("shop");
+    upgPane.hidden = true;
+    shopPane.hidden = false;
+    closeShopProduct({ restoreScroll: false });
+    initialized = true;
+    ensureCatSeg(state.shopHasSpecial);
+    syncRecControls();
+    trackShop();
+    loadShop();
+    if (shopRecCard.open) loadShopRecommend();
+  }
+
+  function getViewContext() {
+    if (state.tab === "shop") {
+      return {
+        sub_tab: "shop",
+        shop_category: state.shopCategory,
+        shop_budget: state.shopBudget,
+        shop_style: state.shopStyle,
+        ...(state.shopSelected ? { selected: String(state.shopSelected.name || "").slice(0, 60) } : {}),
+      };
+    }
+    return { sub_tab: "upgrade" };
   }
 
   renderFeeBar();
@@ -601,5 +1121,7 @@ export function mountEfficiencyView(container, deps) {
       if (state.tab === "shop") trackShop(); else recordFeature(state.upgSub === "sim" ? "simulator" : "upgrade");
     },
     setTab,
+    setShopState,
+    getViewContext,
   };
 }

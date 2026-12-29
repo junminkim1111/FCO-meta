@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>가이드 | FCLM</title>
-<meta name="description" content="FCLM 사용법: 랭커 통계 보기, 챗봇에 질문하기, @구단주명·#스쿼드 피드 ID, 전적검색, 스쿼드메이커, 효율·계산기">
+<title>FCLM 가이드</title>
+<meta name="description" content="FC온라인 랭커 1만 명의 선수·포메이션·전적을 매일 모아 보여 주는 FCLM. 통계, AI 챗봇, 스쿼드메이커, 전적검색을 실제 화면으로 둘러보세요.">
 <link rel="canonical" href="https://fclm.kr/guide">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="FCLM">
-<meta property="og:title" content="가이드 | FCLM">
-<meta property="og:description" content="FCLM 사용법: 랭커 통계 보기, 챗봇에 질문하기, @구단주명·#스쿼드 피드 ID, 전적검색, 스쿼드메이커, 효율·계산기">
+<meta property="og:title" content="FCLM 가이드">
+<meta property="og:description" content="FC온라인 랭커 1만 명의 선수·포메이션·전적을 매일 모아 보여 주는 FCLM. 통계, AI 챗봇, 스쿼드메이커, 전적검색을 실제 화면으로 둘러보세요.">
 <meta property="og:url" content="https://fclm.kr/guide">
 <meta property="og:image" content="https://fclm.kr/static/og.png">
 <meta name="twitter:card" content="summary_large_image">
@@ -22,64 +22,180 @@
 <link rel="stylesheet" href="/static/guide.css">
 <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-1315876984941536"
      crossorigin="anonymous"></script>
+<style>
+  /* 가이드 홈: 소개 한 덩어리 + 아래 선 밑에 반쯤 숨은 카드. 카드에 올리면 올라오고, 누르면 둘러보기의 그 단계로 간다 */
+  body { min-height: 0; }
+  .gh { --h: 336px; --low: 150px; position: relative; display: flex; flex-direction: column; min-height: max(100svh, 640px); padding: 0; overflow: clip; border-bottom: 1px solid var(--line-strong); isolation: isolate; }
+  .gh ~ .foot { padding-top: 72px; }
+  #gh-dither { position: absolute; inset: 0; z-index: -1; width: 100%; height: calc(100% - var(--low)); image-rendering: pixelated; opacity: .5;
+    mask: radial-gradient(ellipse 34% 36% at 50% 50%, rgba(0, 0, 0, .3) 45%, #000), linear-gradient(#000 68%, transparent); mask-composite: intersect; } /* 글자 뒤는 옅게, 아래는 카드 쪽으로 사라지게 */
+  .gh-bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; width: 100%; max-width: 1288px; margin: 0 auto; padding: 20px 16px; }
+  .gh-bar .g-logo { margin: 0; padding: 4px; }
+  .gh-bar nav { display: flex; gap: 4px; }
+  .gh-bar nav a { padding: 8px 12px; border-radius: 8px; color: var(--muted); font-size: 14px; text-decoration: none; }
+  .gh-bar nav a:hover { color: var(--text); background: var(--panel-strong); }
+  .gh-copy { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 0 16px 24px; text-align: center; }
+  .gh-copy h1 { margin: 0; font-size: clamp(34px, min(4.7vw, 8vh), 116px); font-weight: 700; line-height: 1.2; letter-spacing: -.035em; }
+  .gh-copy p { margin: clamp(14px, 2.2vh, 30px) 0 clamp(32px, min(5.8vh, 10vw), 76px); color: #a3a3ad; font-size: clamp(15.5px, 1.35vw, 24px); line-height: 1.55; text-wrap: balance; }
+  .gh-start { display: inline-flex; align-items: center; min-height: 52px; padding: 0 32px; border-radius: 12px; background: #fff; color: #16161a; font-size: 17px; font-weight: 700; text-decoration: none; transition: background .15s, transform .15s; }
+  .gh-start:hover { background: #dfe1e8; } .gh-start:active { transform: scale(.98); }
+  .gh-btns { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; }
+  .gh-go { background: #000; color: #fff; } .gh-go:hover { background: #1e1f25; }
+  .gh a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+  /* 첫 화면은 왼쪽에서 오른쪽으로 공격하는 경기장(바탕은 로그인 창과 같은 dither.js), 제목은 센터서클 자리. 양옆에 랭커 베스트 11이 제자리에 선다 (guide.js가 채운다) */
+  .gh-field { --s: clamp(54px, min(5.2vw, 8.6vh), 112px); position: absolute; inset: 72px 0 var(--low); pointer-events: none; }
+  .gh-field ul { margin: 0; padding: 0; list-style: none; }
+  .gh-field li { position: absolute; left: var(--x); top: var(--y); display: flex; flex-direction: column; align-items: center; width: 0; margin: calc(var(--s) * -.6) 0 0; }
+  .gh-field img { width: var(--s); height: var(--s); object-fit: contain; }
+  .gh-field em { display: flex; align-items: center; gap: 5px; margin-top: calc(var(--s) * -.07); padding: 0 8px 0 6px; border-radius: 6px; background: #1d1e26; box-shadow: 0 0 0 1px rgba(255, 255, 255, .12); color: #ededef; font-size: clamp(12px, .92vw, 16px); font-style: normal; font-weight: 600; line-height: 1.75; white-space: nowrap; }
+  .gh-field em img { width: auto; height: 1.05em; }
+  /* 골키퍼, 오른쪽·왼쪽 순서의 수비 넷, 수비형 미드필더 둘, 측면 둘, 공격수 둘 */
+  .gh-field li:nth-child(1) { --x: 9.4%; --y: 48%; }
+  .gh-field li:nth-child(2) { --x: 19.5%; --y: 79%; } .gh-field li:nth-child(3) { --x: 17%; --y: 56%; } .gh-field li:nth-child(4) { --x: 17%; --y: 33%; } .gh-field li:nth-child(5) { --x: 19.5%; --y: 11%; }
+  .gh-field li:nth-child(6) { --x: 78%; --y: 62%; } .gh-field li:nth-child(7) { --x: 78%; --y: 35%; } .gh-field li:nth-child(8) { --x: 83%; --y: 82%; } .gh-field li:nth-child(9) { --x: 83%; --y: 10%; }
+  .gh-field li:nth-child(10) { --x: 90%; --y: 62%; } .gh-field li:nth-child(11) { --x: 90%; --y: 35%; }
+
+  .gh-cards { position: relative; z-index: 1; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px; align-items: end; width: 100%; max-width: 1288px; height: 220px; margin: 0 auto; padding: 0 16px; list-style: none; }
+  .gh-cards > li { position: relative; height: var(--rest); margin: 0; }
+
+  .gc { position: relative; display: flex; flex-direction: column; height: calc(var(--h) + 28px); padding: 20px 18px 28px; border-radius: 22px; overflow: hidden; color: var(--ink); background: var(--paper);
+        font-size: 13px; line-height: 1.45; text-decoration: none; transition: transform .5s var(--ease-out); }
+  @media (hover: hover) and (min-width: 1181px) { .gh-cards > li:is(:hover, :focus-within) .gc { transform: translateY(-96px); } }
+  .gc > b { font: 700 20px/1.3 var(--font-display); letter-spacing: -.02em; }
+  .gc > b + small { margin-bottom: 14px; font-size: 13px; opacity: .72; }
+  .gc :is(em, i) { font-style: normal; }
+
+  .gc-stats { --paper: #c3e4fb; --ink: #17164a; }
+  .gc-top { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 16px; font-weight: 700; font-size: 15px; }
+  .gc-top strong { font: 700 46px/1 var(--font-display); letter-spacing: -.04em; } .gc-top strong i { margin-left: 2px; font-size: 20px; }
+  .gc-bars { display: grid; gap: 11px; }
+  .gc-bars span { display: grid; grid-template-columns: 62px 1fr 40px; align-items: center; gap: 6px; }
+  .gc-bars em { font-size: 12.5px; font-weight: 600; white-space: nowrap; } .gc-bars small { text-align: right; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+  .gc-bars i { height: 14px; border-radius: 7px; background: linear-gradient(#17164a 0 0) 0 / calc(var(--v) * 100%) 100% no-repeat rgba(23, 22, 74, .13); }
+
+  .gc-chat { --paper: #2b2c35; --ink: #f0f0f3; }
+  .gc-who { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; } .gc-who b { display: block; font: 700 20px/1.3 var(--font-display); letter-spacing: -.02em; } .gc-who small { font-size: 13px; opacity: .72; }
+  #gh-bot { flex: none; width: 38px; height: 38px; } #gh-bot .eyt { display: block; width: 38px; height: 38px; padding: 0; border: 0; background: none; }
+  .gc-me, .gc-ai { width: fit-content; max-width: 92%; padding: 9px 13px; border-radius: 15px; font-size: 13.5px; }
+  .gc-me { align-self: flex-end; margin-bottom: 8px; border-bottom-right-radius: 5px; background: #eceae4; color: #17171a; font-weight: 500; }
+  .gc-ai { border-bottom-left-radius: 5px; background: #3b3c47; } .gc-ai i { white-space: nowrap; }
+  .gc-in { display: flex; align-items: center; justify-content: space-between; margin-top: auto; padding: 6px 6px 6px 14px; border-radius: 14px; background: #1c1d23; color: #a5a5b0; }
+  .gc-in i { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 9px; background: #f0f0f3; color: #17171a; font-weight: 700; }
+
+  .gc-squad { --paper: repeating-linear-gradient(#1f6b3d 0 44px, #1b6137 44px 88px); --ink: #fff; }
+  .gc-squad > b + small { opacity: .85; margin-bottom: 10px; }
+  .gc-pitch { position: relative; flex: 1; margin: 0 -8px; }
+  .gc-pitch span { position: absolute; display: flex; flex-direction: column; align-items: center; width: 56px; margin-left: -28px; }
+  .gc-pitch img { width: 38px; height: 38px; object-fit: contain; }
+  .gc-pitch em { margin-top: -3px; padding: 0 5px; border-radius: 4px; background: rgba(8, 28, 16, .82); font-size: 11px; font-weight: 600; line-height: 16px; white-space: nowrap; }
+
+  .gc-record { --paper: #f8f6f0; --ink: #1b1b1f; }
+  .gc-find { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; padding: 9px 12px; border: 1px solid #d8d4c8; border-radius: 11px; background: #fff; font-size: 14px; font-weight: 600; } .gc-find small { font-size: 12px; font-weight: 500; color: #6d6a60; }
+  .gc-tier { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; } .gc-tier strong { display: block; font: 700 17px/1.3 var(--font-display); } .gc-tier small { font-size: 13px; color: #57544b; }
+  .gc-rate { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 8px; color: #57544b; } .gc-rate strong { color: var(--ink); font: 700 24px/1 var(--font-display); }
+  .gc-form { display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px; } .gc-form i { height: 27px; border-radius: 7px; color: #fff; font-size: 12.5px; font-weight: 700; line-height: 27px; text-align: center; }
+  .gc-form .w { background: #2b74cf; } .gc-form .d { background: #716e66; } .gc-form .l { background: #cd4646; }
+
+  .gc-tools { --paper: #fbeea9; --ink: #2b2508; }
+  .gc-lcd { margin-bottom: 10px; padding: 14px; border-radius: 14px; background: #29271c; color: #fff; } .gc-lcd small { color: #cfcbb8; font-size: 12.5px; } .gc-lcd strong { display: block; margin-top: 2px; font: 700 27px/1.2 var(--font-display); letter-spacing: -.03em; white-space: nowrap; }
+  .gc-chips { display: flex; gap: 6px; margin-bottom: 16px; } .gc-chips i { padding: 4px 10px; border-radius: 8px; border: 1px solid rgba(43, 37, 8, .3); font-size: 12.5px; font-weight: 600; } .gc-chips .on { border-color: transparent; background: #2b2508; color: #fbeea9; }
+  .gc-rank { margin-bottom: 6px; font-weight: 700; } .gc-row { display: flex; justify-content: space-between; padding: 6px 0; border-top: 1px solid rgba(43, 37, 8, .16); } .gc-row em { font-weight: 700; font-variant-numeric: tabular-nums; }
+
+  @media (prefers-reduced-motion: no-preference) { .gh-field li { animation: gc-up .5s var(--ease-out) calc(sibling-index() * 50ms) backwards; } }
+  @media (prefers-reduced-motion: no-preference) { /* 카드가 올라오면서 안의 내용이 한 번 움직인다 */
+    .gh-cards > li:hover .gc-bars i { animation: gc-fill .8s var(--ease-out) backwards; }
+    .gh-cards > li:hover .gc-me { animation: gc-up .4s var(--ease-out) .1s backwards; } .gh-cards > li:hover .gc-ai { animation: gc-up .4s var(--ease-out) .45s backwards; }
+    .gh-cards > li:hover .gc-pitch span { animation: gc-up .4s var(--ease-out) calc(var(--n) * 35ms) backwards; }
+    .gh-cards > li:hover .gc-form i { animation: gc-up .35s var(--ease-out) calc(sibling-index() * 35ms) backwards; }
+    .gh-cards > li:hover .gc-lcd strong { animation: gc-up .4s var(--ease-out) .15s backwards; }
+  }
+  @media (prefers-reduced-motion: reduce) { .gc { transition: none; } }
+  @keyframes gc-fill { from { background-size: 0 100%, auto; } }
+  @keyframes gc-up { from { opacity: 0; transform: translateY(10px); } }
+
+  /* 손가락으로 쓰는 화면은 올려 볼 수 없으니 처음부터 다 보인다 */
+  @media (hover: none), (max-width: 1180px) { .gh { --low: 330px; } .gh-cards { height: var(--h); } .gh-cards > li { height: var(--h); } }
+  /* 다섯 장이 다 못 들어가는 폭은 옆으로 밀어서 본다 */
+  @media (max-width: 1180px) {
+    .gh-cards { display: flex; gap: 12px; overflow: auto clip; scroll-snap-type: x proximity; scroll-padding: 16px; scrollbar-width: none; }
+    .gh-cards > li { flex: 0 0 240px; scroll-snap-align: start; }
+    .gh-copy { padding-block: 24px 40px; }
+  }
+  /* 양옆 자리가 없는 폭은 앞쪽 선수들만 제목 위에 한 줄로 */
+  @media (max-width: 1180px) {
+    .gh-field { --s: clamp(60px, 9vw, 80px); position: static; }
+    .gh-field ul { display: flex; justify-content: center; gap: 24px; margin-bottom: 16px; } .gh-field li { position: static; width: auto; margin: 0; } .gh-field li:nth-child(-n+5) { display: none; }
+  }
+  @media (min-width: 641px) and (max-width: 1180px) { .gh-copy h1 { font-size: min(7vw, 9.5vh); } .gh-copy p { font-size: 18px; } }
+  @media (min-width: 641px) and (max-width: 1180px) and (min-height: 1000px) { .gh-field { --s: 96px; } .gh-cards { zoom: 1.3; } }
+  @media (max-width: 640px) { .gh-field ul { gap: 14px; } .gh-field li:nth-child(-n+7) { display: none; } }
+  /* 큰 모니터에서는 카드도 같이 커진다 */
+  @media (min-width: 1700px) and (min-height: 940px) { .gh-bar { max-width: 1610px; } .gh-cards { zoom: 1.25; } .gh { --low: 188px; } .gh-start { font-size: 20px; min-height: 60px; padding: 0 38px; } }
+  @media (min-width: 2300px) and (min-height: 1200px) { .gh-bar { max-width: 2060px; } .gh-cards { zoom: 1.6; } .gh { --low: 240px; } .gh-start { font-size: 24px; min-height: 72px; padding: 0 46px; } }
+  @media (max-width: 480px) { .gh-start { padding: 0 24px; } .gh-bar { padding: 14px 16px; } .gh-bar .g-logo img { height: 22px; } .gh-bar nav { margin-right: -10px; } .gh-bar nav a { padding: 8px 10px; font-size: 13px; } }
+</style>
 <link rel="stylesheet" href="/static/light-theme.css">
 </head>
 <body>
-<div class="g-layout">
-  <aside class="g-side"><div class="g-side-in">
+<main class="gh">
+  <canvas id="gh-dither" aria-hidden="true"></canvas>
+  <header class="gh-bar">
     <a class="g-logo" href="/" aria-label="FCLM 홈으로"><img src="/static/fclm-logo.png" alt="" width="132" height="28"></a>
-  <nav class="g-ruler" aria-label="가이드 목차">
-    <div class="g-grp on">
-      <a class="g-head" href="/guide" aria-current="page">가이드</a>
-      <a href="/guide/screen">화면 둘러보기</a>
-      <a href="/guide/ask">질문하기</a>
-      <a href="/guide/team">@구단주명</a>
-      <a href="/guide/feed">#스쿼드 피드 ID</a>
-      <a href="/guide/record">전적검색</a>
-      <a href="/guide/squad">스쿼드메이커</a>
-      <a href="/guide/etc">기타 (효율·계산기)</a>
-    </div>
-    <div class="g-grp">
-      <a class="g-head" href="/changelog">업데이트 내역</a>
-      <a href="/changelog#2026-12-27">V2.3.0 <small>12-27</small></a>
-      <a href="/changelog#2026-12-24">V2.2.1 <small>12-24</small></a>
-      <a href="/changelog#2026-12-20">V2.2.0 <small>12-20</small></a>
-      <a href="/changelog#2026-12-14">V2.1.0 <small>12-14</small></a>
-      <a href="/changelog#2026-12-11">V2.0.0 <small>12-11</small></a>
-      <a href="/changelog#2026-12-05">V1.4.0 <small>12-05</small></a>
-      <a href="/changelog#2026-12-03">V1.3.0 <small>12-03</small></a>
-      <a href="/changelog#2026-11-27">V1.2.5 <small>11-27</small></a>
-      <a href="/changelog#2026-11-25">V1.2.4 <small>11-25</small></a>
-      <a href="/changelog#2026-11-24">V1.2.1 <small>11-24</small></a>
-      <a href="/changelog#2026-11-23">V1.2.0 <small>11-23</small></a>
-      <a href="/changelog#2026-11-21">V1.1.0 <small>11-21</small></a>
-      <a href="/changelog#2026-11-19">V1.0.0 <small>11-19</small></a>
-    </div>
-    <div class="g-grp">
-      <a class="g-head" href="/guide/data">데이터 & 문의</a>
-      <a href="/guide/data#basis">데이터 기준</a>
-      <a href="/guide/data#contact">버그 / 개선 / 문의사항</a>
-      <a href="/privacy">개인정보 처리방침</a>
-    </div>
-  </nav></div></aside>
-<main>
-  <nav class="crumb" aria-label="현재 위치"><a href="/">홈</a> / 가이드</nav>
-
-  <h1>FCLM 가이드</h1>
-  <p class="lead">FC온라인 공식경기 랭킹 상위 10,000명이 실제로 쓰는 선수·카드·포메이션을 매일 모아, 그 데이터로 선수 추천과 스쿼드 구성을 돕는 AI 챗봇이에요.</p>
-  <div class="m-window hero" data-scene="hub" role="img" aria-label="입력창에 질문을 쓰고, @구단주명과 #스쿼드 피드 ID를 붙여 묻는 모습"><div class="m-bar"><i></i><i></i><i></i><span>fclm.kr</span></div><div class="m-stage short"></div></div>
-  <ul class="cards">
-    <li><a href="/guide/screen"><span class="glyph" aria-hidden="true">▦</span><b>화면 둘러보기</b><span>왼쪽 랭커 통계, 오른쪽 챗봇</span></a></li>
-    <li><a href="/guide/ask"><span class="glyph" aria-hidden="true">?</span><b>질문하기</b><span>선수 추천·스쿼드·비교·메타</span></a></li>
-    <li><a href="/guide/team"><span class="glyph" aria-hidden="true">@</span><b>@구단주명</b><span>내 팀을 불러와 묻기</span></a></li>
-    <li><a href="/guide/feed"><span class="glyph" aria-hidden="true">#</span><b>#스쿼드 피드 ID</b><span>스쿼드메이커 피드로 묻기</span></a></li>
-    <li><a href="/guide/record"><span class="glyph" aria-hidden="true">⌕</span><b>전적검색</b><span>티어·최근 경기·랭킹 추이·득실점 경로</span></a></li>
-    <li><a href="/guide/squad"><span class="glyph" aria-hidden="true">⚽</span><b>스쿼드메이커</b><span>선수 배치·한 번에 바꾸기·스쿼드 봇·이미지 저장</span></a></li>
-    <li><a href="/guide/etc"><span class="glyph" aria-hidden="true">%</span><b>기타 (효율·계산기)</b><span>강화·상점 효율, 수수료·집중훈련 계산</span></a></li>
-    <li><a href="/guide/data"><span class="glyph" aria-hidden="true">i</span><b>데이터 & 문의</b><span>데이터 기준·문의 창구·개인정보 처리방침</span></a></li>
+    <nav aria-label="더 보기"><a href="/changelog">업데이트 내역</a><a href="/guide/data">데이터 & 문의</a></nav>
+  </header>
+  <div class="gh-copy">
+    <div class="gh-field" aria-hidden="true"><ul id="gh-eleven"></ul></div>
+    <h1>FC온라인 랭커 1만 명이<br>실제로 쓰는 스쿼드</h1>
+    <p>FCLM은 랭커들의 선수, 포메이션, 전적을 매일 모아 보여 드려요.<br>선수 추천과 스쿼드 구성은 AI가 도와드려요.</p>
+    <div class="gh-btns"><a class="gh-start" href="/#tour">둘러보기</a><a class="gh-start gh-go" href="/">바로 시작하기</a></div>
+  </div>
+  <!-- 카드의 #tour=번호는 둘러보기의 단계 번호 (tour.js CHAPTERS). 카드 속 숫자는 실제 값: 통계는 guide.js가 지금 값으로 바꾸고, 스쿼드·대화·전적은 둘러보기의 시범(tour-demo.json)과 같다 -->
+  <ul class="gh-cards">
+    <li style="--rest: 148px">
+      <a class="gc gc-stats" href="/#tour=1"><b>통계</b><small>랭커가 가장 많이 쓰는 포메이션</small>
+        <span class="gc-top" id="gh-top"><strong>33.2<i>%</i></strong><span>4-2-2-2</span></span>
+        <span class="gc-bars" id="gh-bars">
+          <span><em>4-2-2-2</em><i style="--v: 1.0"></i><small>33.2%</small></span>
+          <span><em>4-2-2-1-1</em><i style="--v: 0.831"></i><small>27.6%</small></span>
+          <span><em>4-2-3-1</em><i style="--v: 0.653"></i><small>21.7%</small></span>
+          <span><em>4-1-4-1</em><i style="--v: 0.204"></i><small>6.8%</small></span>
+          <span><em>4-1-2-3</em><i style="--v: 0.101"></i><small>3.4%</small></span>
+        </span></a></li>
+    <li style="--rest: 208px">
+      <a class="gc gc-chat" href="/#tour=2"><span class="gc-who"><span id="gh-bot" aria-hidden="true"></span><span><b>메인 챗봇</b><small>궁금한 건 말로 물어보세요</small></span></span>
+        <span class="gc-me">4222랑 4231 중에 뭐가 더 좋아?</span>
+        <span class="gc-ai">안정적인 승률과 상위권 성적은 <i>4-2-3-1</i>, 압도적인 사용량과 정보량은 <i>4-2-2-2</i>예요.</span>
+        <span class="gc-in" aria-hidden="true">무엇이든 물어보세요<i>↑</i></span></a></li>
+    <li style="--rest: 132px">
+      <a class="gc gc-squad" href="/#tour=4"><b>스쿼드메이커</b><small>레알 마드리드 92억, 급여 314</small>
+        <span class="gc-pitch" aria-hidden="true">
+          <span style="left: 34%; top: 3%; --n: 0"><img src="https://fco.dn.nexoncdn.co.kr/live/externalAssets/common/players/p165153.png" alt="" width="38" height="38" loading="lazy" onerror="this.remove()"><em>벤제마</em></span>
+          <span style="left: 66%; top: 3%; --n: 1"><img src="https://fco.dn.nexoncdn.co.kr/live/externalAssets/common/playersAction/p863231747.png" alt="" width="38" height="38" loading="lazy" onerror="this.remove()"><em>음바페</em></span>
+          <span style="left: 12%; top: 23%; --n: 2"><img src="https://fco.dn.nexoncdn.co.kr/live/externalAssets/common/playersAction/p848226161.png" alt="" width="38" height="38" loading="lazy" onerror="this.remove()"><em>요렌테</em></span>
+          <span style="left: 88%; top: 23%; --n: 3"><img src="https://fco.dn.nexoncdn.co.kr/live/externalAssets/common/playersAction/p856238794.png" alt="" width="38" height="38" loading="lazy" onerror="this.remove()"><em>비니시우스</em></span>
+          <span style="left: 35%; top: 39%; --n: 4"><img src="https://fco.dn.nexoncdn.co.kr/live/externalAssets/common/playersAction/p867252371.png" alt="" width="38" height="38" loading="lazy" onerror="this.remove()"><em>벨링엄</em></span>
+          <span style="left: 65%; top: 39%; --n: 5"><img src="https://fco.dn.nexoncdn.co.kr/live/externalAssets/common/playersAction/p848239053.png" alt="" width="38" height="38" loading="lazy" onerror="this.remove()"><em>발베르데</em></span>
+          <span style="left: 11%; top: 59%; --n: 6"><img src="https://fco.dn.nexoncdn.co.kr/live/externalAssets/common/playersAction/p863239231.png" alt="" width="38" height="38" loading="lazy" onerror="this.remove()"><em>쿠쿠레야</em></span>
+          <span style="left: 37%; top: 63%; --n: 7"><img src="https://fco.dn.nexoncdn.co.kr/live/externalAssets/common/playersAction/p866241637.png" alt="" width="38" height="38" loading="lazy" onerror="this.remove()"><em>추아메니</em></span>
+          <span style="left: 63%; top: 63%; --n: 8"><img src="https://fco.dn.nexoncdn.co.kr/live/externalAssets/common/playersAction/p852205452.png" alt="" width="38" height="38" loading="lazy" onerror="this.remove()"><em>뤼디거</em></span>
+          <span style="left: 89%; top: 59%; --n: 9"><img src="https://fco.dn.nexoncdn.co.kr/live/externalAssets/common/playersAction/p886228618.png" alt="" width="38" height="38" loading="lazy" onerror="this.remove()"><em>멘디</em></span>
+          <span style="left: 50%; top: 79%; --n: 10"><img src="https://fco.dn.nexoncdn.co.kr/live/externalAssets/common/playersAction/p268005479.png" alt="" width="38" height="38" loading="lazy" onerror="this.remove()"><em>카시야스</em></span>
+        </span></a></li>
+    <li style="--rest: 190px">
+      <a class="gc gc-record" href="/#tour=5"><b>전적검색</b><small>구단주명만 넣으면 돼요</small>
+        <span class="gc-find">에프씨엘엠<small>예시</small></span>
+        <span class="gc-tier"><img src="https://ssl.nexon.com/s2/game/fo4/obt/rank/large/update_2026/ico_rank2.png" alt="" width="40" height="40" loading="lazy" onerror="this.remove()"><span><strong>슈퍼 챌린지</strong><small>2,990위</small></span></span>
+        <span class="gc-rate">최근 10경기 승률<strong>60%</strong></span>
+        <span class="gc-form"><i class="w">승</i><i class="w">승</i><i class="l">패</i><i class="w">승</i><i class="d">무</i><i class="w">승</i><i class="l">패</i><i class="w">승</i><i class="w">승</i><i class="l">패</i></span></a></li>
+    <li style="--rest: 158px">
+      <a class="gc gc-tools" href="/#tour=6"><b>편의기능·효율</b><small>수수료와 강화 손익을 계산해요</small>
+        <span class="gc-lcd"><small>10억에 팔면 받는 금액</small><strong>7억 2,000만</strong></span>
+        <span class="gc-chips"><i class="on">PC방 30%</i><i>TOP CLASS</i></span>
+        <span class="gc-rank">7강에서 8강, 회수율 순위</span>
+        <span class="gc-row">25TOTN 굴라치<em>381%</em></span><span class="gc-row">25KB 린가드<em>334%</em></span></a></li>
   </ul>
 </main>
-</div>
 <script type="module" src="/static/guide.js"></script>
 </body>
 </html>
