@@ -101,6 +101,101 @@ def test_unnamed_team_color_is_drawn_by_ranker_share_unless_a_player_or_chemistr
     assert "picked" not in run(toolbox, "recommend_squad", {"slots": "DM,DM"})  # 두세 자리 조합은 팀컬러를 정하지 않는다
 
 
+def test_unnamed_team_color_with_card_conditions_compares_teams_spot_by_spot(toolbox, monkeypatch):  # noqa: F811
+    from fco_meta.chatbot import tools
+
+    conn, wide, st = toolbox.conn, 700000001, 700000002  # 측면·톱 조건에 맞는 카드
+    monkeypatch.setattr(tools, "COMPARE_MIN_SAMPLE", 10)
+    arsenal, chelsea, liverpool, spurs = (toolbox._scope(n)[0] for n in ("아스널", "첼시", "리버풀", "토트넘 홋스퍼"))
+    as_of = conn.execute("SELECT MAX(data_as_of) FROM usage_sample").fetchone()[0]
+    conn.execute("DELETE FROM usage_sample WHERE formation = '*'")
+    conn.execute("DELETE FROM usage_stats WHERE formation = '*'")
+    conn.executemany(
+        "INSERT INTO card_detail (spid, grade, positions, traits, summary, stats, clubs, fetched_at, left_foot, right_foot)"
+        " VALUES (?, 1, '{}', ?, '{}', '{}', '[]', 'x', 5, ?)",
+        [(wide, "[]", 5), (st, '["아크로바틱 피니셔"]', 5), (700000003, '["아크로바틱 피니셔"]', 4)],
+    )
+
+    def team(tc, squads, *cards):
+        conn.execute("INSERT INTO usage_sample VALUES (?, '1vs1', ?, '*', 0, ?, ?, 'now')", (as_of, tc, squads, squads))
+        conn.executemany(
+            "INSERT INTO usage_stats (data_as_of, mode, team_color_id, formation, strict, role, sp_id, pid, season_id, ranker_count,"
+            " sample_size, usage_rate, grade_dist, computed_at) VALUES (?, '1vs1', ?, '*', 0, ?, ?, ?, 700, ?, ?, 0, '{}', 'now')",
+            [(as_of, tc, role, sp, sp % 1_000_000, n, squads) for role, sp, n in cards])  # fmt: skip
+
+    bad = 700000003  # 약발 4
+    team(arsenal, 20, ("RM", wide, 10), ("LAM", bad, 10), ("ST", st, 10), ("ST", bad, 10))  # 50% × 50%: 서로 다른 랭커의 카드여도 센다
+    team(chelsea, 20, ("RM", wide, 18), ("LM", bad, 2), ("ST", st, 2), ("ST", bad, 18))  # 90% × 10%: 한쪽만 강하다
+    team(liverpool, 20, ("RM", wide, 20), ("ST", bad, 20))  # 톱에 맞는 카드가 없다
+    team(spurs, 9, ("RM", wide, 9), ("ST", st, 9))  # 표본이 적다
+    team(0, 50, ("RM", 700000099, 50))  # 클럽·국가 외 범위는 prefetch 전에 거른다
+    conn.commit()
+    seen_prefetch = []
+    orig_prefetch = toolbox._prefetch_cards
+    toolbox._prefetch_cards = lambda ids, **kw: (ids := list(ids), seen_prefetch.extend(ids), orig_prefetch(ids, **kw))
+    wants = {"min_weak_foot": [{"role": r, "min_weak_foot": 5} for r in ("윙어", "ST")], "trait_rules": [{"roles": ["ST"], "traits": ["아크로"]}]}
+    teams = toolbox._teams_by_card_rules(toolbox._squad_knobs(**wants))
+    assert 700000099 not in seen_prefetch
+    assert [(t["id"], t["squads"], t["share"]) for t in teams] == [
+        (arsenal, 20, {"윙어": 0.5, "ST": 0.5}), (chelsea, 20, {"윙어": 0.9, "ST": 0.1})]  # fmt: skip
+    both = toolbox._teams_by_card_rules(toolbox._squad_knobs(min_weak_foot=wants["min_weak_foot"]))
+    assert set(both[0]["share"]) == {"윙어", "ST"}  # 조건이 같아도 자리는 따로 센다
+    for group in ("공격수", "미드필더"):
+        grouped = toolbox._teams_by_card_rules(toolbox._squad_knobs(min_weak_foot=[{"role": group, "min_weak_foot": 5}]))
+        assert grouped and list(grouped[0]["share"]) == [group]
+    mixed = toolbox._teams_by_card_rules(toolbox._squad_knobs(trait_rules=[{"roles": ["LAM"], "traits": ["아크로"]}, {"traits": ["아무"]}]))
+    assert mixed and set(mixed[0]["share"]) == {"LAM", "나머지 자리"}
+    assert mixed[0]["roles"][0].isdisjoint(mixed[0]["roles"][1])
+    assert toolbox._teams_by_card_rules({}) == []
+
+
+def test_card_conditions_pick_the_best_team_that_fills_or_fall_back_to_a_random_one(toolbox):  # noqa: F811
+    arsenal, chelsea = toolbox._scope("아스널")[0], toolbox._scope("첼시")[0]
+    row = lambda tc, *roles: {"id": tc, "team_color": toolbox._scope_name(tc), "squads": 100, "roles": [set(roles)], "share": {"DM": 0.5}}  # noqa: E731
+    toolbox.conn.execute("UPDATE card_detail SET left_foot = 5, right_foot = 5")
+    toolbox.conn.commit()
+    toolbox._unfiltered_snapshots = lambda: [("x", 10_000)]
+    toolbox._team_color_counts = lambda *a: Counter({arsenal: 30})
+    wants = {"min_weak_foot": [{"role": "DM", "min_weak_foot": 5}]}
+    toolbox._teams_by_card_rules = lambda knobs: [row(chelsea, "DM"), row(arsenal, "DM")]  # 첼시는 랭커 기록이 없어 못 짠다
+    r = run(toolbox, "recommend_squad", wants)
+    assert r["team_color"] == "아스널" and r["picked"]["teams"] == [{"team_color": "아스널", "squads": 100, "share": {"DM": 0.5}}]
+    assert "자리별 비율" in r["picked"]["note"]
+    assert "picked" not in run(toolbox, "recommend_squad", {**wants, "team_color": "아스널"})
+    toolbox._teams_by_card_rules = lambda knobs: [row(arsenal, "CF")]  # 조건을 건 자리가 포메이션에 없다
+    r = run(toolbox, "recommend_squad", wants)
+    assert "teams" not in r["picked"] and "무작위" in r["picked"]["note"]
+    toolbox._teams_by_card_rules = lambda knobs: [row(arsenal, "DM")]
+    toolbox.conn.execute("UPDATE card_detail SET left_foot = 4")  # 조건에 맞는 볼란치가 없어 자리를 못 채운다
+    toolbox.conn.commit()
+    assert "teams" not in run(toolbox, "recommend_squad", wants)["picked"]  # 볼란치가 없는 4-4-2로만 채워진다
+    assert "teams" not in run(toolbox, "recommend_squad", {**wants, "formation": "4231"})["picked"]
+    toolbox._teams_by_card_rules = lambda knobs: [row(arsenal, "GK")]
+    r = run(toolbox, "recommend_squad", wants)  # 채워지는 포메이션에 그 자리가 있으면 그 포메이션으로
+    assert r["formation"] == "4-4-2" and r["picked"]["teams"]
+    # 대표 포메이션(4-4-2)이 다 채워져도 조건 자리(DM)가 없으면 그 자리가 있는 포메이션(4-2-3-1)으로 옮긴다
+    toolbox.conn.execute("UPDATE card_detail SET left_foot = 5, right_foot = 5")
+    as_of = toolbox.conn.execute("SELECT MAX(data_as_of) FROM usage_sample WHERE team_color_id = ?", (arsenal,)).fetchone()[0]
+    toolbox.conn.execute("INSERT OR REPLACE INTO usage_sample VALUES (?, '1vs1', ?, '4-4-2', 0, 100, 100, 'x')", (as_of, arsenal))
+    toolbox.conn.commit()
+    toolbox._teams_by_card_rules = lambda knobs: [row(arsenal, "DM")]
+    r = run(toolbox, "recommend_squad", wants)
+    assert r["formation"] == "4-2-3-1" and r["picked"]["teams"] and "formation_note" not in r
+
+
+def test_card_conditions_move_to_the_same_side_when_the_formation_has_no_such_spot(toolbox):  # noqa: F811
+    toolbox.conn.execute("UPDATE card_detail SET left_foot = 4, right_foot = 5, traits = '[\"트릭스터\"]'")
+    toolbox.conn.commit()
+    args = {"team_color": "아스널", "formation": "4231"}  # 측면이 RAM·LAM
+    side = lambda r: next(s for s in r["lineup"] if s["role"] == "RAM").get("pid")  # noqa: E731
+    assert side(run(toolbox, "recommend_squad", args)) is not None
+    assert side(run(toolbox, "recommend_squad", {**args, "min_weak_foot": [{"role": "RW", "min_weak_foot": 5}]})) is None
+    assert side(run(toolbox, "recommend_squad", {**args, "min_weak_foot": [{"role": "RW", "min_weak_foot": 5}, {"role": "RAM", "min_weak_foot": 4}]})) is None
+    assert side(run(toolbox, "recommend_squad", {**args, "min_weak_foot": [{"role": "RW", "min_weak_foot": 5}, {"role": "RM", "min_weak_foot": 4}]})) is None
+    assert side(run(toolbox, "recommend_squad", {**args, "trait_rules": [{"roles": ["RAM"], "traits": ["트릭스터"]}]})) is not None
+    assert side(run(toolbox, "recommend_squad", {**args, "trait_rules": [{"roles": ["RW"], "traits": ["스피드스터"]}, {"roles": ["RAM"], "traits": ["트릭스터"]}]})) is None
+
+
 def test_unnamed_formation_always_uses_the_most_used_formation(toolbox):  # noqa: F811
     tc = toolbox._scope("아스널")[0]
     as_of = toolbox.conn.execute("SELECT MAX(data_as_of) FROM usage_sample WHERE team_color_id = ?", (tc,)).fetchone()[0]
@@ -941,6 +1036,27 @@ def test_high_salary_knob_picks_the_higher_salary_card_not_the_pricier_one(toolb
                                        "include": [{"player": "볼란치R"}]})
     assert r["lineup"][0]["player"] is None and r["include"]["볼란치R"] is None and r["problems"]
     assert toolbox.run("recommend_squad", {**args, "high_salary": "DM:많이"})[1] is True  # 형식 오류는 도구 오류
+
+
+def test_min_weak_foot_keeps_only_cards_at_or_above_it(toolbox):  # noqa: F811
+    # "양발 볼란치": 많이 쓰는 볼란치L ICON(약발 4) 대신 약발 5인 볼란치R
+    for sp_id, left in ((101000011, 4), (250000009, 5)):
+        toolbox.conn.execute("UPDATE card_detail SET left_foot = ?, right_foot = 5 WHERE spid = ?", (left, sp_id))
+        assert toolbox.conn.execute("SELECT changes()").fetchone()[0] == 1
+    toolbox.conn.commit()
+    args = {"team_color": "아스널", "slots": ["DM"]}
+    pick = lambda n: run(toolbox, "recommend_squad", {**args, "min_weak_foot": [{"role": "볼란치", "min_weak_foot": n}]})["lineup"][0]  # noqa: E731
+    assert (pick(4)["player"], pick(4)["card"]["weak_foot"]) == ("볼란치L", 4)  # 4 이상이면 많이 쓰는 카드 그대로
+    assert (pick(5)["player"], pick(5)["card"]["weak_foot"]) == ("볼란치R", 5)
+    for shorthand in ("볼란치:5", {"볼란치": 5}):
+        assert run(toolbox, "recommend_squad", {**args, "min_weak_foot": shorthand})["lineup"][0]["player"] == "볼란치R"
+    assert "weak_foot" not in run(toolbox, "recommend_squad", args)["lineup"][0]["card"]
+    toolbox.conn.execute("UPDATE card_detail SET left_foot = NULL")  # 상세가 없으면 양발이라고 하지 않는다
+    toolbox.conn.commit()
+    assert pick(5)["player"] is None
+    assert toolbox.run("recommend_squad", {**args, "min_weak_foot": [{"role": "DM", "min_weak_foot": 6}]})[1] is True
+    err, failed = toolbox.run("recommend_squad", {**args, "min_weak_foot": [{"role": "DM"}]})
+    assert failed and "형식" in err and "KeyError" not in err
 
 
 def test_invest_pins_a_dearer_card_within_the_ceiling_and_rebuilds_the_rest(toolbox):  # noqa: F811
@@ -1849,6 +1965,7 @@ def test_check_squad_validates_the_same_hard_rules(toolbox):  # noqa: F811
         {"min_grade": 6},
         {"min_salary": [{"role": "DM", "min_salary": 16}]},
         {"min_total_salary": 16},
+        {"min_weak_foot": [{"role": "DM", "min_weak_foot": 5}]},
         {"trait_rules": [{"roles": ["DM"], "traits": ["아무"]}]},
         {"include": [{"player": "볼란치L", "seasons": ["S250"]}]},
         {"include": [{"player": "볼란치L", "grades": [6]}]},
@@ -1858,6 +1975,23 @@ def test_check_squad_validates_the_same_hard_rules(toolbox):  # noqa: F811
     fixed = {"owned": [{"player": "볼란치L", "season": "ICON", "grade": 6}]}
     result = run(toolbox, "check_squad", {**args, **fixed, "picks": [{**args["picks"][0], "owned": True}]})
     assert not result["ok"] and any("강화와 다름" in problem for problem in result["problems"])
+
+
+def test_check_squad_enforces_moved_side_rule_on_owned_card(toolbox):  # noqa: F811
+    ram_p = next(s for s in run(toolbox, "recommend_squad", {"team_color": "아스널", "formation": "4231"})["lineup"] if s["role"] == "RAM")
+    sp = 250_000_000 + ram_p["pid"]
+    toolbox.conn.execute("INSERT OR IGNORE INTO card (spid, pid, season_id, name, salary, updated_at) VALUES (?, ?, 250, ?, 15, 'x')", (sp, ram_p["pid"], ram_p["player"]))
+    toolbox.conn.execute(
+        "INSERT OR REPLACE INTO card_detail (spid, grade, positions, traits, summary, stats, clubs, fetched_at, left_foot, right_foot)"
+        " VALUES (?, 1, '{}', '[]', '{}', '{}', '[]', 'x', 4, 5)", (sp,),
+    )
+    toolbox.conn.commit()
+    r = run(toolbox, "check_squad", {
+        "team_color": "아스널", "slots": ["RAM"],
+        "min_weak_foot": [{"role": "RW", "min_weak_foot": 5}],
+        "picks": [{"role": "RAM", "player": ram_p["player"], "season": "S250", "grade": 5, "owned": True}],
+    })
+    assert not r["ok"] and r["problems"]
 
 
 def test_include_accepts_long_season_name_and_card_season_code(toolbox):  # noqa: F811
@@ -2086,8 +2220,13 @@ def test_search_players_through_toolbox(toolbox, monkeypatch):
     assert (sent["teamcolorid"], sent["strPosition"], sent["preferredfoot"], sent["n1FootAblity"],
             sent["n8PlayerGrade1Max"]) == ("1025", ",24,25,26,", "2", "4", 500000)
     assert (sent["n1Ability1Min"], sent["n1Ability1Max"]) == (100, 200)
-    error, failed = toolbox.run("search_players", {"roles": ["공격수"]})
+    error, failed = toolbox.run("search_players", {"roles": ["골잡이"]})
     assert failed and "허용값: FW" in error
+    choices["strPosition"].update(rw="1", lw="2", rm="3", lm="4", rb="5", lb="6", cdm="7", mf="8,9,10,3,4", df="5,6,11")
+    for words, codes in ((["윙어"], ",1,2,3,4,"), (["풀백", "볼란치"], ",5,6,7,"), (["FW", "RAM"], ",24,25,26,1,2,3,4,"),
+                         (["미드필더"], ",8,9,10,3,4,"), (["공격수"], ",24,25,26,"), (["수비수"], ",5,6,11,")):
+        run(toolbox, "search_players", {"roles": words})
+        assert sent["strPosition"] == codes, words
 
 
 @pytest.mark.parametrize("count,listed", [(40, True), (41, False)])
