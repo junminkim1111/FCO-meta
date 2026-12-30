@@ -1399,7 +1399,7 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "get_shop_efficiency",
         "description": (
-            "웹상점 FC·마일리지·스페셜 상점 패키지의 기대 BP(평균·중간값·하위 10%·상위 10%), BP/FC 효율, 안정형/균형형/도박형 유형을 조회하고, "
+            "웹상점 FC·마일리지·스페셜 상점 패키지의 기대 BP(평균·중간값·하위 10%·상위 10%), 효율 점수(score, 화면과 같은 값), 안정형/균형형/도박형 유형을 조회하고, "
             "보유 FC·마일리지 예산에 맞춘 최적 패키지 조합(구매제한·성향 반영)을 추천한다."
         ),
         "input_schema": _schema(
@@ -2057,7 +2057,7 @@ class Toolbox:
             "risk", "risk_label", "floor_ratio",
             "expected_bp", "median_bp", "bottom10_bp", "top10_bp",
             "expected", "median", "bottom10", "top10",
-            "expected_eff", "median_eff", "bottom10_eff", "top10_eff",
+            "score",
         )
         include_components = bool(query and query.strip())
         products = []
@@ -2091,7 +2091,7 @@ class Toolbox:
             budget_i = int(budget)
             if budget_i < 1:
                 raise ToolError("budget은 1 이상의 정수여야 합니다")
-            out["recommendation"] = recommend_shop_packages(
+            rec = recommend_shop_packages(
                 self.conn,
                 budget_i,
                 category=category,
@@ -2099,6 +2099,11 @@ class Toolbox:
                 catalog_path=self.shop_catalog_path,
                 prob_path=self.shop_prob_path,
             )
+            # 화면과 같은 효율 점수(score)만 넘긴다. 1 FC당 BP(*_eff)는 뺀다
+            for row in (rec, *(rec.get("picks") or []), *(rec.get("alternatives") or [])):
+                for key in [k for k in row if k.endswith("_eff")]:
+                    del row[key]
+            out["recommendation"] = rec
         return out
 
     # --- helpers -----------------------------------------------------------

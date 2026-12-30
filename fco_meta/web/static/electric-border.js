@@ -23,6 +23,7 @@ uniform float uRatio;
 uniform vec2 uCenter;
 uniform vec2 uHalf;
 uniform float uRadius;
+uniform vec2 uPeak;
 uniform vec3 uParam;
 uniform float uPerimeter;
 uniform vec4 uCells;
@@ -67,8 +68,8 @@ vec2 ring(vec2 p, float period, uint seed) {
   vec2 f = p - i;
   vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
   float du = 30.0 * f.x * f.x * (f.x * (f.x - 2.0) + 1.0);
-  uint x0 = uint(mod(i.x, period));
-  uint x1 = uint(mod(i.x + 1.0, period));
+  uint x0 = uint(mod(i.x + 0.5, period)); // 우리 추가: +0.5. 나누기 오차로 한 바퀴 이음매(맨 위 가운데)가 끊겨 보였다
+  uint x1 = uint(mod(i.x + 1.5, period));
   uint y0 = uint(i.y + 65536.0);
   vec2 ga = slant(x0, y0, seed);
   vec2 gb = slant(x1, y0, seed);
@@ -89,6 +90,11 @@ float wobble(float x, uint seed) {
 }
 
 vec2 frameAt(vec2 p) {
+  if (uPeak.x + uPeak.y > 0.0) { // 우리 추가: 위아래가 뾰족한 카드 모양을 네모로 펴서 계산한다
+    float k = min(abs(p.x) / uHalf.x, 1.0);
+    float top = uPeak.x * k - uHalf.y;
+    p.y = ((p.y - top) / (uHalf.y - uPeak.y * k - top) * 2.0 - 1.0) * uHalf.y;
+  }
   vec2 inner = max(uHalf - uRadius, 0.0);
   vec2 q = abs(p) - inner;
   float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - uRadius;
@@ -401,6 +407,7 @@ export function electricBorder(container, {
   interactive = true,
   cursorRadius = 90,
   maxPixelRatio = 2, // 우리 추가: 캔버스 해상도 상한 (1이면 레티나에서도 1배)
+  peaks = [0, 0], // 우리 추가: 카드 모양. 위·아래 가운데가 양옆보다 솟은 높이 (높이 대비)
   duration = Infinity, // 우리 추가: 화면에 보인 시간이 이만큼(초) 지나면 꺼진다
   theme = 'dark'
 } = {}) {
@@ -495,14 +502,22 @@ export function electricBorder(container, {
     wake();
   };
 
+  const pointAt = s => {
+    const point = pointOn(path, s);
+    const k = Math.min(Math.abs(point.x) / path.hx, 1);
+    const top = peaks[0] * size.height * k - path.hy;
+    point.y = top + ((point.y / path.hy + 1) / 2) * (path.hy - peaks[1] * size.height * k - top);
+    return point;
+  };
+
   const spawnArc = (now, near) => {
     const span = Math.min(path.perimeter * 0.3, 60 + Math.random() * 90);
     const start = near ?? Math.random() * path.perimeter;
     const from = start - span * (0.2 + Math.random() * 0.6);
     const to = from + span;
-    const a = pointOn(path, from);
-    const b = pointOn(path, to);
-    const mid = pointOn(path, (from + to) / 2);
+    const a = pointAt(from);
+    const b = pointAt(to);
+    const mid = pointAt((from + to) / 2);
     const dx = b.x - a.x;
     const dy = b.y - a.y;
     const length = Math.hypot(dx, dy) || 1;
@@ -534,6 +549,7 @@ export function electricBorder(container, {
     gl.uniform2f(u.uCenter, width / 2, height / 2);
     gl.uniform2f(u.uHalf, path.hx, path.hy);
     gl.uniform1f(u.uRadius, path.r);
+    gl.uniform2f(u.uPeak, peaks[0] * size.height, peaks[1] * size.height);
     gl.uniform3f(u.uParam, path.ax, path.ay, path.vr);
     gl.uniform1f(u.uPerimeter, path.perimeter);
     gl.uniform4f(
@@ -743,6 +759,7 @@ export function electricBorder(container, {
     if (!gl.isContextLost()) {
       gl.deleteVertexArray(vao);
       gl.deleteProgram(program.program);
+      gl.getExtension('WEBGL_lose_context')?.loseContext(); // 우리 추가: 여러 번 켜고 꺼도 WebGL 자리가 쌓이지 않게
     }
   };
   // 우리 추가: 색 바꾸기 / 잠깐 켜 두기 (호버 등)

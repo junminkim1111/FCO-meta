@@ -3,16 +3,15 @@ import { pixelPhoto, pixelPortrait } from "/static/pixel-portrait.js";
 import { rubberSegment } from "/static/rubber-segment.js";
 import { mountOrb } from "/static/orb.js";
 import { stepProgress } from "/static/step-progress.js";
+import { asset, seasonKey, SANS, CARD_W, CARD_H, drawCardArt, drawCardInk } from "/static/card-face.js";
 
 // 스쿼드 이미지 저장: 시안 고르기 → 꾸미기. 미리보기와 저장 PNG는 같은 1080×1350 캔버스.
 const PAPER = "#f5eddc";
 const INK = "#261f1c";
-const asset = (kind, key) => "/api/squad-maker/poster-image/" + kind + "/" + encodeURIComponent(key) + ".png"; // .png: Cloudflare가 엣지에 캐시
 // 화면에만 보이는 사진(갤러리·시즌 버튼)은 넥슨 CDN에서 바로 받는다. 캔버스에 그릴 때만 위 프록시를 거친다
 const NEXON = "https://fco.dn.nexoncdn.co.kr/live/externalAssets/common/";
 const direct = (url) => url.replace(/^\/api\/squad-maker\/poster-image\/(\w+)\/([\w-]+)\.png$/, (_, kind, key) =>
   kind === "season" ? `https://ssl.nexon.com/s2/game/fc/online/obt/externalAssets/new/season/${key}.png` : `${NEXON}${kind}/p${key}.png`);
-const seasonKey = (img) => img?.match(/\/([\w-]+)\.png(?:\?.*)?$/i)?.[1];
 const normal = '900 150px PosterBlock, "Arial Black", sans-serif';
 const italic = 'italic 500 150px PosterSerif, Georgia, serif';
 
@@ -183,7 +182,6 @@ function drawMagazine(canvas, squad, images, {run1, run2, pitch: accent, paper})
 }
 
 // 기본 시안: 스쿼드메이커 경기장을 그대로 옮긴 그림 (좌표 변환은 squad-maker-view.js의 nexonXToPx·nexonYToPy와 같다)
-const SANS = '"Pretendard Variable", Pretendard, system-ui, sans-serif';
 const LINE_COLOR = { fw: "#f87171", mf: "#4ade80", df: "#60a5fa", gk: "#facc15" };
 const pct = (v) => Math.max(0, Math.min(100, Number(v ?? 50)));
 
@@ -297,29 +295,6 @@ function drawBasic(canvas, squad, images, {title, lineOf, formatPrice, formatVal
 
 // 카드 시안: 넥슨 스쿼드메이커 카드(시즌별 카드 틀 + 같은 자리의 OVR·포지션·급여·강화·이름)를
 // 포메이션대로 놓고, 바탕은 COSMOS처럼 따뜻한 미색 종이 + 큰 검은 글자 + 알약 칩.
-// 카드 안 좌표는 넥슨 .playerCardWrap(238×383) 단위 그대로다. 틀 그림(340×400)은 이 상자 기준 (-74.75, -36)에 387.5×455로 놓인다
-const CARD_W = 238, CARD_H = 383;
-const PAY_HEX = new Path2D("M17,33 L1,26 L1,8 L17,1 L33,8 L33,26 L17,33 Z"); // 넥슨 급여 육각형 34×34
-
-function cardPhoto(img, fade) {
-  // 넥슨처럼 사진 아래쪽 15%를 투명하게 (시즌 규칙에 fade가 있을 때만)
-  const c = document.createElement("canvas");
-  c.width = c.height = 180;
-  const x = c.getContext("2d");
-  x.drawImage(img, 0, 0, 180, 180);
-  if (fade) {
-    const m = x.createLinearGradient(0, 0, 0, 180); m.addColorStop(.85, "#000"); m.addColorStop(1, "transparent");
-    x.globalCompositeOperation = "destination-in"; x.fillStyle = m; x.fillRect(0, 0, 180, 180);
-  }
-  return c;
-}
-
-// 넥슨처럼 이름 전체를 쓰되, 칸보다 길면 80%까지 가로로 누르고 그래도 넘치면 "…"로 줄인다 (fillText의 maxWidth가 누른다)
-function fitName(g, name, room) {
-  if (g.measureText(name).width <= room / .8) return name;
-  while (name.length > 1 && g.measureText(name + "…").width > room / .8) name = name.slice(0, -1);
-  return name + "…";
-}
 
 // 항공 사진 같은 잔디: 깎은 줄무늬 + 잔디결 + 가장자리 어둡게. 고정 시드라 다시 그려도 같다 (한 번 만들어 둔다)
 let grassCache;
@@ -477,34 +452,8 @@ function drawCards(canvas, squad, images, {title, cardHead, cardBg, formatPrice,
     const bx = cx - CARD_W * k / 2, by = cy - CARD_H * k / 2;
     g.save(); g.translate(bx, by); g.scale(k, k);
     g.shadowColor = "rgba(0,0,0,.45)"; g.shadowBlur = 16; g.shadowOffsetX = 10; g.shadowOffsetY = 16; // 항공 사진처럼 비스듬한 그림자
-    if (photo.frame) g.drawImage(photo.frame, -74.75, -36, 387.5, 455);
-    else { g.beginPath(); g.roundRect(0, 0, CARD_W, CARD_H, 18); g.fillStyle = "#2b2b2f"; g.fill(); }
-    g.shadowColor = "transparent";
-    // 사진: 오른쪽 위 215×274 칸 안, 오른쪽 아래에 180×180
-    if (photo.portrait) {
-      g.save(); g.beginPath(); g.rect(23, 0, 215, 274); g.clip();
-      g.drawImage(cardPhoto(photo.portrait, c.fade), 58, 94, 180, 180); g.restore();
-    }
-    g.textAlign = "center"; g.textBaseline = "middle";
-    const ovr = p.final_ovr ?? p.ovr;
-    // 넥슨 글꼴(FCOAllSans)은 좁아서, 같은 65칸에 들어가게 가로로 눌러 쓴다
-    g.fillStyle = c.ovr || "#fff"; g.font = `700 40px ${SANS}`; g.fillText(ovr ?? "–", 37.5, 74, 58);
-    g.fillStyle = c.pos || "#fff"; g.font = `600 27px ${SANS}`; g.fillText(slot.slot || "", 37.5, 111, 58);
-    if (p.salary != null && p.salary !== "") {
-      g.save(); g.translate(20.5, 131);
-      if (c.hexFill) { g.fillStyle = c.hexFill; g.fill(PAY_HEX); }
-      g.strokeStyle = c.hex || "#fff"; g.lineWidth = 2; g.stroke(PAY_HEX); g.restore();
-      g.fillStyle = c.pay || "#fff"; g.font = `800 20px ${SANS}`; g.fillText(String(p.salary), 37.5, 149, 28);
-    }
-    if (p.grade) g.drawImage(images.grades, 0, (p.grade - 1) * 48, 72, 48, 11, 238, 54, 36);
-    // 이름 줄: 시즌 아이콘 + 이름 전체(넥슨처럼)
-    g.font = `600 26px ${SANS}`;
-    const icon = photo.season, iw = icon ? 26 * icon.width / icon.height : 0, room = CARD_W - 20 - iw - 5;
-    const name = fitName(g, (p.name || "").trim(), room);
-    const nw = Math.min(g.measureText(name).width, room), rw = iw + (icon ? 5 : 0) + nw;
-    let nx = CARD_W / 2 - rw / 2;
-    if (icon) { g.drawImage(icon, nx, 287, iw, 26); nx += iw + 5; }
-    g.textAlign = "left"; g.fillStyle = c.name || "#fff"; g.fillText(name, nx, 301, nw);
+    drawCardArt(g, photo, c);
+    drawCardInk(g, {...p, ovr: p.final_ovr ?? p.ovr, pos: slot.slot}, photo.season, images.grades, c);
     // 신규특성: 강화단계와 같은 높이의 오른쪽 끝, 카드 테두리에 살짝 걸친 배지처럼 (카드마다 많아야 1개)
     g.shadowColor = "rgba(0,0,0,.95)"; g.shadowBlur = 7; g.shadowOffsetX = 0; g.shadowOffsetY = 1;
     (photo.traits || []).forEach((img, i) => g.drawImage(img, 182, 217 - i * 74, 72, 72));

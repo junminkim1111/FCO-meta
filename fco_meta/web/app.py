@@ -43,10 +43,12 @@ from ..analytics import (
     DEFAULT_SHOP_CATALOG,
     DEFAULT_SHOP_PROBABILITIES,
     card_training_info,
+    list_unvalued_items,
     market_price_movers,
     position_picks,
     position_stat_baselines,
     query_shop_efficiency,
+    query_shop_item_detail,
     ranker_benchmarks,
     ranker_profile,
     recommend_shop_packages,
@@ -2556,6 +2558,33 @@ def create_app(
             ),
         )
 
+    @app.get("/api/efficiency/shop/item")
+    def api_shop_item_detail(
+        item_id: str | None = Query(default=None, max_length=120),
+        name: str | None = Query(default=None, max_length=200),
+    ) -> dict[str, Any]:
+        """상점 구성품 상세 (카드팩 선수 확률·가격대 분포 / 상자·BP팩 결과표 / 세트 구성)."""
+        sid = (item_id or "").strip() or None
+        sname = (name or "").strip() or None
+        if not sid and not sname:
+            raise HTTPException(status_code=400, detail="item_id 또는 name 중 하나가 필요해요.")
+        mtime = shop_cat.stat().st_mtime_ns if shop_cat.exists() else None
+        prob_mtime = shop_prob.stat().st_mtime_ns if shop_prob.exists() else None
+        out = cached_query(
+            "api_shop_item_detail",
+            {"item_id": sid, "name": sname, "mtime": mtime, "prob_mtime": prob_mtime},
+            lambda: query_shop_item_detail(
+                conn,
+                item_id=sid,
+                item_name=sname,
+                catalog_path=shop_cat,
+                prob_path=shop_prob,
+            ),
+        )
+        if out is None:
+            raise HTTPException(status_code=404, detail="이 구성품의 확률 정보를 찾지 못했어요.")
+        return out
+
     @app.get("/api/efficiency/shop/recommend")
     def api_shop_recommend(
         budget: int = Query(ge=1, le=10_000_000),
@@ -3632,7 +3661,9 @@ def create_app(
             cat_exists = shop_cat.exists()
             prob_exists = shop_prob.exists()
             cat_updated = json.loads(shop_cat.read_text(encoding="utf-8")).get("updated_at") if cat_exists else None
-            prob_updated = json.loads(shop_prob.read_text(encoding="utf-8")).get("updated_at") if prob_exists else None
+            prob_data = json.loads(shop_prob.read_text(encoding="utf-8")) if prob_exists else {}
+            prob_updated = prob_data.get("updated_at") if prob_exists else None
+            event_currencies = prob_data.get("event_currencies") or {}
             missing = collect_missing_targets(shop_cat, shop_prob)
             fc = _shop_coverage_summary("fc")
             mileage = _shop_coverage_summary("mileage")
@@ -3641,8 +3672,10 @@ def create_app(
             "prob_exists": prob_exists,
             "catalog_updated_at": cat_updated,
             "prob_updated_at": prob_updated,
+            "event_currencies": event_currencies,
             "missing_targets": missing,
             "needs_extraction": bool(missing),
+            "unvalued_items": list_unvalued_items(shop_cat, shop_prob),
             "fc": fc,
             "mileage": mileage,
             "probability_url": PROBABILITY_PAGE_URL,
@@ -3683,6 +3716,7 @@ def create_app(
             "items_count": len(catalog.get("items") or {}),
             "needs_extraction": bool(missing),
             "missing_targets": missing,
+            "unvalued_items": list_unvalued_items(shop_cat, shop_prob),
             "known_titles_count": len(known),
             "probability_url": PROBABILITY_PAGE_URL,
             "extractor_js": extractor_js,
@@ -3713,7 +3747,7 @@ def create_app(
                 status_code=400,
                 detail=f"오류가 포함된 데이터는 반영할 수 없어요 (error={payload.get('error')}).",
             )
-        if "pages" in payload and not payload.get("pages") and not payload.get("items") and not payload.get("products"):
+        if "pages" in payload and not any(payload.get(k) for k in ("pages", "items", "products", "event_currencies")):
             raise HTTPException(status_code=400, detail="추출된 확률 페이지(pages)가 비어 있어요.")
 
         def _apply_import() -> dict[str, Any]:
@@ -3736,6 +3770,7 @@ def create_app(
                 "total_items": len(merged.get("items") or {}),
                 "remaining_missing_targets": remaining,
                 "needs_extraction": bool(remaining),
+                "unvalued_items": list_unvalued_items(shop_cat, shop_prob),
                 "fc": fc,
                 "mileage": mileage,
                 "hf_sync": hf_sync,

@@ -59,6 +59,14 @@ def main(argv: list[str] | None = None) -> int:
     p_hist.add_argument("--spid", type=int, required=True)
     p_hist.add_argument("--grade", type=int, required=True)
 
+    p_lim = sub.add_parser("sync-limited", help="공식 스쿼드/로스터 업데이트 기반 생성 제한 선수 목록 동기화")
+    p_lim.add_argument("--force", action="store_true", help="이미 읽은 공지/업데이트 페이지도 다시 수집")
+
+    p_shop_cards = sub.add_parser("sync-shop-cards", help="상점 팩 시즌의 미수집 카드 및 시세 동기화")
+    p_shop_cards.add_argument("--max-requests", type=int, default=180, help="최대 데이터센터 검색 요청 수 (기본 180)")
+    p_shop_cards.add_argument("--rank-packs-only", action="store_true", help="rank_pack 시즌만 동기화 (player_pack 전용 시즌 제외)")
+    p_shop_cards.add_argument("--force", action="store_true", help="최근 동기화한 시즌도 다시 수집")
+
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING, format="%(levelname)s %(message)s")
 
@@ -135,6 +143,36 @@ def main(argv: list[str] | None = None) -> int:
                 first, last = history.points[0], history.points[-1]
                 print(f"spid {args.spid} {args.grade}강: 현재가 {format_bp(history.current_price)}, "
                       f"{len(history.points)}일치 ({first[0]} {format_bp(first[1])} → {last[0]} {format_bp(last[1])})")  # fmt: skip
+                return 0
+
+            if args.command == "sync-limited":
+                from .limited import sync_limited_players
+
+                res = sync_limited_players(client, args.db, force=args.force)
+                print(
+                    f"생성 제한 동기화 완료: 신규 소스 {res.sources_fetched}건 (스킵 {res.sources_skipped}건),"
+                    f" 추가 이벤트 {res.events_added}건, 해제 이벤트 {res.events_removed}건,"
+                    f" 최종 제한 pid {res.limited_total}명"
+                    + (f", 실패 {res.errors}건" if res.errors else "")
+                )
+                return 0
+
+            if args.command == "sync-shop-cards":
+                from .shop_sync import sync_shop_season_cards
+
+                res = sync_shop_season_cards(
+                    client,
+                    args.db,
+                    include_player_packs=not args.rank_packs_only,
+                    max_requests=args.max_requests,
+                    force=args.force,
+                )
+                print(
+                    f"상점 시즌 카드 동기화 완료: 대상 {res.seasons_synced}/{res.seasons_due}개 시즌,"
+                    f" 카드 {res.cards_saved}장, 요청 {res.requests}회"
+                    + (f", 일부 절단 {res.truncated_seasons}개 시즌" if res.truncated_seasons else "")
+                    + (f", 실패 {res.errors}건" if res.errors else "")
+                )
                 return 0
     finally:
         storage.close()

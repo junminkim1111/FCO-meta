@@ -21,7 +21,7 @@ function formatBpShort(val) {
 }
 
 export function mountEfficiencyView(container, deps) {
-  const { api, el, photo, askShopChat } = deps;
+  const { api, el, photo } = deps;
 
   const state = {
     tab: "shop",    // "shop" | "upgrade"
@@ -41,6 +41,7 @@ export function mountEfficiencyView(container, deps) {
     shopQuery: "",
     shopMetric: "expected",
     shopPerCurrency: true,
+    shopPriceSort: "", // "" | "price_desc" | "price_asc"
     shopRisk: "all",
     shopHasSpecial: false,
     shopBudget: 10_000,
@@ -50,13 +51,16 @@ export function mountEfficiencyView(container, deps) {
     shopMeta: null,
     shopRec: null,
     shopRecIds: new Set(),
-    shopRecLoadedKey: null,
     shopSelected: null,
+    shopItemStack: [],
     shopListScrollY: 0,
+    shopDetailScrollY: 0,
     upgSeq: 0,
     shopSeq: 0,
     shopRecSeq: 0,
+    shopItemSeq: 0,
   };
+  const shopItemCache = new Map();
 
   const tabSeg = rubberSegment({
     ariaLabel: "효율 메뉴",
@@ -442,11 +446,12 @@ export function mountEfficiencyView(container, deps) {
   // 2. 상점 효율 (기댓값 · 중간값 · 상위 10% · 하위 10% · 예산별 추천 · 챗봇 연동)
   // =========================================================================
   const RISK_LABELS = { stable: "안정형", balanced: "균형형", gamble: "도박형" };
-  const STYLE_LABELS = { expected: "평균 효율 최고", stable: "안정형 우선", gamble: "대박형 우선" };
-  const BUDGET_PRESETS = {
-    fc: [[10000, "1만"], [30000, "3만"], [50000, "5만"]],
-    mileage: [[10000, "1만"], [100000, "10만"], [200000, "20만"]],
-    special: [[10000, "1만"], [30000, "3만"], [50000, "5만"]],
+  const KIND_LABELS = { package: "패키지", pack: "선수팩", box: "상자", bp: "BP" };
+  const COMP_KINDS = { rank_pack: "pack", player_pack: "pack", player_table: "pack", box: "box", bundle: "box", bp: "bp", bp_range: "bp", fixed_dist: "bp" };
+  // 상품 종류: 덤으로 주는 코인은 빼고, BP 카드가 먼저면 BP, 여러 가지가 들었으면 패키지, 하나면 그것의 종류
+  const shopKind = (p) => {
+    const main = (p.components || []).filter((c) => c.status !== "non_bp"), kind = COMP_KINDS[main[0]?.kind];
+    return main.length > 1 && kind !== "bp" ? "package" : kind;
   };
   const num = (v) => Math.round(Number(v) || 0).toLocaleString();
   const curLabelOf = (cat = state.shopCategory) => (cat === "mileage" ? "MP" : "FC");
@@ -455,27 +460,64 @@ export function mountEfficiencyView(container, deps) {
     const p = Number(price || 0).toLocaleString();
     return isWonCurrency(cur) ? `${p}원` : `${p} ${cur}`;
   };
-  const effUnit = (cur) => (isWonCurrency(cur) ? "BP/won" : `BP/${cur}`);
-  const recKey = () => `${state.shopCategory}:${state.shopBudget}:${state.shopStyle}`;
-  const sortOptionValue = () => (state.shopPerCurrency ? `${state.shopMetric}_eff` : "expected_bp");
+  // 1억 이상은 '7.45억'처럼 소수 둘째 자리까지, 1만 이상은 '4,645만'처럼 만 단위까지
+  const bpDecimal = (v) => (v >= 99995000 ? `${(v / 1e8).toLocaleString(undefined, { maximumFractionDigits: 2 })}억`
+    : v >= 1e4 ? `${num(v / 1e4)}만` : formatBpShort(v));
+  const coin = (cur) => el("span", { class: `shop-coin ${cur.toLowerCase()}`, role: "img", ariaLabel: cur });
+  const bpCoin = () => coin("BP");
+  const effCoin = () => el("span", { class: "shop-coin eff", ariaHidden: "true" });
+  // 목록 가격: FC·MP 글자 대신 웹상점 동전 그림
+  const priceNodes = (price, cur) => (cur === "FC" || cur === "MP"
+    ? [Number(price || 0).toLocaleString(), coin(cur)]
+    : [formatPrice(price, cur)]);
+  // 효율 점수: FC는 1FC당 BP ÷ 1,000, MP는 1MP당 BP 그대로
+  const effScore = (eff, cur) => (cur === "MP" ? num(eff) : (Number(eff || 0) / 1000).toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 }));
+  const sortOptionValue = () => state.shopPriceSort || (state.shopPerCurrency ? `${state.shopMetric}_eff` : "expected_bp");
   const shortDate = (iso) => (iso ? String(iso).slice(5, 10).replace("-", ".") : "");
   const shortPeriod = (period) => {
     if (!period) return "";
     const parts = String(period).split("~");
     if (parts.length === 2) {
       const end = parts[1].trim().match(/(\d{2}\.\d{2})/);
-      if (end) return `~${end[1]}`;
+      return end ? `${end[1]}까지` : "";
     }
     return String(period).trim();
+  };
+  const riskBadge = (p) => (p.risk && ["exact", "partial"].includes(p.coverage || "exact")
+    ? el("span", { class: `shop-risk ${p.risk}`, text: RISK_LABELS[p.risk] || p.risk })
+    : el("span", { class: `shop-badge ${p.coverage === "pending_prob" ? "pending" : "non-bp"}`, text: p.coverage === "pending_prob" ? "확률 대기" : "비BP" }));
+  // 구성품 한 줄: 왼쪽에 넥슨 상자·팩 그림, 오른쪽에 이름과 값. 그림이 있는 목록에서 그림이 없는 줄은 BP면 동전, 아니면 자리만 비워 이름 줄을 맞춘다
+  const compBody = (row, rows, ...body) => [
+    row.image ? el("img", { class: "shop-comp-img", src: row.image, alt: "", loading: "lazy", onerror() { this.style.visibility = "hidden"; } })
+      : rows.some((r) => r.image) ? el("span", { class: "shop-comp-noimg" }, ["bp", "bp_range", "fixed_dist"].includes(row.kind) ? bpCoin() : null) : null,
+    el("div", { class: "shop-comp-main" }, ...body)];
+  const gradeTier = (g) => (g >= 11 ? "platinum" : g >= 8 ? "gold" : g >= 5 ? "silver" : g >= 2 ? "bronze" : "");
+  const gradeChip = (g) => (g ? el("span", { class: `gr ${gradeTier(g)}`.trim(), text: String(g), ariaLabel: `${g}강` }) : null);
+  function fmtProb(p) {
+    const pct = (Number(p) || 0) * 100;
+    if (pct <= 0) return "0%";
+    if (pct >= 0.01) return `${pct.toFixed(2)}%`;
+    if (pct >= 0.0001) return `${pct.toFixed(4)}%`;
+    const s = pct.toFixed(6).replace(/0+$/, "").replace(/\.$/, "");
+    return s === "0" ? `${pct.toFixed(8).replace(/0+$/, "").replace(/\.$/, "")}%` : `${s}%`;
+  }
+  const shortLabel = (s, n = 16) => {
+    const t = String(s || "").trim();
+    return t.length > n ? `${t.slice(0, n)}…` : t;
   };
 
   const shopListWrap = el("div", { class: "shop-list-wrap" });
   const shopDetailWrap = el("div", { class: "shop-detail-page", hidden: true });
   const shopControls = el("div", { class: "shop-controls" });
-  const shopRecCard = el("details", { class: "shop-rec-card", ariaLabel: "예산별 추천 조합" });
+  // 예산별 추천받기: 열면 제목이 사라지고 그 자리에 문장이 올라온다. 접는 화살표만 남는다
+  const recToggle = el("button", { type: "button", class: "shop-rec-toggle", ariaExpanded: "false", onclick: () => openRec(!recOpen()) }, el("strong", { text: "예산별 추천받기" }));
+  const shopRecCard = el("div", { class: "shop-rec-card" });
+  const recOpen = () => shopRecCard.classList.contains("is-open");
+  const openRec = (on) => { shopRecCard.classList.toggle("is-open", on); recToggle.ariaExpanded = String(on); };
   const shopFilterBar = el("div", { class: "shop-filter-bar" });
+  const shopMetaFoot = el("div", { class: "shop-meta-inline" });
   const shopList = el("div", { class: "shop-list" });
-  shopListWrap.replaceChildren(shopControls, shopRecCard, shopFilterBar, shopList);
+  shopListWrap.replaceChildren(shopControls, shopRecCard, shopFilterBar, shopList, shopMetaFoot);
   shopPane.replaceChildren(shopListWrap, shopDetailWrap);
 
   function trackShop() {
@@ -508,13 +550,10 @@ export function mountEfficiencyView(container, deps) {
         state.shopCategory = v;
         state.shopBudget = state.shopBudgetByCat[v] ?? (v === "mileage" ? 100_000 : 10_000);
         state.shopRisk = "all";
-        state.shopRecLoadedKey = null;
-        state.shopRec = null;
-        state.shopRecIds = new Set();
+        clearRec();
         syncRecControls();
         trackShop();
         loadShop();
-        if (shopRecCard.open) loadShopRecommend();
       },
     });
     catSegSlot.replaceChildren(catSeg);
@@ -526,13 +565,16 @@ export function mountEfficiencyView(container, deps) {
     align: "right",
     value: sortOptionValue(),
     options: [
-      { value: "expected_eff", label: "평균 BP/재화 순" },
-      { value: "bottom10_eff", label: "안정순 (하위10%)" },
-      { value: "median_eff", label: "중간값 순" },
-      { value: "top10_eff", label: "대박순 (상위10%)" },
+      { value: "expected_eff", label: "효율 점수 순" },
+      { value: "bottom10_eff", label: "저점순 (하위 10%)" },
+      { value: "top10_eff", label: "고점순 (상위 10%)" },
       { value: "expected_bp", label: "총 기대 BP 순" },
+      { value: "price_desc", label: "높은 가격순" },
+      { value: "price_asc", label: "낮은 가격순" },
     ],
     onChange: (v) => {
+      state.shopPriceSort = v.startsWith("price_") ? v : "";
+      if (state.shopPriceSort) { renderShopList(); return; } // 가격순은 받아 둔 목록을 화면에서 정렬한다
       if (v === "expected_bp") {
         state.shopMetric = "expected";
         state.shopPerCurrency = false;
@@ -544,125 +586,114 @@ export function mountEfficiencyView(container, deps) {
     },
   });
 
-  ensureCatSeg(false);
-  shopControls.replaceChildren(el("div", { class: "eff-filter-row" }, catSegSlot, sortSel));
+  const riskSel = glideSelect({
+    ariaLabel: "상품 유형",
+    value: state.shopRisk,
+    options: Object.entries({ all: "전체 유형", ...RISK_LABELS, ...KIND_LABELS }).map(([value, label]) => ({ value, label })),
+    onChange: (v) => { state.shopRisk = v; renderShopList(); },
+  });
 
-  // --- 슬림 예산 추천 바 (1줄 입력·성향 + 1줄 요약·챗봇 + 추천 칩) ---
-  const styleSeg = rubberSegment({
-    ariaLabel: "추천 성향",
+  ensureCatSeg(false);
+  shopControls.replaceChildren(catSegSlot);
+  shopFilterBar.replaceChildren(riskSel, sortSel);
+
+  // --- 예산별 추천받기: 문장형 입력 → 추천 버튼 → 결과 상자 ---
+  const styleSel = glideSelect({
+    ariaLabel: "추구하는 결과",
     value: state.shopStyle,
-    items: [
+    options: [
+      { value: "stable", label: "저점" },
       { value: "expected", label: "평균" },
-      { value: "stable", label: "안정" },
-      { value: "gamble", label: "대박" },
+      { value: "gamble", label: "고점" },
     ],
     onChange: (v) => {
       if (v === state.shopStyle) return;
       state.shopStyle = v;
-      loadShopRecommend();
+      styleSel.dataset.style = v;
+      clearRec();
     },
   });
 
-  const budgetIn = el("input", {
-    type: "number",
-    min: "1",
-    max: "10000000",
-    step: "100",
-    class: "shop-budget-in",
-    value: String(state.shopBudget),
-    ariaLabel: "보유 재화 예산",
-    placeholder: "보유 FC 입력",
-  });
-  const budgetUnit = el("span", { class: "shop-budget-unit", text: curLabelOf() });
-  const presetWrap = el("div", { class: "shop-rec-presets", role: "group", ariaLabel: "예산 프리셋" });
-  const recBody = el("div", { class: "shop-rec-body" });
-
-  let recTimer = 0;
-  const commitBudget = (raw, { immediate = false } = {}) => {
-    const parsed = Math.round(Number(raw));
-    if (!Number.isFinite(parsed) || parsed < 1) return;
-    const clamped = Math.min(10_000_000, parsed);
-    state.shopBudget = clamped;
-    state.shopBudgetByCat[state.shopCategory] = clamped;
-    clearTimeout(recTimer);
-    if (immediate) {
-      recordFeature("shop_recommend");
-      loadShopRecommend();
-    } else {
-      recTimer = setTimeout(() => {
-        recordFeature("shop_recommend");
-        loadShopRecommend();
-      }, 280);
-    }
+  const budgetIn = el("input", { type: "text", inputMode: "numeric", autocomplete: "off", maxLength: 10, placeholder: "0", class: "shop-budget-in" });
+  const readBudget = () => Number(budgetIn.value.replace(/\D/g, ""));
+  const fitBudget = () => { // 문장 속 글자처럼 숫자만큼만 넓다. 문장 크기도 그 길이에 맞춘다 (--len)
+    const len = Math.max(2, budgetIn.value.replace(/,/g, "").length) + (budgetIn.value.match(/,/g)?.length || 0) * 0.45 + 0.3;
+    budgetIn.style.width = `${len}ch`; shopRecCard.style.setProperty("--len", len);
   };
-  budgetIn.addEventListener("input", () => commitBudget(budgetIn.value));
-  budgetIn.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      commitBudget(budgetIn.value, { immediate: true });
-    }
+  const showBudget = (v) => { budgetIn.value = v ? v.toLocaleString() : ""; fitBudget(); };
+  const budgetUnit = el("span");
+  const recBody = el("div", { class: "shop-rec-body", ariaLive: "polite" });
+
+  // 결과가 떠 있는 동안(조건이 그대로인 동안) 추천 버튼은 초기화 버튼이 된다
+  const goBtn = el("button", { type: "submit", class: "shop-rec-go", text: "추천받기" });
+  const setGo = (done) => {
+    goBtn.type = done ? "button" : "submit"; // 금액칸에서 Enter는 초기화가 아니라 다시 추천
+    goBtn.textContent = done ? "초기화" : "추천받기";
+    goBtn.classList.toggle("reset", done);
+  };
+  goBtn.addEventListener("click", (e) => {
+    if (goBtn.type !== "button") return;
+    e.preventDefault();
+    if (e.detail > 1) return; // 추천받기를 두 번 눌러도 막 나온 결과가 지워지지 않게
+    state.shopStyle = "expected";
+    state.shopBudget = state.shopCategory === "mileage" ? 100_000 : 10_000;
+    state.shopBudgetByCat[state.shopCategory] = state.shopBudget;
+    clearRec();
+    syncRecControls();
   });
 
-  function renderPresets() {
-    const cur = curLabelOf();
-    const list = BUDGET_PRESETS[state.shopCategory] || BUDGET_PRESETS.fc;
-    presetWrap.replaceChildren(...list.map(([val, lbl]) => {
-      const b = el("button", {
-        type: "button",
-        class: state.shopBudget === val ? "shop-preset on" : "shop-preset",
-        text: lbl,
-      });
-      b.addEventListener("click", () => {
-        state.shopBudget = val;
-        state.shopBudgetByCat[state.shopCategory] = val;
-        budgetIn.value = String(val);
-        renderPresets();
-        recordFeature("shop_recommend");
-        loadShopRecommend();
-      });
-      return b;
-    }));
+  // 조건이 바뀌면 앞 조건의 결과를 지운다 (계산 중이던 응답도 버린다)
+  function clearRec() {
+    state.shopRecSeq++;
+    state.shopRec = null;
+    state.shopRecIds = new Set();
+    recBody.replaceChildren();
+    setGo(false);
   }
+  budgetIn.addEventListener("input", () => { fitBudget(); clearRec(); });
+  budgetIn.addEventListener("blur", () => showBudget(readBudget()));
 
-  const recHintEl = el("span", { class: "stat" });
-  const recSummaryEl = el("summary", { class: "shop-rec-toggle" },
-    el("span", { class: "shop-rec-toggle-text" },
-      el("strong", { text: "예산별 추천 조합" }),
-      recHintEl));
+  const recForm = el("form", { class: "shop-rec-panel", noValidate: true },
+    el("div", { class: "shop-rec-line" },
+      el("label", { class: "shop-rec-line" }, el("span", { text: "저는" }), budgetIn, budgetUnit),
+      el("span", { class: "shop-rec-line" }, styleSel, el("span", { text: "을 추구해요." }))),
+    goBtn,
+    recBody);
+  recForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const budget = Math.min(10_000_000, readBudget());
+    if (!(budget >= 1)) { budgetIn.focus(); return; }
+    state.shopBudget = budget;
+    state.shopBudgetByCat[state.shopCategory] = budget;
+    showBudget(budget);
+    recordFeature("shop_recommend");
+    loadShopRecommend();
+  });
 
   function syncRecControls() {
     const cur = curLabelOf();
-    recHintEl.textContent = `보유 ${cur}별 최적 패키지 추천`;
-    budgetUnit.textContent = cur;
-    budgetIn.ariaLabel = `보유 ${cur} 예산`;
-    budgetIn.placeholder = `보유 ${cur} 입력`;
-    budgetIn.value = String(state.shopBudget);
-    styleSeg.set(state.shopStyle);
-    renderPresets();
+    budgetUnit.replaceChildren(coin(cur), "를 가지고 있고");
+    budgetIn.ariaLabel = `보유 ${cur}`;
+    showBudget(state.shopBudget);
+    styleSel.value = state.shopStyle;
+    styleSel.dataset.style = state.shopStyle;
+    budgetIn.dataset.cur = cur;
   }
 
-  const recPanel = el("div", { class: "shop-rec-panel" },
-    el("div", { class: "shop-rec-top" },
-      el("div", { class: "shop-rec-input-group" },
-        el("label", { class: "shop-budget-field" }, budgetIn, budgetUnit),
-        presetWrap),
-      styleSeg),
-    recBody);
-  shopRecCard.replaceChildren(recSummaryEl, recPanel);
-  shopRecCard.addEventListener("toggle", () => {
-    if (shopRecCard.open && state.shopRecLoadedKey !== recKey()) {
-      loadShopRecommend();
-    }
-  });
+  shopRecCard.replaceChildren(recToggle, el("div", { class: "shop-rec-fold" }, el("div", {}, recForm)));
   syncRecControls();
 
   function closeShopProduct({ restoreScroll = true } = {}) {
-    if (!state.shopSelected && shopDetailWrap.hidden) return;
+    if (!state.shopSelected && !state.shopItemStack.length && shopDetailWrap.hidden) return;
+    state.shopItemSeq++;
+    state.shopItemStack = [];
     state.shopSelected = null;
+    shopDetailWrap.classList.remove("shop-item-page");
     shopDetailWrap.hidden = true;
     shopListWrap.hidden = false;
     if (restoreScroll) {
       const y = state.shopListScrollY;
+      state.shopRow?.focus({ preventScroll: true });
       requestAnimationFrame(() => window.scrollTo({ top: y, behavior: "auto" }));
     }
   }
@@ -670,14 +701,97 @@ export function mountEfficiencyView(container, deps) {
   function openShopProduct(prod) {
     if (!prod) return;
     if (!shopListWrap.hidden) state.shopListScrollY = window.scrollY || 0;
+    const row = shopList.contains(document.activeElement) ? document.activeElement : null; // 줄에서 열었으면 초점을 뒤로가기로, 돌아오면 그 줄로
+    state.shopRow = row;
+    state.shopItemSeq++;
+    state.shopItemStack = [];
     state.shopSelected = prod;
+    shopDetailWrap.classList.remove("shop-item-page");
     shopListWrap.hidden = true;
     shopDetailWrap.hidden = false;
     renderShopDetail(prod);
+    if (row) shopDetailWrap.querySelector(".shop-back").focus({ preventScroll: true });
     recordFeature("shop_product");
     const rect = container.getBoundingClientRect();
     if (rect.top < 0) {
       container.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
+    }
+  }
+
+  function scrollToContainerTop() {
+    const rect = container.getBoundingClientRect();
+    if (rect.top < 0) {
+      container.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
+    }
+  }
+
+  function popShopItem() {
+    state.shopItemSeq++;
+    if (!state.shopItemStack.length) {
+      closeShopProduct();
+      return;
+    }
+    state.shopItemStack.pop();
+    if (state.shopItemStack.length) {
+      const prev = state.shopItemStack[state.shopItemStack.length - 1];
+      shopDetailWrap.classList.add("shop-item-page");
+      renderShopItemDetail(prev.data, { loading: !prev.data });
+      const y = prev.scrollY || 0;
+      requestAnimationFrame(() => window.scrollTo({ top: y, behavior: "auto" }));
+    } else {
+      shopDetailWrap.classList.remove("shop-item-page");
+      renderShopDetail(state.shopSelected);
+      const y = state.shopDetailScrollY || 0;
+      requestAnimationFrame(() => window.scrollTo({ top: y, behavior: "auto" }));
+    }
+  }
+
+  async function fetchShopItem(sid, sname) {
+    const cacheKey = `${sid || ""}\0${sname || ""}`;
+    if (shopItemCache.has(cacheKey)) return shopItemCache.get(cacheKey);
+    const q = new URLSearchParams();
+    if (sid) q.set("item_id", sid);
+    if (sname) q.set("name", sname);
+    const data = await api("/api/efficiency/shop/item?" + q.toString());
+    if (shopItemCache.size >= 40) shopItemCache.delete(shopItemCache.keys().next().value);
+    shopItemCache.set(cacheKey, data);
+    return data;
+  }
+
+  async function openShopItem({ item_id = null, name = null } = {}) {
+    const sid = item_id != null && String(item_id).trim() ? String(item_id).trim() : null;
+    const sname = name != null && String(name).trim() ? String(name).trim() : null;
+    if (!sid && !sname) return;
+    if (!state.shopItemStack.length) {
+      state.shopDetailScrollY = window.scrollY || 0;
+    } else {
+      state.shopItemStack[state.shopItemStack.length - 1].scrollY = window.scrollY || 0;
+    }
+    const cacheKey = `${sid || ""}\0${sname || ""}`;
+    const cached = shopItemCache.get(cacheKey);
+    const entry = { key: cacheKey, item_id: sid, name: sname || sid, data: cached || null, scrollY: 0 };
+    state.shopItemStack.push(entry);
+    shopDetailWrap.classList.add("shop-item-page");
+    shopListWrap.hidden = true;
+    shopDetailWrap.hidden = false;
+    recordFeature("shop_item");
+    if (cached) {
+      renderShopItemDetail(cached);
+      scrollToContainerTop();
+      return;
+    }
+    const seq = ++state.shopItemSeq;
+    renderShopItemDetail({ name: entry.name }, { loading: true });
+    scrollToContainerTop();
+    try {
+      const data = await fetchShopItem(sid, sname);
+      if (seq !== state.shopItemSeq) return;
+      entry.data = data;
+      entry.name = data.name || entry.name;
+      renderShopItemDetail(data);
+    } catch (e) {
+      if (seq !== state.shopItemSeq) return;
+      renderShopItemDetail({ name: entry.name }, { error: e.message || "구성품 정보를 불러오지 못했어요." });
     }
   }
 
@@ -687,59 +801,92 @@ export function mountEfficiencyView(container, deps) {
     if (found) openShopProduct(found);
   }
 
+  // 분포 막대 눈금: 0 ~ 평균의 2배라 평균이 늘 한가운데다
+  const pos = (v, mean) => `${Math.min(100, Math.max(0, (v / (2 * Math.max(1, mean))) * 100)).toFixed(1)}%`;
+
+  // 기댓값이 0부터 굴러 올라간다 (React Bits Count Up 참고). 다 오른 뒤에만 화면 낭독기가 읽는다
+  function countUp(node, to) {
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) { node.textContent = bpDecimal(to); return; }
+    const t0 = performance.now();
+    recBody.ariaBusy = "true";
+    const tick = (now) => {
+      const t = Math.min(1, Math.max(0, now - t0) / 700);
+      node.textContent = bpDecimal(to * (1 - (1 - t) ** 4));
+      if (t < 1 && node.isConnected) requestAnimationFrame(tick);
+      else recBody.ariaBusy = "false";
+    };
+    node.textContent = bpDecimal(0);
+    requestAnimationFrame(tick);
+  }
+
+  const backIcon = (to, onclick) => el("button", { type: "button", class: "shop-back", ariaLabel: `뒤로가기: ${to}`, title: to, onclick,
+    innerHTML: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>' });
+  // 상세 맨 위: 칸 없이 왼쪽에 그림, 오른쪽에 이름과 [이름, 값…] 사실들
+  const detailHead = (image, imgClass, title, facts) => el("div", { class: "shop-detail-head" },
+    image ? el("img", { src: image, alt: "", class: imgClass, onerror() { this.remove(); } }) : null,
+    el("div", {},
+      el("h3", { class: "shop-detail-title" }, ...title),
+      el("dl", { class: "shop-facts" }, ...facts.filter(Boolean).map(([k, ...v]) => el("div", {}, el("dt", { text: k }), el("dd", {}, ...v))))));
+
+  function distBlock(d, median = null) {
+    const [lo, hi] = [d.bottom10_bp, d.top10_bp].map((v) => pos(v, d.expected_bp));
+    const bpNum = el("span");
+    countUp(bpNum, d.expected_bp);
+    return el("div", { class: "shop-rec-dist" },
+      el("span", { class: "k", text: "기댓값" }),
+      el("strong", { class: "shop-rec-ev" }, bpNum, bpCoin()),
+      el("div", { class: "shop-bar", ariaHidden: "true" },
+        el("span", { class: "shop-bar-range", style: `left:${lo};width:calc(${hi} - ${lo})` }),
+        el("i", { class: "shop-rec-dot" })),
+      el("div", { class: "shop-rec-ends" },
+        ...[["하위 10%라면", d.bottom10_bp], ...(median == null ? [] : [["중간값", median]]), ["상위 10%라면", d.top10_bp]].map(([k, v]) =>
+          el("span", {}, el("span", { class: "k", text: k }), el("strong", {}, bpDecimal(v), bpCoin())))));
+  }
+
   function renderShopRecommend(rec) {
     state.shopRec = rec;
+    setGo(true);
     state.shopRecIds = new Set((rec?.picks || []).filter((pk) => pk.id != null).map((pk) => String(pk.id)));
-    renderPresets();
     if (!rec || !rec.picks?.length) {
       recBody.replaceChildren(el("p", { class: "stat shop-rec-empty", text: rec?.note || "추천 가능한 상품이 아직 없어요." }));
       return;
     }
 
     const cur = rec.currency || curLabelOf();
-    const summaryText = el("div", { class: "shop-rec-nums" },
-      el("strong", { class: "v", text: `평균 ${formatBpShort(rec.expected_bp)} BP` }),
-      el("span", { class: "stat", text: `${num(rec.expected_eff)} ${effUnit(cur)} · ${formatPrice(rec.total_cost, cur)}` }),
-      rec.leftover > 0 ? el("span", { class: "shop-rec-left", text: `잔여 ${num(rec.leftover)}` }) : null);
+    const productOf = (pk) => (state.shopProducts || []).find((p) => String(p.id) === String(pk.id));
+    const rows = rec.picks.map((pk) => {
+      const image = productOf(pk)?.image;
+      const row = el("button", { type: "button", class: "shop-rec-pick" },
+        image ? el("img", { src: image, alt: "", loading: "lazy", onerror() { this.style.visibility = "hidden"; } }) : el("span"),
+        el("span", { class: "pk-name", text: pk.name }),
+        el("span", { class: "pk-qty", text: `${pk.qty}개` }),
+        el("span", { class: "pk-price" }, ...priceNodes(pk.total_price, pk.currency)),
+        el("strong", { class: "pk-bp" }, bpDecimal(pk.total_expected_bp), bpCoin()));
+      row.addEventListener("click", () => focusProductRow(pk.id));
+      return row;
+    });
 
-    const chatBtn = askShopChat
-      ? el("button", {
-          type: "button",
-          class: "shop-rec-chat-btn",
-          text: "챗봇에 물어보기",
-          onclick: () => askShopChat({
-            category: state.shopCategory,
-            budget: state.shopBudget,
-            style: state.shopStyle,
-            prompt: `${state.shopBudget.toLocaleString()} ${cur} 예산으로 ${STYLE_LABELS[state.shopStyle] || "평균 효율 최고"} 기준으로 상점 패키지 추천 이유랑 안정형/도박형 대안 비교해 줘.`,
-          }),
-        })
-      : null;
-
-    const summaryRow = el("div", { class: "shop-rec-summary" }, summaryText, chatBtn);
-
-    const picksWrap = el("div", { class: "shop-rec-picks" },
-      ...rec.picks.map((pk) => {
-        const chip = el("button", { type: "button", class: "shop-rec-pick" },
-          el("span", { class: "pk-name", text: `${pk.name} ×${pk.qty}` }),
-          el("span", { class: "pk-meta", text: formatPrice(pk.total_price, pk.currency) }));
-        chip.addEventListener("click", () => focusProductRow(pk.id));
-        return chip;
-      }));
-
-    recBody.replaceChildren(
-      ...[
-        summaryRow,
-        picksWrap,
-        rec.note ? el("p", { class: "stat shop-rec-note", text: rec.note }) : null,
-      ].filter(Boolean));
+    recBody.replaceChildren(el("div", { class: "shop-rec-result" },
+      el("div", { class: "shop-rec-sum" },
+        el("span", {}, el("span", { class: "k", text: "예상 사용" }), el("strong", {}, ...priceNodes(rec.total_cost, cur))),
+        el("span", {}, el("span", { class: "k", text: "효율 점수" }), el("strong", {}, effScore(rec.expected_eff, cur), effCoin()))),
+      ...rows,
+      distBlock(rec)),
+      ...(rec.picks.some((pk) => canOpen(productOf(pk))) ? [el("button", { type: "button", class: "shop-rec-go", text: "추천 상품 까보기", onclick() {
+        startUnbox(this, {
+          title: `${rec.budget.toLocaleString()} ${cur} 추천 조합`, expected: rec.expected_bp, brief: true, onDone: () => recordFeature("shop_sim"),
+          // 상품 하나를 구성품 묶음으로 보고, 산 개수만큼 한꺼번에 깐다
+          rows: rec.picks.map((pk) => ({ name: pk.name, qty: pk.qty, status: pk.coverage, drillable: true, item: { category_kind: "bundle", components: (productOf(pk)?.components || []).map((c) => ({ ...c, bp: c.total_expected_bp })) } })),
+        });
+      } })] : []),
+      ...(rec.note ? [el("p", { class: "stat shop-rec-note", text: rec.note })] : []));
   }
 
   async function loadShopRecommend() {
     const seq = ++state.shopRecSeq;
     const budget = Math.max(1, Math.round(Number(state.shopBudget) || 1));
-    const reqKey = recKey();
-    recBody.replaceChildren(el("p", { class: "stat shop-rec-empty", text: "최적 조합을 계산하고 있어요…" }));
+    recBody.replaceChildren(el("div", { class: "rec-loading" }, el("div", { class: "logo-loader", role: "status", ariaLabel: "추천 조합 계산 중" })));
+    setGo(false);
     try {
       const q = new URLSearchParams({
         budget: String(budget),
@@ -748,7 +895,6 @@ export function mountEfficiencyView(container, deps) {
       });
       const rec = await api("/api/efficiency/shop/recommend?" + q.toString());
       if (seq !== state.shopRecSeq) return;
-      state.shopRecLoadedKey = reqKey;
       renderShopRecommend(rec);
     } catch (e) {
       if (seq !== state.shopRecSeq) return;
@@ -757,33 +903,14 @@ export function mountEfficiencyView(container, deps) {
   }
 
   function renderShopFilterBar() {
-    const items = [
-      ["all", "전체"],
-      ["stable", "안정형"],
-      ["balanced", "균형형"],
-      ["gamble", "도박형"],
-    ];
     const d = state.shopMeta;
     const dateTxt = shortDate(d?.updated_at);
-    const metaRight = el("div", { class: "shop-meta-inline" },
+    shopMetaFoot.replaceChildren(...[
       dateTxt ? el("span", { class: "stat", text: `${dateTxt} 기준` }) : null,
-      d?.prob_url ? el("a", { class: "shop-meta-link", href: d.prob_url, target: "_blank", rel: "noopener noreferrer", text: "확률표 ↗" }) : null);
+      d?.prob_url ? el("a", { class: "shop-meta-link", href: d.prob_url, target: "_blank", rel: "noopener noreferrer", text: "확률표 ↗" }) : null,
+    ].filter(Boolean));
 
-    shopFilterBar.replaceChildren(
-      el("div", { class: "shop-risk-filters", role: "group", ariaLabel: "상품 유형 필터" },
-        ...items.map(([key, label]) => {
-          const b = el("button", {
-            type: "button",
-            class: state.shopRisk === key ? "eff-pill on" : "eff-pill",
-            text: label,
-          });
-          b.addEventListener("click", () => {
-            state.shopRisk = key;
-            renderShopList();
-          });
-          return b;
-        })),
-      metaRight);
+    riskSel.value = state.shopRisk;
   }
 
   function renderShopList() {
@@ -798,37 +925,32 @@ export function mountEfficiencyView(container, deps) {
       return;
     }
 
-    const prods = state.shopRisk === "all"
+    let prods = state.shopRisk === "all"
       ? allProds
-      : allProds.filter((p) => p.risk === state.shopRisk);
+      : allProds.filter((p) => p.risk === state.shopRisk || shopKind(p) === state.shopRisk);
+    const priceDir = { price_desc: -1, price_asc: 1 }[state.shopPriceSort];
+    if (priceDir) prods = [...prods].sort((a, b) => priceDir * (Number(a.price || 0) - Number(b.price || 0)));
 
     if (!prods.length) {
-      shopList.replaceChildren(el("p", { class: "stat shop-rec-empty", text: `'${RISK_LABELS[state.shopRisk] || state.shopRisk}' 유형 상품이 없어요.` }));
+      shopList.replaceChildren(el("p", { class: "stat shop-rec-empty", text: `'${RISK_LABELS[state.shopRisk] || KIND_LABELS[state.shopRisk]}' 유형 상품이 없어요.` }));
       return;
     }
 
     const rows = prods.map((p) => {
       const cov = p.coverage || "exact";
       const hasDist = (cov === "exact" || cov === "partial") && p.risk;
-      const statusPill = hasDist
-        ? el("span", { class: `shop-risk ${p.risk}`, text: RISK_LABELS[p.risk] || p.risk })
-        : el("span", { class: `shop-badge ${cov === "pending_prob" ? "pending" : "non-bp"}`, text: cov === "pending_prob" ? "확률 대기" : "비BP" });
-
       const bpCell = hasDist
-        ? el("td", { class: "col-bp" }, el("strong", { class: "shop-main-val", text: formatBpShort(p.expected_bp) }))
+        ? el("td", { class: "col-bp" }, el("strong", { class: "shop-main-val" }, bpDecimal(p.expected_bp), bpCoin()))
         : el("td", { class: "col-bp" }, el("span", { class: "shop-main-val muted", text: "-" }));
 
       const effCell = hasDist
-        ? el("td", { class: "col-eff" },
-            el("div", { class: "shop-cell-eff" },
-              el("span", { class: "shop-eff-num", text: num(p.expected_eff) }),
-              el("span", { class: "shop-eff-unit", text: effUnit(p.currency) })))
+        ? el("td", { class: "col-eff" }, el("span", { class: "shop-eff-num", text: effScore(p.expected_eff, p.currency) }), effCoin())
         : el("td", { class: "col-eff" }, el("span", { class: "shop-main-val muted", text: "-" }));
 
       const tr = el("tr", {
         class: `shop-row cov-${cov}`,
         "data-product-id": p.id != null ? String(p.id) : "",
-        tabindex: "0",
+        tabIndex: 0,
         role: "button",
         ariaLabel: `${p.name} 상세 보기`,
       },
@@ -837,9 +959,9 @@ export function mountEfficiencyView(container, deps) {
             p.image ? el("img", { src: p.image, alt: "", class: "shop-thumb", loading: "lazy", onerror() { this.remove(); } }) : null,
             el("div", { class: "shop-name-inline" },
               el("strong", { class: "shop-row-name", text: p.name }), " ",
-              statusPill,
-              el("span", { class: "shop-price-inline", text: formatPrice(p.price, p.currency) })))),
-        el("td", { class: "col-price", text: formatPrice(p.price, p.currency) }),
+              riskBadge(p), cov === "partial" ? el("span", { class: "shop-badge partial", text: "일부만 계산", title: "값을 모르는 구성품은 빼고 계산했어요." }) : null,
+              el("span", { class: "shop-price-inline" }, ...priceNodes(p.price, p.currency))))),
+        el("td", { class: "col-price" }, ...priceNodes(p.price, p.currency)),
         bpCell,
         effCell);
       tr.addEventListener("click", () => openShopProduct(p));
@@ -857,8 +979,8 @@ export function mountEfficiencyView(container, deps) {
         el("tr", {},
           el("th", { scope: "col", class: "col-item", text: "상품" }),
           el("th", { scope: "col", class: "col-price", text: "가격" }),
-          el("th", { scope: "col", class: "col-bp", text: "기댓값 (BP)" }),
-          el("th", { scope: "col", class: "col-eff", text: "효율" }))),
+          el("th", { scope: "col", class: "col-bp", text: "기댓값" }),
+          el("th", { scope: "col", class: "col-eff", text: "효율 점수" }))),
       el("tbody", {}, ...rows));
     shopList.replaceChildren(el("div", { class: "shop-table-wrap" }, table));
   }
@@ -869,88 +991,21 @@ export function mountEfficiencyView(container, deps) {
     const inRec = p.id != null && state.shopRecIds.has(String(p.id));
     const probUrl = state.shopMeta?.prob_url || null;
 
-    const backBtn = el("button", { type: "button", class: "rec-back", text: "← 목록" });
-    backBtn.addEventListener("click", () => closeShopProduct());
+    const limit = String(p.limit || "").match(/(계정|월|주|일)\s*(\d+회)/);
+    const until = shortPeriod(p.period);
+    const head = detailHead(p.image, "shop-detail-thumb", [p.name, inRec ? " " : null, inRec ? el("span", { class: "shop-in-rec", text: "추천" }) : null], [
+      [hasDist ? "성향" : "상태", riskBadge(p)],
+      ["가격", ...priceNodes(p.price, p.currency)],
+      hasDist ? ["효율 점수", effScore(p.expected_eff, p.currency), effCoin()] : null,
+      limit ? ["구매 제한", limit[1] === "계정" ? `계정당 ${limit[2]}` : `${limit[1]} ${limit[2]}`] : null,
+      until ? ["판매 기간", until] : null,
+    ]);
 
-    const askBtn = askShopChat
-      ? el("button", {
-          type: "button",
-          class: "shop-rec-chat-btn",
-          text: "챗봇에 물어보기",
-          onclick: () => askShopChat({
-            category: state.shopCategory,
-            budget: state.shopBudget,
-            style: state.shopStyle,
-            selected: p.name.slice(0, 60),
-            prompt: `${p.name} (${formatPrice(p.price, p.currency)}) 기대 BP·효율이랑 안정형/도박형 성격, 살 만한지 분석해 줘.`,
-          }),
-        })
-      : null;
+    const hero = hasDist ? el("section", { class: "shop-detail-section shop-rec-result" }, distBlock(p, p.median_bp)) : null;
 
-    const topBar = el("div", { class: "shop-detail-top" }, backBtn, askBtn);
-
-    const metaParts = [formatPrice(p.price, p.currency)];
-    if (p.limit) metaParts.push(p.limit);
-    const sp = shortPeriod(p.period);
-    if (sp) metaParts.push(sp);
-
-    const heroHeadline = hasDist
-      ? el("div", { class: "shop-detail-headline" },
-          el("div", { class: "shop-detail-main-nums" },
-            el("strong", { class: "shop-detail-bp", text: `평균 ${formatBpShort(p.expected_bp)} BP` }),
-            el("span", { class: "shop-eff-val", text: `${num(p.expected_eff)} ${effUnit(p.currency)}` })),
-          el("div", { class: "shop-detail-type" },
-            el("span", { class: `shop-risk ${p.risk}`, text: RISK_LABELS[p.risk] || p.risk }),
-            p.floor_ratio != null ? el("span", { class: "stat", text: `하위10% = 평균의 ${Math.round(p.floor_ratio * 100)}%` }) : null))
-      : null;
-
-    const hero = el("section", { class: "shop-detail-hero" },
-      el("div", { class: "shop-detail-hero-head" },
-        p.image ? el("img", { src: p.image, alt: "", class: "shop-detail-thumb", onerror() { this.remove(); } }) : null,
-        el("div", { class: "shop-detail-title-wrap" },
-          el("div", { class: "shop-title-line" },
-            el("h3", { class: "shop-detail-title", text: p.name }),
-            inRec ? el("span", { class: "shop-in-rec", text: "추천" }) : null),
-          el("p", { class: "stat shop-detail-meta", text: metaParts.join(" · ") }))),
-      heroHeadline);
-
-    const pos = (v, mean) => `${Math.min(100, Math.max(0, (v / (2 * Math.max(1, mean))) * 100)).toFixed(1)}%`;
-    const distSection = hasDist
-      ? el("section", { class: "shop-detail-section" },
-          el("h4", { text: "기대 BP 분포" }),
-          el("div", {
-            class: "shop-bar",
-            role: "img",
-            ariaLabel: `하위 10% ${formatBpShort(p.bottom10_bp)} BP, 중간값 ${formatBpShort(p.median_bp)} BP, 평균 ${formatBpShort(p.expected_bp)} BP, 상위 10% ${formatBpShort(p.top10_bp)} BP`,
-          },
-            el("span", { class: `shop-bar-range ${p.risk}`, style: `left:${pos(Number(p.bottom10_bp), Number(p.expected_bp))};width:calc(${pos(Number(p.top10_bp), Number(p.expected_bp))} - ${pos(Number(p.bottom10_bp), Number(p.expected_bp))})` }),
-            el("span", { class: "shop-bar-mean", title: "평균" }),
-            el("span", { class: "shop-bar-median", style: `left:${pos(Number(p.median_bp), Number(p.expected_bp))}`, title: "중간값" })),
-          el("div", { class: "shop-detail-grid" },
-            ...[
-              ["하위 10%", p.bottom10_bp, p.bottom10_eff],
-              ["중간값", p.median_bp, p.median_eff],
-              ["평균", p.expected_bp, p.expected_eff],
-              ["상위 10%", p.top10_bp, p.top10_eff],
-            ].map(([label, bp, eff]) => el("div", { class: "shop-detail-cell" },
-              el("span", { class: "k", text: label }),
-              el("strong", { class: "v", text: `${formatBpShort(bp)} BP` }),
-              el("span", { class: "s", text: `${num(eff)} ${effUnit(p.currency)}` })))),
-          p.max_purchases && p.max_purchases > 1
-            ? el("p", {
-                class: "stat shop-max-note",
-                text: `최대 ${p.max_purchases}회 (${formatPrice(p.price * p.max_purchases, p.currency)}) 구매 시 평균 약 ${formatBpShort(p.expected_bp * p.max_purchases)} BP`,
-              })
-            : null)
-      : null;
-
-    const compStatusLabel = (c) => {
-      if (c.status === "exact") return c.total_expected;
-      if (c.status === "partial") return `${c.total_expected} (일부)`;
-      if (c.status === "no_price_data") return "시세 없음";
-      if (c.status === "non_bp") return "비BP";
-      return "확률 대기";
-    };
+    const compAmount = (c) => (c.status === "exact" || c.status === "partial"
+      ? el("strong", {}, bpDecimal(c.total_expected_bp), bpCoin(), c.status === "partial" ? " (일부)" : null)
+      : el("span", { class: "stat", text: { no_price_data: "시세 없음", non_bp: "비BP" }[c.status] || "확률 대기" }));
 
     const compsList = p.components || [];
     const compsSection = el("section", { class: "shop-detail-section" },
@@ -958,10 +1013,20 @@ export function mountEfficiencyView(container, deps) {
       compsList.length
         ? el("div", { class: "shop-detail-comps" },
             ...compsList.map((c) => {
-              const share = p.expected_bp > 0 && c.total_expected_bp > 0
-                ? `${Math.round((c.total_expected_bp / p.expected_bp) * 100)}%`
-                : null;
               const subList = c.sub_items || [];
+              if (c.drillable) {
+                const btn = el("button", { type: "button", class: "shop-detail-comp is-clickable" }, ...compBody(c, compsList,
+                  el("div", { class: "shop-comp-row" },
+                    el("span", { class: "shop-comp-name", text: `${c.name} ×${c.qty}` }),
+                    el("span", { class: "shop-comp-val-wrap" }, compAmount(c), el("span", { class: "shop-comp-chev", ariaHidden: "true", text: "›" }))),
+                  c.qty > 1 && c.status === "exact"
+                    ? el("div", { class: "stat shop-comp-unit", text: `개당 ${bpDecimal(c.unit_expected_bp)}` })
+                    : subList.length
+                      ? el("div", { class: "stat shop-comp-unit", text: `세부 구성품 ${subList.length}종 · 눌러서 확률 보기` })
+                      : null));
+                btn.addEventListener("click", () => openShopItem({ item_id: c.item_id, name: c.name }));
+                return btn;
+              }
               const subNode = subList.length >= 4
                 ? el("details", { class: "shop-sub-fold" },
                     el("summary", { text: `세부 구성품 ${subList.length}종 보기` }),
@@ -969,16 +1034,14 @@ export function mountEfficiencyView(container, deps) {
                 : subList.length
                   ? el("div", { class: "shop-sub-items" }, ...subList.map((si) => el("span", { text: `· ${si}` })))
                   : null;
-              return el("div", { class: "shop-detail-comp" },
+              return el("div", { class: "shop-detail-comp" }, ...compBody(c, compsList,
                 el("div", { class: "shop-comp-row" },
-                  el("strong", { text: `${c.name} ×${c.qty}` }),
-                  el("div", { class: "shop-comp-right" },
-                    share ? el("span", { class: "shop-comp-share", text: share }) : null,
-                    el("span", { class: c.status === "exact" ? "stat" : "shop-comp-warn", text: compStatusLabel(c) }))),
+                  el("span", { class: "shop-comp-name", text: `${c.name} ×${c.qty}` }),
+                  compAmount(c)),
                 c.qty > 1 && c.status === "exact"
-                  ? el("span", { class: "stat shop-comp-unit", text: `개당 ${c.unit_expected}` })
+                  ? el("div", { class: "stat shop-comp-unit", text: `개당 ${bpDecimal(c.unit_expected_bp)}` })
                   : null,
-                subNode);
+                subNode));
             }))
         : el("p", { class: "stat", text: "등록된 구성품 정보가 없어요." }));
 
@@ -992,13 +1055,570 @@ export function mountEfficiencyView(container, deps) {
           ? "BP로 환산되지 않는 이벤트·시뮬레이션 재화 상품이에요."
           : null;
 
+    const manualCurrencies = Array.isArray(p.manual_currencies) ? p.manual_currencies : [];
+    const manualNote = manualCurrencies.length
+      ? `이벤트 재화 1개 값: ${manualCurrencies.map((m) => `${m.name} ${m.bp_text}${m.note ? ` · ${m.note}` : ""}`).join(", ")}`
+      : null;
+
     const foot = el("div", { class: "shop-detail-foot" },
       statusNote ? el("p", { class: "stat shop-detail-status", text: statusNote }) : null,
+      manualNote ? el("p", { class: "stat shop-detail-status", text: manualNote }) : null,
       el("div", { class: "shop-links" },
         p.url ? el("a", { href: p.url, onclick: () => recordFeature("shop_external"), target: "_blank", rel: "noopener noreferrer", text: "웹상점 ↗" }) : null,
         probUrl ? el("a", { href: probUrl, target: "_blank", rel: "noopener noreferrer", text: "공식 확률표 ↗" }) : null));
 
-    shopDetailWrap.replaceChildren(...[topBar, hero, distSection, compsSection, foot].filter(Boolean));
+    shopDetailWrap.replaceChildren(...[el("div", { class: "shop-detail-top" }, backIcon("목록", () => closeShopProduct())), head, hero, createSimulatorSection(p), compsSection, foot].filter(Boolean));
+  }
+
+  // 시뮬레이터 뽑기: 확률표대로 하나씩. tierOf는 연출 등급
+  // 선수 카드는 상위 10% 무지개·상위 1% 번개, 상자는 1등 상품만 번개, BP 카드는 비싼 결과부터 합쳐 10%까지 금빛(적어도 가장 비싼 하나)
+  function makeDraw(item) {
+    const isCardPack = item.category_kind === "card_pack";
+    const pool = isCardPack
+      ? (item.players || []).filter((pl) => pl.p > 0)
+      : (item.outcomes || []).filter((o) => o.prob > 0);
+    const chance = (entry) => Number(isCardPack ? entry.p : entry.prob) || 0;
+    const cum = [];
+    let acc = 0;
+    for (const entry of pool) {
+      acc += chance(entry);
+      cum.push(acc);
+    }
+    const pickOne = () => {
+      const r = Math.random() * cum[cum.length - 1];
+      let lo = 0;
+      let hi = cum.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (cum[mid] < r) lo = mid + 1;
+        else hi = mid;
+      }
+      return { idx: lo, entry: pool[lo] };
+    };
+    const dear = [...pool].sort((a, b) => b.bp - a.bp);
+    let sum = 0;
+    let tierOf;
+    if (isCardPack) {
+      const boltCut = dear.find((pl) => (sum += pl.p) >= acc * .01)?.bp ?? Infinity;
+      const top10 = Number(item.top10_bp) || 0;
+      tierOf = (pl) => (pl.bp >= boltCut ? "bolt" : pl.bp >= top10 ? "rainbow" : null);
+    } else if (item.category_kind === "box") {
+      tierOf = (o) => (o.bp === dear[0].bp ? "bolt" : null);
+    } else {
+      const gold = new Set(dear.filter((o, i) => (sum += chance(o)) <= acc * .1 || i === 0));
+      tierOf = (o) => (gold.has(o) ? "gold" : null);
+    }
+    // 같은 개수를 열었을 때 합이 이만큼 이상 나올 확률: 내 합을 잘게(종류가 적으면 20만, 많으면 2만, 여러 장이면 5천 칸) 나눠 모든 경우를 더한다. 내 합을 넘은 것은 맨 끝 칸에 모은다
+    const topShare = (entries) => {
+      const bp = (entry) => Number(entry.bp) || 0, sum = entries.reduce((t, entry) => t + bp(entry), 0);
+      if (!sum) return 1;
+      const cells = pool.length <= 50 ? 200000 : entries.length <= 3 ? 20000 : 5000, at = (entry) => Math.round(bp(entry) / sum * cells), mine = cells - Math.ceil(entries.length / 2); // 반올림 차이만큼 낮춰 같은 합을 놓치지 않는다
+      const odds = new Map(); // 같은 칸에 드는 것끼리 합쳐 둔다
+      for (const o of pool) { const k = Math.min(mine, at(o)); odds.set(k, (odds.get(k) || 0) + chance(o) / acc); }
+      let dist = new Float64Array(mine + 1); dist[0] = 1;
+      for (const _ of entries) {
+        const next = new Float64Array(mine + 1);
+        dist.forEach((p, v) => { if (p) for (const [k, q] of odds) next[Math.min(mine, v + k)] += p * q; });
+        dist = next;
+      }
+      return dist[mine];
+    };
+    const rankOf = ({ bp }) => 1 + pool.filter((o) => o.bp > bp).length; // 기댓값순으로 몇 등인지
+    return { pool, pickOne, tierOf, topShare, pick: (n) => Array.from({ length: n }, pickOne).map((p) => ({ ...p, tier: tierOf(p.entry), rank: rankOf(p.entry) })) };
+  }
+
+  const openCards = async (item, n, extra) => {
+    const { openCardPack } = await import("/static/card-pack.js"), { pick, topShare } = makeDraw(item);
+    openCardPack({ el, n, seasonImgs: item.season_imgs || {}, expected: Number(item.expected_bp) || 0, formatBp: bpDecimal, bpCoin, pick, rank: topShare, ...extra });
+  };
+
+  const canOpen = (p) => (p?.components || []).some((c) => c.drillable && ["exact", "partial"].includes(c.status));
+  // 처음부터 끝까지 까보기 (unbox.js). 구성품 정보를 받아 오는 동안 버튼을 잠근다
+  const startUnbox = async (btn, opts) => {
+    const text = (btn.dataset.text ||= btn.textContent);
+    btn.disabled = true; btn.textContent = "준비하는 중";
+    try {
+      await (await import("/static/unbox.js")).openUnbox({ el, makeDraw, formatBp: bpDecimal, bpCoin, gradeChip, load: (c) => c.item || fetchShopItem(c.item_id, c.name), ...opts });
+      btn.textContent = text;
+      document.querySelector("dialog.cpk")?.addEventListener("close", () => btn.focus({ preventScroll: true })); // 잠근 버튼에는 초점이 저절로 돌아오지 않는다
+    } catch { btn.textContent = "다시 시도"; }
+    btn.disabled = false;
+  };
+
+  // 1개 개봉: 상자와 패키지(와 묶음)는 처음부터 끝까지 이어서 까고 영수증을 낸다 (unbox.js). 10개 개봉은 상자·팩·BP 카드에만
+  function createSimulatorSection(item) {
+    const isCardPack = item.category_kind === "card_pack";
+    const seasonImgs = item.season_imgs || {};
+    const { pool, tierOf, topShare, pick } = makeDraw(item);
+    const isBox = item.category_kind === "box", isSlot = item.category_kind === "bp_pack", isKit = !isCardPack && !isBox && !isSlot; // isKit: 패키지와 묶음
+    if (isKit ? !canOpen(item) : pool.length < 2) return null;
+
+    const expectedUnit = Number(item.expected_bp) || 0;
+    const jackpotCut = isCardPack ? Number(item.top10_bp) || 0 : Math.max(Number(item.top10_bp) || 0, expectedUnit * 1.5);
+    const tiled = isBox && pool.some((o) => o.image); // 상자: 결과를 그림 옆에 이름·기댓값으로
+    const stageFile = isCardPack ? "card-pack" : isSlot ? "bp-slot" : "unbox";
+    import(`/static/${stageFile}.js`).catch(() => {}); // 누르기 전에 미리 받아 둔다
+    let shelved = 0; // 최근 카드 줄에 반영한 개봉 수
+    const sim = { opens: 0, totalBp: 0, bestBp: 0, bestName: "", history: [], counts: new Map() };
+
+    const kpiOpens = el("strong", { text: "0회" });
+    const kpiTotal = el("strong", { text: "0" });
+    const kpiAvg = el("strong", { text: "-" });
+    const kpiAvgSub = el("span", { class: "shop-sim-delta" });
+    const kpiBest = el("strong", { text: "-" });
+    const latestEl = isCardPack ? el("ul", { class: "shop-sim-shelf", ariaLabel: "최근에 나온 카드" }) : el("div", { class: `shop-sim-latest${tiled ? " is-tiles" : ""}` });
+    const logSummary = el("summary", { text: "누적 결과 (0회)" });
+    const logCountsEl = el("div", { class: "shop-sim-counts" });
+    const logListEl = el("div", { class: "shop-sim-log-list" });
+    const logBox = el("details", { class: "shop-sim-log", hidden: true }, logSummary, logCountsEl, logListEl);
+
+    const renderPullRow = (entry, isJackpot, clickable = false, tile = false) => {
+      const bp = Number(entry.bp) || 0;
+      const cls = `shop-sim-pull${isJackpot ? " is-jackpot" : ""}${clickable ? " is-clickable" : ""}`;
+      const left = isCardPack
+        ? el("span", { class: "shop-sim-pull-name" },
+            seasonImgs[entry.sc] ? el("img", { src: seasonImgs[entry.sc], alt: entry.sc || "", class: "pick-ss", onerror() { this.remove(); } }) : null,
+            gradeChip(entry.g),
+            el("span", { class: "shop-sim-nm", text: entry.name }),
+            entry.ovr != null ? el("span", { class: "stat", text: String(entry.ovr) }) : null)
+        : el("span", { class: "shop-sim-pull-name" },
+            el("span", { class: "shop-sim-nm", text: entry.qty && entry.qty !== 1 ? `${entry.name} ×${entry.qty}` : entry.name }));
+      const right = entry.status === "non_bp"
+        ? el("span", { class: "stat", text: "비BP" })
+        : el("strong", { class: "shop-sim-pull-bp" }, bpDecimal(bp), bpCoin(), clickable ? el("span", { class: "shop-comp-chev", ariaHidden: "true", text: "›" }) : null);
+      const body = tile ? compBody(entry, pool, left, right) : [left, right];
+      if (clickable) {
+        const b = el("button", { type: "button", class: cls }, ...body);
+        b.addEventListener("click", () => openShopItem({ item_id: entry.item_id, name: entry.name }));
+        return b;
+      }
+      return el("div", { class: cls }, ...body);
+    };
+
+    const updateView = (batch) => {
+      kpiOpens.textContent = `${sim.opens.toLocaleString()}회`;
+      kpiTotal.replaceChildren(...(sim.opens ? [bpDecimal(sim.totalBp), bpCoin()] : ["0"]));
+      if (sim.opens > 0) {
+        const avg = sim.totalBp / sim.opens;
+        kpiAvg.replaceChildren(bpDecimal(avg), bpCoin());
+        if (expectedUnit > 0) {
+          const pct = ((avg - expectedUnit) / expectedUnit) * 100;
+          kpiAvgSub.textContent = `평균 대비 ${pct >= 0 ? "+" : ""}${pct.toFixed(1)}%`;
+          kpiAvgSub.className = `shop-sim-delta ${pct >= 0 ? "pos" : "neg"}`;
+        } else {
+          kpiAvgSub.textContent = "";
+        }
+        kpiBest.replaceChildren(bpDecimal(sim.bestBp), bpCoin());
+        kpiBest.title = sim.bestName;
+      } else {
+        kpiAvg.textContent = "-";
+        kpiAvgSub.textContent = "";
+        kpiAvgSub.className = "shop-sim-delta";
+        kpiBest.textContent = "-";
+        kpiBest.title = "";
+      }
+
+      if (isCardPack) {
+        latestEl.hidden = !shelved; // 최근 카드 줄은 카드깡 창을 닫을 때 세운다
+      } else if (batch.length) {
+        latestEl.replaceChildren(...batch.map((entry) => {
+          const bp = Number(entry.bp) || 0;
+          const isJackpot = jackpotCut > 0 && bp >= jackpotCut;
+          const canClick = !isCardPack && Boolean(entry.drillable);
+          return renderPullRow(entry, isJackpot, canClick, tiled);
+        }));
+      } else {
+        latestEl.replaceChildren(el("p", { class: "stat shop-sim-empty", text: "버튼을 눌러 개봉 결과를 확인해 보세요." }));
+      }
+
+      logBox.hidden = sim.opens === 0;
+      logSummary.textContent = `누적 결과 (최근 ${sim.history.length}회 / 총 ${sim.opens.toLocaleString()}회)`;
+      if (!isCardPack && sim.counts.size) {
+        const ordered = [...sim.counts.entries()].sort((a, b) => b[1] - a[1]);
+        logCountsEl.replaceChildren(...ordered.map(([idx, cnt]) => {
+          const o = pool[idx];
+          const pct = sim.opens > 0 ? (cnt / sim.opens) * 100 : 0;
+          return el("div", { class: "shop-sim-count-row" },
+            el("span", { class: "shop-sim-count-name", text: o.qty && o.qty !== 1 ? `${o.name} ×${o.qty}` : o.name }),
+            el("span", { class: "shop-sim-count-val", text: `${cnt}회 (${pct.toFixed(1)}%)` }));
+        }));
+      } else {
+        logCountsEl.replaceChildren();
+      }
+      logListEl.replaceChildren(...sim.history.map((entry) => {
+        const bp = Number(entry.bp) || 0;
+        return renderPullRow(entry, jackpotCut > 0 && bp >= jackpotCut, false);
+      }));
+    };
+
+    const record = (pulls) => {
+      const batch = [];
+      for (const { idx, entry } of pulls) {
+        const bp = Number(entry.bp) || 0;
+        sim.opens += 1;
+        sim.totalBp += bp;
+        if (bp >= sim.bestBp) {
+          sim.bestBp = bp;
+          sim.bestName = entry.name || "";
+        }
+        if (!isKit) sim.counts.set(idx, (sim.counts.get(idx) || 0) + 1);
+        sim.history.unshift(entry);
+        batch.push(entry);
+      }
+      if (sim.history.length > 50) sim.history.length = 50;
+      recordFeature("shop_sim");
+      updateView(batch);
+    };
+    const unbox = () => startUnbox(btn1, {
+      title: item.category_kind ? null : item.name, expected: expectedUnit,
+      rows: item.category_kind ? [{ item, name: item.name, status: item.status, drillable: true }] : item.components, // 상자·묶음은 그것 하나, 패키지는 구성품들
+      // 끝까지 깐 것만, 실제로 얻은 BP로 남긴다. first: 상자에서 처음 나온 것
+      onDone: (total, first) => record([isKit ? { entry: { name: `${sim.opens + 1}회차`, bp: total } } : { idx: pool.indexOf(first), entry: { ...first, bp: total } }]),
+    });
+    const open = async (n) => {
+      if (isCardPack) {
+        const { standCards } = await import("/static/card-pack.js");
+        openCards(item, n, {
+          commit: record,
+          onClose() {
+            if (sim.opens === shelved) return;
+            latestEl.hidden = false;
+            standCards({ el, host: latestEl, cards: sim.history.slice(0, 10).reverse().map((entry) => ({ entry, tier: tierOf(entry) })), fresh: sim.opens - shelved, seasonImgs, formatBp: bpDecimal });
+            shelved = sim.opens;
+          },
+        });
+        return;
+      }
+      const common = { el, n, pick, commit: record, formatBp: bpDecimal, bpCoin };
+      if (isSlot) { (await import("/static/bp-slot.js")).openBpSlot({ ...common, expected: expectedUnit }); return; }
+      (await import("/static/capsule.js")).openCapsules({
+        ...common, topShare,
+        // 선수팩이 나오면 이어서 깐다 (이 상자의 누적 결과에는 넣지 않는다)
+        packOf: (entry) => (entry.drillable && ["rank_pack", "player_pack", "player_table"].includes(entry.kind)
+          ? async () => openCards(await fetchShopItem(null, entry.name), entry.qty || 1) : null),
+      });
+    };
+
+    const btn1 = el("button", { type: "button", class: "shop-sim-btn primary", text: "1개 개봉" });
+    const btn10 = el("button", { type: "button", class: "shop-sim-btn", text: "10개 개봉" });
+    const btnReset = el("button", { type: "button", class: "shop-sim-btn ghost", ariaLabel: "초기화", title: "초기화", innerHTML: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>' });
+    btn1.addEventListener("click", () => (isBox || isKit ? unbox() : open(1)));
+    btn10.addEventListener("click", () => open(10));
+    btnReset.addEventListener("click", () => {
+      sim.opens = shelved = 0;
+      sim.totalBp = 0;
+      sim.bestBp = 0;
+      sim.bestName = "";
+      sim.history = [];
+      sim.counts.clear();
+      updateView([]);
+    });
+
+    updateView([]);
+    const specQtyNote = isCardPack && item.meta?.spec_qty > 1 ? ` · 1장 기준` : "";
+    return el("section", { class: "shop-detail-section shop-sim-sec" },
+      el("div", { class: "shop-sim-head" },
+        el("h4", { text: `개봉 시뮬레이터${specQtyNote}` }),
+        el("div", { class: "shop-sim-actions" }, btn1, isKit ? null : btn10, btnReset)),
+      el("div", { class: "shop-sim-kpis" },
+        el("div", {}, el("span", { class: "k", text: "개봉" }), kpiOpens),
+        el("div", {}, el("span", { class: "k", text: "총 획득" }), kpiTotal),
+        el("div", {}, el("span", { class: "k", text: "회당 평균" }), kpiAvg, kpiAvgSub),
+        el("div", {}, el("span", { class: "k", text: "최고 득템" }), kpiBest)),
+      latestEl,
+      logBox);
+  }
+
+  function createPriceBucketsSection(item) {
+    const buckets = item.price_buckets || [];
+    if (buckets.length < 2) return null;
+    const maxProb = Math.max(...buckets.map((b) => Number(b.prob) || 0), 1e-12);
+    return el("section", { class: "shop-detail-section shop-pdist-sec" },
+      el("h4", { text: "가격대별 확률" }),
+      el("div", { class: "shop-pdist-list" },
+        ...buckets.map((b) => {
+          const w = Math.max(1.5, ((Number(b.prob) || 0) / maxProb) * 100);
+          return el("div", { class: "shop-pdist-row" },
+            el("span", { class: "shop-pdist-label", text: b.label }),
+            el("div", { class: "shop-pdist-track", ariaHidden: "true" },
+              el("span", { class: "shop-pdist-fill", style: `width:${w.toFixed(1)}%` })),
+            el("span", { class: "shop-pdist-val" },
+              el("strong", { text: fmtProb(b.prob) }),
+              el("span", { class: "stat", text: `${b.count}명` })));
+        })));
+  }
+
+  function createPlayerPoolSection(item) {
+    const allPlayers = item.players || [];
+    const seasonImgs = item.season_imgs || {};
+    const seasons = item.meta?.seasons || [];
+    let query = "";
+    let selSeason = "all";
+    let sortMode = "price"; // "price" | "prob"
+    let shown = 50;
+
+    const searchIn = el("input", {
+      type: "search",
+      class: "shop-pool-search",
+      placeholder: "선수 이름 검색…",
+      ariaLabel: "선수 이름 검색",
+      autocomplete: "off",
+    });
+    const seasonWrap = el("div", { class: "shop-pool-seasons" });
+    const sortWrap = el("div", { class: "shop-pool-sorts", role: "group", ariaLabel: "정렬 기준" });
+    const tbody = el("tbody");
+    const moreBtn = el("button", { type: "button", class: "shop-pool-more", hidden: true });
+    const emptyMsg = el("p", { class: "stat shop-pool-empty", text: "조건에 맞는 선수가 없어요.", hidden: true });
+    const countSpan = el("span", { class: "stat shop-pool-count" });
+
+    const renderSortPills = () => {
+      sortWrap.replaceChildren(...[["price", "가격순"], ["prob", "확률순"]].map(([k, label]) => {
+        const b = el("button", { type: "button", class: sortMode === k ? "eff-pill on" : "eff-pill", text: label });
+        b.addEventListener("click", () => {
+          if (sortMode === k) return;
+          sortMode = k;
+          shown = 50;
+          renderSortPills();
+          paintRows();
+        });
+        return b;
+      }));
+    };
+
+    const renderSeasonControls = () => {
+      if (seasons.length >= 2 && seasons.length <= 6) {
+        seasonWrap.replaceChildren(...["all", ...seasons].map((sc) => {
+          const b = el("button", {
+            type: "button",
+            class: selSeason === sc ? "eff-pill on" : "eff-pill",
+            text: sc === "all" ? "전체" : sc,
+          });
+          b.addEventListener("click", () => {
+            selSeason = sc;
+            shown = 50;
+            renderSeasonControls();
+            paintRows();
+          });
+          return b;
+        }));
+      } else if (seasons.length > 6) {
+        const sel = glideSelect({
+          ariaLabel: "시즌 필터",
+          value: selSeason,
+          options: [{ value: "all", label: `전체 시즌 (${seasons.length})` }, ...seasons.map((sc) => ({ value: sc, label: sc }))],
+          onChange: (v) => {
+            selSeason = v;
+            shown = 50;
+            paintRows();
+          },
+        });
+        seasonWrap.replaceChildren(sel);
+      } else {
+        seasonWrap.replaceChildren();
+      }
+    };
+
+    const paintRows = () => {
+      const qLower = query.trim().toLowerCase();
+      let list = allPlayers.filter((pl) => {
+        if (selSeason !== "all" && pl.sc !== selSeason) return false;
+        if (qLower && !String(pl.name || "").toLowerCase().includes(qLower)) return false;
+        return true;
+      });
+      if (sortMode === "prob") {
+        list = [...list].sort((a, b) => (b.p - a.p) || (b.bp - a.bp) || (a.r - b.r));
+      } else {
+        list = [...list].sort((a, b) => (b.bp - a.bp) || (b.p - a.p) || (a.r - b.r));
+      }
+      countSpan.textContent = `${list.length.toLocaleString()}명`;
+      emptyMsg.hidden = list.length > 0;
+      const slice = list.slice(0, shown);
+      tbody.replaceChildren(...slice.map((pl) => el("tr", {},
+        el("td", { class: "col-rk", text: String(pl.r) }),
+        el("td", { class: "col-pl" },
+          el("div", { class: "shop-pl-cell" },
+            seasonImgs[pl.sc] ? el("img", { src: seasonImgs[pl.sc], alt: pl.sc || "", class: "pick-ss", loading: "lazy", onerror() { this.remove(); } }) : null,
+            el("span", { class: "shop-pl-name", text: pl.name }),
+            pl.pos ? el("span", { class: "stat shop-pl-pos", text: pl.pos }) : null)),
+        el("td", { class: "col-gr" }, gradeChip(pl.g)),
+        el("td", { class: "col-ovr", text: pl.ovr != null ? String(pl.ovr) : "-" }),
+        el("td", { class: "col-prob", text: fmtProb(pl.p) }),
+        el("td", { class: "col-bp" }, bpDecimal(pl.bp), bpCoin()))));
+      const rem = list.length - slice.length;
+      if (rem > 0) {
+        moreBtn.hidden = false;
+        moreBtn.textContent = `더 보기 (남은 ${rem.toLocaleString()}명)`;
+      } else {
+        moreBtn.hidden = true;
+      }
+    };
+
+    searchIn.addEventListener("input", () => {
+      query = searchIn.value;
+      shown = 50;
+      paintRows();
+    });
+    moreBtn.addEventListener("click", () => {
+      shown += 100;
+      paintRows();
+    });
+
+    renderSortPills();
+    renderSeasonControls();
+    paintRows();
+
+    const table = el("table", { class: "shop-item-players" },
+      el("thead", {},
+        el("tr", {},
+          el("th", { scope: "col", class: "col-rk", text: "순위" }),
+          el("th", { scope: "col", class: "col-pl", text: "선수" }),
+          el("th", { scope: "col", class: "col-gr", text: "강화" }),
+          el("th", { scope: "col", class: "col-ovr", text: "OVR" }),
+          el("th", { scope: "col", class: "col-prob", text: "확률" }),
+          el("th", { scope: "col", class: "col-bp", text: "시세" }))),
+      tbody);
+
+    return el("section", { class: "shop-detail-section shop-pool-sec" },
+      el("div", { class: "shop-pool-head" },
+        el("h4", { text: "등장 선수" }),
+        countSpan),
+      el("div", { class: "shop-pool-controls" },
+        searchIn,
+        seasonWrap,
+        sortWrap),
+      el("div", { class: "shop-table-wrap" }, table),
+      emptyMsg,
+      moreBtn);
+  }
+
+  function createOutcomesSection(item) {
+    const isBundle = item.category_kind === "bundle";
+    const rows = (isBundle ? item.components : item.outcomes) || [];
+    const title = isBundle
+      ? `확정 구성품 (${rows.length}종)`
+      : item.category_kind === "bp_pack"
+        ? `당첨 구간 (${rows.length}개)`
+        : `구성품 확률 (${rows.length}종)`;
+
+    const renderRow = (o) => {
+      const qtyTxt = o.qty && o.qty !== 1 ? ` ×${o.qty}` : "";
+      const nameTxt = `${o.name}${qtyTxt}`;
+      const bpNode = o.status === "non_bp"
+        ? el("span", { class: "stat", text: "비BP" })
+        : o.status === "prob_needed"
+          ? el("span", { class: "stat", text: "확률 대기" })
+          : el("strong", {}, bpDecimal(o.bp), bpCoin());
+      const probTxt = isBundle ? "확정" : fmtProb(o.prob);
+      const subBits = [];
+      if (o.bp_range && o.bp_range.length === 2) subBits.push(`${bpDecimal(o.bp_range[0])} ~ ${bpDecimal(o.bp_range[1])}`);
+      if (o.qty > 1 && o.unit_bp > 0 && o.status === "exact") subBits.push(`개당 ${bpDecimal(o.unit_bp)}`);
+      if (o.bonus_bp > 0) subBits.push(`보너스 +${bpDecimal(o.bonus_bp)}`);
+      if (o.note) subBits.push(o.note);
+      const subNode = subBits.length ? el("div", { class: "stat shop-comp-unit", text: subBits.join(" · ") }) : null;
+
+      if (o.drillable) {
+        const b = el("button", { type: "button", class: "shop-detail-comp is-clickable" }, ...compBody(o, rows,
+          el("div", { class: "shop-comp-row" },
+            el("span", { class: "shop-comp-name", text: nameTxt }),
+            el("span", { class: "shop-comp-val-wrap" },
+              el("span", { class: "shop-out-prob", text: probTxt }),
+              bpNode,
+              el("span", { class: "shop-comp-chev", ariaHidden: "true", text: "›" }))),
+          subNode));
+        b.addEventListener("click", () => openShopItem({ item_id: o.item_id, name: o.name }));
+        return b;
+      }
+      return el("div", { class: "shop-detail-comp" }, ...compBody(o, rows,
+        el("div", { class: "shop-comp-row" },
+          el("span", { class: "shop-comp-name", text: nameTxt }),
+          el("span", { class: "shop-comp-val-wrap" },
+            el("span", { class: "shop-out-prob", text: probTxt }),
+            bpNode)),
+        subNode));
+    };
+
+    return el("section", { class: "shop-detail-section" },
+      el("h4", { text: title }),
+      rows.length
+        ? el("div", { class: "shop-detail-comps" }, ...rows.map(renderRow))
+        : el("p", { class: "stat", text: "등록된 확률 정보가 없어요." }));
+  }
+
+  function renderShopItemDetail(item, { loading = false, error = null } = {}) {
+    const stackLen = state.shopItemStack.length;
+    const prevName = stackLen >= 2
+      ? state.shopItemStack[stackLen - 2].name
+      : (state.shopSelected ? "상품 상세" : "목록");
+    let crumb = null;
+    if (stackLen >= 2) {
+      const parts = [state.shopSelected ? "상품" : "목록", ...state.shopItemStack.map((s) => shortLabel(s.name, 14))];
+      crumb = el("div", { class: "shop-item-crumb" },
+        ...parts.flatMap((txt, idx) => (idx === 0
+          ? [el("span", { text: txt })]
+          : [el("span", { class: "sep", ariaHidden: "true", text: "›" }), el("span", { class: idx === parts.length - 1 ? "cur" : "", text: txt })])));
+    }
+    const topBar = el("div", { class: "shop-detail-top" }, crumb, backIcon(prevName, () => popShopItem()));
+
+    if (loading) {
+      shopDetailWrap.replaceChildren(topBar, el("div", { class: "shop-detail-section" }, el("div", { class: "rec-loading" }, el("div", { class: "logo-loader", role: "status", ariaLabel: "구성품 정보 불러오는 중" }))));
+      return;
+    }
+    if (error) {
+      shopDetailWrap.replaceChildren(topBar, el("div", { class: "shop-detail-section" }, el("p", { class: "error", text: error })));
+      return;
+    }
+
+    const cov = ["exact", "partial"].includes(item.status)
+      ? item.status
+      : item.status === "non_bp"
+        ? "non_bp"
+        : "pending_prob";
+    const hasDist = (cov === "exact" || cov === "partial") && item.expected_bp > 0;
+
+    const metaParts = [];
+    if (item.category_kind === "card_pack") {
+      const plCount = (item.players || []).length;
+      const m = item.meta || {};
+      metaParts.push(`총 ${plCount.toLocaleString()}명`);
+      if (m.seasons?.length) metaParts.push(m.seasons.length <= 5 ? m.seasons.join(", ") : `${m.seasons.length}개 시즌`);
+      if (m.grades?.length) metaParts.push(m.grades.map((g) => `${g}강`).join("/"));
+      if (m.ovr_min != null) metaParts.push(`OVR ${m.ovr_min}+`);
+      if (m.equal_prob) metaParts.push("균등 확률");
+      if (m.spec_qty > 1) metaParts.push(`팩당 ${m.spec_qty}장`);
+    } else if (item.category_kind === "bp_pack") {
+      metaParts.push(`${(item.outcomes || []).length}개 구간`);
+    } else if (item.category_kind === "box") {
+      metaParts.push(`${(item.outcomes || []).length}종 중 1종 획득`);
+    } else if (item.category_kind === "bundle") {
+      metaParts.push(`${(item.components || []).length}종 확정 획득`);
+    }
+
+    const head = detailHead(item.image, "shop-comp-img", [item.name], [
+      [hasDist ? "성향" : "상태", riskBadge({ ...item, coverage: cov })],
+      metaParts.length ? ["구성", metaParts.join(" · ")] : null,
+    ]);
+    const hero = hasDist ? el("section", { class: "shop-detail-section shop-rec-result" }, distBlock(item, item.median_bp)) : null;
+
+    const simSec = item.simulatable || item.category_kind === "bundle" ? createSimulatorSection(item) : null;
+    const pdistSec = item.category_kind === "card_pack" ? createPriceBucketsSection(item) : null;
+    const bodySec = item.category_kind === "card_pack"
+      ? ((item.players || []).length
+          ? createPlayerPoolSection(item)
+          : el("section", { class: "shop-detail-section" }, el("p", { class: "stat", text: "이 카드팩의 시세 데이터가 아직 부족해요." })))
+      : (item.category_kind === "box" || item.category_kind === "bp_pack" || item.category_kind === "bundle")
+        ? createOutcomesSection(item)
+        : el("section", { class: "shop-detail-section" }, el("p", { class: "stat", text: "확률표 또는 BP 환산 정보가 없는 항목이에요." }));
+
+    const manualCurrencies = Array.isArray(item.manual_currencies) ? item.manual_currencies : [];
+    const manualNote = manualCurrencies.length
+      ? `이벤트 재화 1개 값: ${manualCurrencies.map((m) => `${m.name} ${m.bp_text}${m.note ? ` · ${m.note}` : ""}`).join(", ")}`
+      : null;
+    const probUrl = item.prob_url || state.shopMeta?.prob_url || null;
+    const foot = el("div", { class: "shop-detail-foot" },
+      manualNote ? el("p", { class: "stat shop-detail-status", text: manualNote }) : null,
+      probUrl ? el("div", { class: "shop-links" }, el("a", { href: probUrl, target: "_blank", rel: "noopener noreferrer", text: "공식 확률표 ↗" })) : null);
+
+    shopDetailWrap.replaceChildren(...[topBar, head, hero, simSec, pdistSec, bodySec, foot].filter(Boolean));
   }
 
   async function loadShop() {
@@ -1015,6 +1635,7 @@ export function mountEfficiencyView(container, deps) {
       if (state.shopQuery) q.set("q", state.shopQuery);
       const d = await api("/api/efficiency/shop?" + q.toString());
       if (seq !== state.shopSeq) return;
+      shopItemCache.clear();
       state.shopHasSpecial = Boolean(d.has_special);
       ensureCatSeg(state.shopHasSpecial);
       state.shopMeta = d;
@@ -1024,7 +1645,7 @@ export function mountEfficiencyView(container, deps) {
         const refreshed = state.shopProducts.find((p) => p.id != null && String(p.id) === String(state.shopSelected.id));
         if (refreshed) {
           state.shopSelected = refreshed;
-          renderShopDetail(refreshed);
+          if (!state.shopItemStack.length) renderShopDetail(refreshed);
         } else {
           closeShopProduct({ restoreScroll: false });
         }
@@ -1050,7 +1671,6 @@ export function mountEfficiencyView(container, deps) {
     } else {
       syncRecControls();
       loadShop();
-      if (shopRecCard.open) loadShopRecommend();
     }
   }
 
@@ -1059,9 +1679,7 @@ export function mountEfficiencyView(container, deps) {
       if (category !== state.shopCategory) {
         state.shopBudgetByCat[state.shopCategory] = state.shopBudget;
         state.shopCategory = category;
-        state.shopRecLoadedKey = null;
-        state.shopRec = null;
-        state.shopRecIds = new Set();
+        clearRec();
         if (budget == null) {
           state.shopBudget = state.shopBudgetByCat[category] ?? (category === "mileage" ? 100_000 : 10_000);
         }
@@ -1070,14 +1688,13 @@ export function mountEfficiencyView(container, deps) {
     if (budget != null && Number.isFinite(Number(budget)) && Number(budget) >= 1) {
       state.shopBudget = Math.min(10_000_000, Math.round(Number(budget)));
       state.shopBudgetByCat[state.shopCategory] = state.shopBudget;
-      state.shopRecLoadedKey = null;
-      shopRecCard.open = true;
+      openRec(true);
     }
     if (style && ["expected", "stable", "gamble"].includes(style)) {
       state.shopStyle = style;
       state.shopMetric = style === "stable" ? "bottom10" : style === "gamble" ? "top10" : "expected";
       state.shopPerCurrency = true;
-      state.shopRecLoadedKey = null;
+      state.shopPriceSort = "";
     }
     if (risk && ["all", "stable", "balanced", "gamble"].includes(risk)) {
       state.shopRisk = risk;
@@ -1092,17 +1709,19 @@ export function mountEfficiencyView(container, deps) {
     syncRecControls();
     trackShop();
     loadShop();
-    if (shopRecCard.open) loadShopRecommend();
+    if (recOpen()) loadShopRecommend();
   }
 
   function getViewContext() {
     if (state.tab === "shop") {
+      const topItem = state.shopItemStack.length ? state.shopItemStack[state.shopItemStack.length - 1] : null;
       return {
         sub_tab: "shop",
         shop_category: state.shopCategory,
         shop_budget: state.shopBudget,
         shop_style: state.shopStyle,
         ...(state.shopSelected ? { selected: String(state.shopSelected.name || "").slice(0, 60) } : {}),
+        ...(topItem ? { selected_item: String(topItem.name || "").slice(0, 60) } : {}),
       };
     }
     return { sub_tab: "upgrade" };

@@ -15,6 +15,7 @@ log = logging.getLogger(__name__)
 SEARCH_PATH = "/datacenter/PlayerList"
 PRICE_GRAPH_PATH = "/datacenter/PlayerPriceGraph"
 SALARY_RANGE = (0, 99)
+OVR_RANGE = (1, 150)
 MAX_REQUESTS = 60
 
 
@@ -67,6 +68,58 @@ def search_all(client: DatacenterClient, search: PlayerSearch, *, max_requests: 
             split_salary(search, *search.salary)
         else:
             split_salary(search, *SALARY_RANGE)
+    return SearchResult(list(found.values()), stats["requests"], stats["truncated"])
+
+
+def fetch_season_cards(
+    client: DatacenterClient,
+    season_id: int,
+    *,
+    max_requests: int = 25,
+) -> SearchResult:
+    """Fetch every card in a season via `/datacenter/PlayerList`, bisecting OVR (then salary/position) on 200-card caps."""
+    found: dict[int, Card] = {}
+    stats = {"requests": 0, "truncated": False}
+
+    def run(s: PlayerSearch) -> list[Card]:
+        if stats["requests"] >= max_requests:
+            stats["truncated"] = True
+            return []
+        stats["requests"] += 1
+        cards = fetch_cards(client, s)
+        for card in cards:
+            found[card.spid] = card
+        return cards
+
+    def split_salary(s: PlayerSearch, lo: int, hi: int) -> None:
+        cards = run(replace(s, salary=(lo, hi)))
+        if len(cards) < RESULT_CAP:
+            return
+        if lo < hi:
+            mid = (lo + hi) // 2
+            split_salary(s, lo, mid)
+            split_salary(s, mid + 1, hi)
+        elif not s.positions:
+            for group in POSITION_GROUPS.values():
+                if len(run(replace(s, salary=(lo, hi), positions=group))) >= RESULT_CAP:
+                    _mark_truncated(stats, s, lo)
+        else:
+            _mark_truncated(stats, s, lo)
+
+    def split_ovr(s: PlayerSearch, lo: int, hi: int) -> None:
+        cards = run(replace(s, ovr=(lo, hi)))
+        if len(cards) < RESULT_CAP:
+            return
+        if lo < hi:
+            mid = (lo + hi) // 2
+            split_ovr(s, lo, mid)
+            split_ovr(s, mid + 1, hi)
+        else:
+            split_salary(replace(s, ovr=(lo, hi)), *SALARY_RANGE)
+
+    base = PlayerSearch(seasons=(int(season_id),))
+    if len(run(base)) >= RESULT_CAP:
+        split_ovr(base, *OVR_RANGE)
     return SearchResult(list(found.values()), stats["requests"], stats["truncated"])
 
 

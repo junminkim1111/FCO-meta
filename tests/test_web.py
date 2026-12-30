@@ -2541,7 +2541,7 @@ def test_shop_efficiency_merges_probabilities_and_tracks_coverage(db, tmp_path):
         },
         "products": [
             {"id": "p_pending", "name": "대기 상품", "category": "fc", "price": 500, "currency": "FC",
-             "components": [{"item_id": "2001", "name": "비밀 상자", "qty": 1}]},
+             "components": [{"item_id": "2001", "name": "비밀 상자", "qty": 1, "image": "https://img/2001.png"}]},
             {"id": "p_partial", "name": "부분 상품", "category": "fc", "price": 1000, "currency": "FC",
              "components": [
                  {"item_id": "2003", "name": "고정 1억", "qty": 1},
@@ -2559,6 +2559,7 @@ def test_shop_efficiency_merges_probabilities_and_tracks_coverage(db, tmp_path):
     assert [p["id"] for p in before["products"]] == ["p_partial", "p_pending", "p_non_bp"]
     assert [p["coverage"] for p in before["products"]] == ["partial", "pending_prob", "non_bp"]
     assert before["partial_count"] == 1 and before["pending_count"] == 1 and before["non_bp_count"] == 1
+    assert before["products"][1]["components"][0]["image"] == "https://img/2001.png" and "image" not in before["products"][0]["components"][0]
 
     # Merge probability override keyed by Korean item name (plus item_name reference + special product)
     probs = {
@@ -4626,6 +4627,7 @@ def test_shop_chatbot_tool_and_panel_sync(db, tmp_path):
     assert not is_err
     parsed = json.loads(raw)
     assert parsed["status"] == "ok" and parsed["recommendation"]["expected_bp"] == 2_000_000_000
+    assert parsed["recommendation"]["score"] == 100.0 and "_eff" not in raw  # 화면과 같은 효율 점수만
     assert "웹상점 FC 아이템 효율" in (tb.evidence("get_shop_efficiency", parsed) or "")
     assert unsupported_numbers("추천 조합 평균 20억, 효율 100,000 BP/FC예요.", [parsed], "2만 FC 뭐 사?") == []
 
@@ -4884,3 +4886,398 @@ def test_shop_sync_token_cors_and_import_guards(db, tmp_path, monkeypatch):
     assert client_no_beta.get("/api/admin/shop/status", headers=sync_auth).status_code == 200
     assert client_no_beta.get("/api/admin/shop/status", headers={"Authorization": "Bearer wrong"}).status_code == 401
     assert client_no_beta.get("/api/admin/shop/status").status_code == 404
+
+
+def test_shop_rank_pack_26pl_no_stretch_and_limited_exclusion(db, tmp_path):
+    from fco_meta.analytics.shop import _resolve_player_pack_pmf, _resolve_rank_pack_pmf
+    from fco_meta.crawler.shop import normalize_season_code
+    from fco_meta.market.models import Card
+    from fco_meta.market.storage import MarketStorage
+
+    assert normalize_season_code("26PL") == "26PLA"
+    assert normalize_season_code("25pl") == "25PLA"
+
+    st = MarketStorage(tmp_path / "rank_lim.sqlite")
+    st.conn.execute("CREATE TABLE IF NOT EXISTS limited_player (pid INTEGER PRIMARY KEY, name TEXT, last_date TEXT, source_url TEXT, updated_at TEXT)")
+    # 10 cards in 26PLA + 1 expensive limited card in PTG
+    cards = [
+        Card(519000000 + i, f"PL선수{i}", "26PLA", "ST", 105, 15, 7.0, 1, {11: (10 - i) * 1_000_000})
+        for i in range(10)
+    ]
+    cards.append(Card(863999001, "생성제한선수", "PTG", "ST", 120, 30, 9.0, 10, {11: 900_000_000}))
+    cards.append(Card(863000001, "일반선수", "PTG", "ST", 115, 25, 8.0, 5, {11: 20_000_000}))
+    st.save_cards(cards, fetched_at="2026-12-30T00:00:00+00:00")
+    st.conn.execute("INSERT INTO limited_player VALUES (999001, '생성제한선수', '2026-08-20', 'test', '2026-12-30')")
+    st.conn.commit()
+
+    # rank_count=16 > available non-limited=11; bottom 5 ranks hold 100% probability mass.
+    # Old stretch bug mapped rank 11..15 to mid-high DB ranks; new 1:1+floor maps missing tail to min price (1M).
+    spec = {
+        "type": "rank_pack",
+        "seasons": ["26PL", "PTG"],
+        "grades": [11],
+        "rank_runs": [[11, 0.0], [5, 0.2]],
+    }
+    pmf, ok = _resolve_rank_pack_pmf(st.conn, spec)
+    assert ok
+    ev = sum(v * p for v, p in pmf)
+    assert ev == pytest.approx(1_000_000.0)
+
+    # player_pack also excludes limited_player (999001)
+    pp_pmf, pp_ok = _resolve_player_pack_pmf(st.conn, {"type": "player_pack", "seasons": ["PTG"], "grades": [11]})
+    assert pp_ok
+    assert sum(v * p for v, p in pp_pmf) == pytest.approx(20_000_000.0)
+    st.close()
+
+
+def test_shop_scale_pmf_qty_early_exit_fallback():
+    from fco_meta.analytics.shop import _scale_pmf_qty
+
+    # Support size 150 -> base * base has > 2500 distinct sums, triggering early exit in old binary exponentiation.
+    sub_pmf = [(float(i * 100_000), 1.0 / 150.0) for i in range(1, 151)]
+    unit_ev = sum(v * p for v, p in sub_pmf)
+    for qty in (3, 5, 6, 7):
+        scaled = _scale_pmf_qty(sub_pmf, qty, 0.0)
+        ev = sum(v * p for v, p in scaled)
+        assert ev == pytest.approx(unit_ev * qty, rel=1e-6)
+
+
+def test_shop_event_currencies_manual_bp_and_import_preservation(db, tmp_path):
+    from fco_meta.analytics.shop import list_unvalued_items, query_shop_efficiency
+    from fco_meta.crawler.shop import collect_missing_targets, import_probability_payload, main as shop_cli
+    from fco_meta.market.storage import MarketStorage
+
+    db_path = tmp_path / "cur.sqlite"
+
+    cat_path = tmp_path / "shop_products.json"
+    prob_path = tmp_path / "shop_probabilities.json"
+    cat_path.write_text(
+        json.dumps(
+            {
+                "updated_at": "2026-12-30T00:00:00+00:00",
+                "items": {
+                    "100": {"type": "non_bp", "name": "눈꽃 설탕 단지"},
+                    "101": {"type": "unresolved", "name": "박씨 상자"},
+                },
+                "products": [
+                    {
+                        "id": "p1",
+                        "name": "눈꽃 단지",
+                        "category": "fc",
+                        "price": 2000,
+                        "currency": "FC",
+                        "components": [{"item_id": "100", "name": "눈꽃 설탕 단지", "qty": 1}],
+                    },
+                    {
+                        "id": "p2",
+                        "name": "박씨 패키지",
+                        "category": "fc",
+                        "price": 1000,
+                        "currency": "FC",
+                        "components": [{"item_id": "101", "name": "박씨 상자", "qty": 1}],
+                    },
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    # Seed items + manual event_currencies via CLI
+    import_probability_payload(
+        {
+            "items": {
+                "눈꽃 설탕 단지": {
+                    "type": "box",
+                    "name": "눈꽃 설탕 단지",
+                    "outcomes": [
+                        {"non_bp": True, "name": "눈꽃 설탕", "qty": 3, "prob": 0.4},
+                        {"non_bp": True, "name": "눈꽃 설탕", "qty": 1.5, "prob": 0.6},
+                    ],
+                },
+                "박씨 상자": {
+                    "type": "box",
+                    "name": "박씨 상자",
+                    "outcomes": [
+                        {"bp": 100_000_000, "prob": 0.4},
+                        {"non_bp": True, "name": "[26.11] 제비가 물어다준 박씨 (박씨 2개=대박)(~27.01.07 점검 전)", "prob": 0.6},
+                    ],
+                },
+            }
+        },
+        out_path=prob_path,
+        catalog_path=cat_path,
+    )
+    assert shop_cli(["set-currency", "눈꽃 설탕", "1000만", "--note", "테스트", "--out", str(prob_path), "--catalog", str(cat_path)]) == 0
+    assert shop_cli(["set-currency", "[26.11] 제비가 물어다준 박씨", "50000000", "--out", str(prob_path), "--catalog", str(cat_path)]) == 0
+
+    # Subsequent iteminfo import-prob must preserve manual event_currencies
+    import_probability_payload({"pages": []}, out_path=prob_path, catalog_path=cat_path)
+    saved = json.loads(prob_path.read_text(encoding="utf-8"))
+    assert saved["event_currencies"]["눈꽃 설탕"]["bp"] == 10_000_000
+    assert saved["event_currencies"]["[26.11] 제비가 물어다준 박씨"]["bp"] == 50_000_000
+
+    st = MarketStorage(db_path)
+    res = query_shop_efficiency(st.conn, category="fc", catalog_path=cat_path, prob_path=prob_path)
+    by_id = {p["id"]: p for p in res["products"]}
+    # 눈꽃 설탕: (0.4 * 3 + 0.6 * 1.5) * 10M = 2.1 * 10M = 21M (fractional qty 1.5 preserved!)
+    assert by_id["p1"]["coverage"] == "exact"
+    assert by_id["p1"]["expected_bp"] == 21_000_000
+    assert by_id["p1"]["manual_currencies"][0]["name"] == "눈꽃 설탕"
+    # 박씨: 0.4 * 100M + 0.6 * 50M = 70M (trailing date/event tag stripped!)
+    assert by_id["p2"]["coverage"] == "exact"
+    assert by_id["p2"]["expected_bp"] == 70_000_000
+
+    # 교환 정보를 받으면 (지금 기댓값 ÷ 개수) 중 가장 이득인 것이 손으로 넣은 값을 이긴다. 확률표가 아직 없으면 그 상품을 읽어 오라고 알린다
+    def shop():
+        rows = query_shop_efficiency(st.conn, category="fc", catalog_path=cat_path, prob_path=prob_path)["products"]
+        return {p["id"]: p for p in rows}
+
+    def send(**payload):
+        import_probability_payload(payload, out_path=prob_path, catalog_path=cat_path)
+
+    token = "[26.11] 제비가 물어다준 박씨"
+    send(event_currencies={token: {"exchange": [{"item": "금빛 보물", "cost": 2}, {"item": "작은 보물", "cost": 1}]}})
+    assert shop()["p2"]["expected_bp"] == 70_000_000  # 확률표가 오기 전엔 손으로 넣은 5천만 그대로
+    assert collect_missing_targets(cat_path, prob_path) == ["금빛 보물", "작은 보물"]
+    send(items={"금빛 보물": {"type": "box", "outcomes": [{"bp": 300_000_000, "prob": 0.5}, {"bp": 100_000_000, "prob": 0.5}]}, "작은 보물": {"type": "bp", "amount": 60_000_000}})
+    assert collect_missing_targets(cat_path, prob_path) == []
+    assert shop()["p2"]["expected_bp"] == 100_000_000  # 0.4 * 100M + 0.6 * (200M / 2)
+    assert shop()["p2"]["manual_currencies"][0]["note"] == "금빛 보물 2개 교환 기준 (지금 선수 시세)"
+    for bad in ([{"item": "x", "cost": 0}], [{"item": "x"}], "x"):
+        with pytest.raises(ValueError):
+            send(event_currencies={token: {"exchange": bad}})
+
+    # 값을 모르는 구성품은 이름과 상관없이 알려 주고, 바꿀 곳이 없다고 답하면(빈 목록) 더 묻지 않는다
+    assert list_unvalued_items(cat_path, prob_path) == []
+    send(items={"박씨 상자": {"type": "box", "outcomes": [{"bp": 100_000_000, "prob": 0.4}, {"non_bp": True, "name": "처음 보는 것", "prob": 0.3}, {"item_name": "별빛 카드", "prob": 0.3}]}})
+    assert list_unvalued_items(cat_path, prob_path) == [{"name": "처음 보는 것", "products": ["박씨 패키지"]}]
+    assert collect_missing_targets(cat_path, prob_path) == ["별빛 카드"]
+    send(event_currencies={"처음 보는 것": {"exchange": []}, "별빛 카드": {"exchange": [{"item": "작은 보물", "cost": 3}]}})
+    assert list_unvalued_items(cat_path, prob_path) == [] and collect_missing_targets(cat_path, prob_path) == []
+    assert shop()["p2"]["expected_bp"] == 46_000_000  # 0.4 * 100M + 0.3 * 0 + 0.3 * (60M / 3)
+
+    # remove-currency clears it cleanly
+    assert shop_cli(["remove-currency", "눈꽃 설탕", "--out", str(prob_path), "--catalog", str(cat_path)]) == 0
+    res2 = query_shop_efficiency(st.conn, category="fc", catalog_path=cat_path, prob_path=prob_path)
+    assert {p["id"]: p for p in res2["products"]}["p1"]["coverage"] == "non_bp"
+    st.close()
+
+    # /api/admin/shop/status exposes event_currencies
+    app = create_app(db_path, accounts=None, shop_catalog_path=cat_path, shop_prob_path=prob_path)
+    client = TestClient(app)
+    # Use env token to inspect /api/admin/shop/status
+    import os
+
+    old_tok = os.environ.get("SHOP_SYNC_TOKEN")
+    os.environ["SHOP_SYNC_TOKEN"] = "tok-cur"
+    try:
+        r = client.get("/api/admin/shop/status", headers={"Authorization": "Bearer tok-cur"})
+        assert r.status_code == 200
+        assert "[26.11] 제비가 물어다준 박씨" in r.json()["event_currencies"]
+    finally:
+        if old_tok is None:
+            os.environ.pop("SHOP_SYNC_TOKEN", None)
+        else:
+            os.environ["SHOP_SYNC_TOKEN"] = old_tok
+
+
+def test_shop_distribution_large_quantities_are_fast_and_repeatable():
+    import time
+
+    from fco_meta.analytics.shop import evaluate_bundle_distribution
+
+    pack = [(float(v), 0.0009) for v in range(1, 1111)] + [(20_000.0, 0.001)]
+    # 예전엔 산 개수 × 1만 번을 뽑아 큰 예산(1,000만 FC)에서 몇 분 동안 서버를 붙잡았다
+    t0 = time.perf_counter()
+    big = evaluate_bundle_distribution([(pack, 20_000)])
+    assert time.perf_counter() - t0 < 2
+    mean = sum(v * p for v, p in pack)
+    assert big["expected_bp"] == pytest.approx(mean * 20_000)
+    assert big["bottom10_bp"] < big["median_bp"] < big["top10_bp"] and big["median_bp"] == pytest.approx(mean * 20_000, rel=0.01)
+    # 뽑아서 구하는 구간(60개 이하)과 공식으로 구하는 구간이 매끄럽게 이어진다
+    lo, hi = evaluate_bundle_distribution([(pack[:-1], 60)]), evaluate_bundle_distribution([(pack[:-1], 61)])
+    for k in ("bottom10_bp", "median_bp", "top10_bp"):
+        assert hi[k] / 61 == pytest.approx(lo[k] / 60, rel=0.02)
+
+
+def test_shop_item_detail_card_pack_box_bundle_and_bp_endpoint(db, tmp_path):
+    from fco_meta.market.models import Card
+    from fco_meta.market.storage import MarketStorage
+
+    db_path = tmp_path / "item_detail.sqlite"
+    st = MarketStorage(db_path)
+    st.conn.execute(
+        "CREATE TABLE IF NOT EXISTS limited_player (pid INTEGER PRIMARY KEY, name TEXT, last_date TEXT, source_url TEXT, updated_at TEXT)"
+    )
+    st.conn.execute(
+        "CREATE TABLE IF NOT EXISTS meta_season (season_id INTEGER PRIMARY KEY, class_name TEXT NOT NULL, season_img TEXT)"
+    )
+    st.conn.execute(
+        "INSERT INTO meta_season VALUES (519, '26PLA', 'https://example.com/26pla.png')"
+    )
+    prices = [2_500_000_000, 1_200_000_000, 700_000_000, 300_000_000, 150_000_000, 60_000_000]
+    cards = [
+        Card(519000000 + i, f"선수{i}", "26PLA", "ST", 110 + (i % 5), 20, 7.5, 2, {11: prices[i]})
+        for i in range(6)
+    ]
+    # Expensive limited card that must be excluded from rank_pack / player_pack details too
+    cards.append(Card(519999001, "생성제한카드", "26PLA", "ST", 120, 30, 9.0, 10, {11: 9_900_000_000}))
+    st.save_cards(cards, fetched_at="2026-12-30T00:00:00+00:00")
+    st.conn.execute("INSERT INTO limited_player VALUES (999001, '생성제한카드', '2026-10-29', 'test', '2026-12-30')")
+    st.conn.commit()
+    st.close()
+
+    cat_path = tmp_path / "shop_products.json"
+    prob_path = tmp_path / "shop_probabilities.json"
+    cat_path.write_text(
+        json.dumps(
+            {
+                "updated_at": "2026-12-30T00:00:00+00:00",
+                "pack_art": {"Top 6 랭크팩": "https://example.com/pack.png"},
+                "items": {
+                    "2001": {
+                        "type": "fixed_dist",
+                        "name": "반반 BP 카드",
+                        "outcomes": [{"bp": 100_000_000, "prob": 0.5}, {"bp": 300_000_000, "prob": 0.5}],
+                    },
+                    "2002": {
+                        "type": "bundle",
+                        "name": "테스트 확정 세트",
+                        "components": [
+                            {"item_id": "2001", "item_name": "반반 BP 카드", "qty": 1},
+                            {"bp": 50_000_000, "name": "보너스 BP", "qty": 1},
+                        ],
+                    },
+                    "2003": {"type": "unresolved", "name": "미반영 팩"},
+                },
+                "products": [
+                    {
+                        "id": "prod1",
+                        "name": "올인원 테스트 패키지",
+                        "category": "fc",
+                        "price": 1000,
+                        "currency": "FC",
+                        "components": [
+                            {"item_name": "Top 6 랭크팩", "name": "Top 6 랭크팩", "qty": 1},
+                            {"item_id": "2001", "name": "반반 BP 카드", "qty": 2, "image": "https://example.com/bp.png"},
+                            {"item_name": "박씨 상자", "name": "박씨 상자", "qty": 1},
+                            {"item_id": "2002", "name": "테스트 확정 세트", "qty": 1},
+                            {"item_id": "2003", "name": "미반영 팩", "qty": 1},
+                        ],
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    prob_path.write_text(
+        json.dumps(
+            {
+                "updated_at": "2026-12-30T01:00:00+00:00",
+                "event_currencies": {"박씨": {"bp": 50_000_000, "note": "교환가"}},
+                "items": {
+                    "Top 6 랭크팩": {
+                        "type": "rank_pack",
+                        "name": "Top 6 랭크팩",
+                        "seasons": ["26PL"],
+                        "grades": [11],
+                        "rank_count": 6,
+                        "rank_runs": [[2, 0.05], [4, 0.225]],
+                    },
+                    "균등 선수팩": {
+                        "type": "player_pack",
+                        "name": "균등 선수팩",
+                        "seasons": ["26PL"],
+                        "grades": [11],
+                        "top_price_n": 4,
+                    },
+                    "박씨 상자": {
+                        "type": "box",
+                        "name": "박씨 상자",
+                        "outcomes": [
+                            {"item_name": "Top 6 랭크팩", "prob": 0.4, "qty": 1},
+                            {"non_bp": True, "name": "박씨", "prob": 0.6, "qty": 1.5},
+                        ],
+                    },
+                },
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    app = create_app(db_path, accounts=None, shop_catalog_path=cat_path, shop_prob_path=prob_path)
+    c = TestClient(app)
+
+    # /api/efficiency/shop exposes kind & drillable
+    shop_res = c.get("/api/efficiency/shop?category=fc")
+    assert shop_res.status_code == 200
+    comps = shop_res.json()["products"][0]["components"]
+    by_name = {cp["name"]: cp for cp in comps}
+    assert by_name["Top 6 랭크팩"]["kind"] == "rank_pack"
+    assert by_name["Top 6 랭크팩"]["drillable"] is True
+    assert by_name["반반 BP 카드"]["kind"] == "fixed_dist"
+    assert by_name["반반 BP 카드"]["drillable"] is True
+    assert by_name["박씨 상자"]["kind"] == "box"
+    assert by_name["박씨 상자"]["drillable"] is True
+    assert by_name["테스트 확정 세트"]["kind"] == "bundle"
+    assert by_name["테스트 확정 세트"]["drillable"] is True
+    assert by_name["미반영 팩"]["kind"] == "unresolved"
+    assert by_name["미반영 팩"]["drillable"] is False
+
+    # 400 / 404 guards
+    assert c.get("/api/efficiency/shop/item").status_code == 400
+    assert c.get("/api/efficiency/shop/item", params={"name": "없는아이템"}).status_code == 404
+
+    # rank_pack detail: limited excluded, season_imgs populated, price_buckets non-empty, EV matches parent
+    rp = c.get("/api/efficiency/shop/item", params={"name": "Top 6 랭크팩"}).json()
+    assert rp["category_kind"] == "card_pack"
+    assert rp["simulatable"] is True
+    assert rp["image"] == "https://example.com/pack.png"  # 상점 구성품에 없는 팩은 pack_art에서
+    assert len(rp["players"]) == 6
+    assert all(pl["pid"] != 999001 for pl in rp["players"])
+    assert {(pl["ovr"], pl["fovr"], pl["sal"]) for pl in rp["players"]} == {(110 + i, 131 + i, 20) for i in range(5)}  # 11강 +21
+    assert rp["season_imgs"]["26PLA"] == "https://example.com/26pla.png"
+    assert sum(pl["p"] for pl in rp["players"]) == pytest.approx(1.0)
+    assert len(rp["price_buckets"]) >= 2
+    assert sum(b["prob"] for b in rp["price_buckets"]) == pytest.approx(1.0, abs=1e-6)
+    assert rp["expected_bp"] == by_name["Top 6 랭크팩"]["unit_expected_bp"]
+
+    # player_pack detail
+    pp = c.get("/api/efficiency/shop/item", params={"name": "균등 선수팩"}).json()
+    assert pp["category_kind"] == "card_pack"
+    assert pp["meta"]["equal_prob"] is True
+    assert len(pp["players"]) == 4
+    assert all(pl["pid"] != 999001 for pl in pp["players"])
+    assert sum(pl["p"] for pl in pp["players"]) == pytest.approx(1.0)
+
+    # fixed_dist (bp_pack) detail
+    bp = c.get("/api/efficiency/shop/item", params={"item_id": "2001", "name": "반반 BP 카드"}).json()
+    assert bp["category_kind"] == "bp_pack"
+    assert bp["image"] == c.get("/api/efficiency/shop/item", params={"name": "[3칸] 반반 BP 카드"}).json()["image"] == "https://example.com/bp.png"
+    assert bp["simulatable"] is True
+    assert [o["bp"] for o in bp["outcomes"]] == [300_000_000, 100_000_000]
+    assert bp["expected_bp"] == by_name["반반 BP 카드"]["unit_expected_bp"] == 200_000_000
+
+    # box detail (nested drillable pack + non-drillable manual event currency w/ fractional qty 1.5)
+    bx = c.get("/api/efficiency/shop/item", params={"name": "박씨 상자"}).json()
+    assert bx["category_kind"] == "box" and "image" not in bx
+    assert bx["simulatable"] is True
+    out_by_name = {o["name"]: o for o in bx["outcomes"]}
+    assert {n: o.get("image") for n, o in out_by_name.items() if "image" in o} == {"Top 6 랭크팩": "https://example.com/pack.png"}
+    assert out_by_name["Top 6 랭크팩"]["drillable"] is True
+    assert out_by_name["박씨"]["drillable"] is False
+    assert out_by_name["박씨"]["kind"] == "event_currency"
+    assert out_by_name["박씨"]["qty"] == 1.5
+    assert out_by_name["박씨"]["bp"] == 75_000_000
+    assert bx["expected_bp"] == by_name["박씨 상자"]["unit_expected_bp"]
+
+    # bundle detail
+    bd = c.get("/api/efficiency/shop/item", params={"item_id": "2002", "name": "테스트 확정 세트"}).json()
+    assert bd["category_kind"] == "bundle"
+    assert bd["simulatable"] is False
+    assert bd["expected_bp"] == by_name["테스트 확정 세트"]["unit_expected_bp"] == 250_000_000
+    assert len(bd["components"]) == 2
+    assert bd["components"][0]["drillable"] is True
+    assert bd["components"][1]["drillable"] is False

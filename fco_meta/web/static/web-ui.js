@@ -31,7 +31,7 @@ const beam = mountBeam($("msg-beam"));
 const el = (tag, props = {}, ...children) => {
   const node = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) {
-    if (k === "class") node.className = v; else if (k === "text") node.textContent = v; else node[k] = v;
+    if (k === "class") node.className = v; else if (k === "text") node.textContent = v; else if (k.includes("-")) node.setAttribute(k, v); else node[k] = v;
   }
   for (const c of children) if (c != null) node.append(c);
   return node;
@@ -1550,37 +1550,6 @@ async function requestCoachCoaching(nickname, rm = "official", btn = null) {
   } finally {
     coachingBusy = false;
   }
-}
-
-async function askShopChat({ category = "fc", budget = null, style = "expected", selected = null, prompt = "" } = {}) {
-  const text = String(prompt || "").trim();
-  if (!text || inflight) return false;
-  recordFeature("shop_ask_chat");
-  if (activeNav !== "efficiency") setNavView("efficiency", { skipOnShow: true });
-  const catLabel = { fc: "FC 아이템", mileage: "마일리지", special: "스페셜 상점" }[category] || "상점";
-  const cur = category === "mileage" ? "MP" : "FC";
-  const parsedBudget = budget && Number.isFinite(Number(budget)) && Number(budget) >= 1 ? Math.round(Number(budget)) : null;
-  const sel = selected ? String(selected).trim().slice(0, 60) : null;
-  const summary = sel
-    ? `상점 효율 · ${sel}`
-    : parsedBudget
-      ? `상점 효율 · ${catLabel} · ${parsedBudget.toLocaleString()} ${cur}`
-      : `상점 효율 · ${catLabel}`;
-  viewTag = {
-    nav: "efficiency",
-    mode: rankMode,
-    sub_tab: "shop",
-    shop_category: category,
-    ...(parsedBudget ? { shop_budget: parsedBudget } : {}),
-    shop_style: style || "expected",
-    ...(sel ? { selected: sel } : {}),
-    summary,
-    tagLabel: ">" + summary,
-  };
-  showViewTag();
-  if (NARROW.matches) document.querySelector(".side")?.scrollIntoView({ behavior: "smooth", block: "start" });
-  send(text);
-  return true;
 }
 
 async function showDetail(name, rm = rankMode, { closePanels = true } = {}) {
@@ -4454,7 +4423,7 @@ for (const [rm, f] of Object.entries(FACES)) {
 // --- 사이드바 네비게이션 + 왼쪽 칸 뷰 전환 (홈 / 전적검색 / 편의 기능 / 효율) ---
 const sharedDeps = {
   api, el, pct, toEok, plain, tile, pitch, photo, IMG, tcImg,
-  renderSparkline, attachRankerTeam, sendToSquadMaker, requestCoachCoaching, askShopChat, rankerMenu, TIER_SHORT,
+  renderSparkline, attachRankerTeam, sendToSquadMaker, requestCoachCoaching, rankerMenu, TIER_SHORT,
 };
 function getPanel(id) {
   if (mountedViews[id]) return mountedViews[id];
@@ -4589,6 +4558,7 @@ function setNavView(next, { skipOnShow = false, push = true } = {}) {
   }
   if (next === "squad-maker") markSquadMakerSeen();
   activeNav = next;
+  document.body.classList.toggle("col-slide", prevNav !== "squad-maker" && next !== "squad-maker"); // 두 칸이 다 보일 때만 폭을 이어서 바꾼다 (스쿼드메이커는 아래에서 따로 늘린다)
   document.body.dataset.nav = next;
   sidebar?.setActive(next, { silent: true });
   syncNavUrl(next, { push });
@@ -4887,13 +4857,13 @@ if (guideBubble && firstVisit && !touring) {
 }
 
 // 두 칸 사이 손잡이 (메인, 넓은 화면): 왼쪽으로 끌면 채팅창이 넓어진다. 왼쪽 칸은 스쿼드 경기장(최대 494px + 칸 여백)까지만 줄고,
-// 오른쪽으로는 기본 폭(45:55)까지. 키보드: ←→ 40px. 새로고침하면 기본 폭으로
+// 오른쪽으로는 기본 폭(45:55, 효율 분석은 반반)까지. 키보드: ←→ 40px. 새로고침하면 기본 폭으로
 const split = $("split");
 if (split) {
   const main = document.querySelector("main"), MIN = 536, STEP = 40;
   let left = null; // null = 기본 폭 (CSS와 같은 식)
   const padL = () => parseFloat(getComputedStyle(main).paddingLeft); // 넓은 화면은 사이드바 손잡이 자리까지 30px
-  const base = () => { const w = main.clientWidth - padL() - 16 - 16; return Math.max(w * .45, Math.min(MIN, w / 2)); }; // main 오른쪽 여백 16px, 두 칸 사이 16px
+  const base = () => { const w = main.clientWidth - padL() - 16 - 16; return document.body.dataset.nav === "efficiency" ? w / 2 : Math.max(w * .45, Math.min(MIN, w / 2)); }; // main 오른쪽 여백 16px, 두 칸 사이 16px
   const set = (px) => {
     const h = base();
     left = Math.max(MIN, px) >= h ? null : Math.max(MIN, px); // 화면이 좁아 최소 폭이 기본 폭을 넘으면 기본 그대로
@@ -4918,5 +4888,8 @@ if (split) {
     else return;
     e.preventDefault();
   });
+  set(Infinity); // 처음 폭을 화면낭독기 값(aria-valuenow)에도 맞춘다
   addEventListener("resize", () => left && set(left)); // 창이 줄어 기본 폭을 넘으면 기본으로
+  // 효율 분석은 기본 폭이 달라서 드나들 때 기본으로 되돌린다
+  new MutationObserver(([m]) => [m.oldValue, document.body.dataset.nav].includes("efficiency") && set(Infinity)).observe(document.body, { attributeFilter: ["data-nav"], attributeOldValue: true });
 }

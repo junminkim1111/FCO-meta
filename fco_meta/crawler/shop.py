@@ -67,6 +67,7 @@ def normalize_season_code(code: str) -> str:
     s = code.strip().upper().replace(".", "").replace(" ", "").replace("-", "_")
     s = re.sub(r"^(\d{2})HEROES$", r"\1HR", s)
     s = re.sub(r"^(\d{2})TOTY_?N$", r"\1TOTN", s)
+    s = re.sub(r"^(\d{2})PL$", r"\1PLA", s)
     return s
 
 
@@ -438,6 +439,20 @@ def parse_shop_view_html(
     }
 
 
+def _sync_pack_art(out_path: Path, items: dict[str, Any], products: list[dict[str, Any]], http: httpx.Client) -> dict[str, str | None]:
+    """상자 결과 팩의 {이름: 사진 주소}. 사진은 없어도 되는 정보라, 실패하면 지난 결과를 그대로 쓴다."""
+    from .pack_art import find_pack_art
+
+    known: dict[str, str | None] = {}
+    try:
+        if out_path.exists():
+            known = json.loads(out_path.read_text(encoding="utf-8")).get("pack_art") or {}
+        return find_pack_art(items, products, known, http)
+    except Exception:  # noqa: BLE001 — 상품·가격 수집까지 멈추면 안 된다
+        log.warning("선수팩 사진 맞추기 실패", exc_info=True)
+        return known
+
+
 def sync_webshop(
     out_path: Path = DEFAULT_SHOP_CATALOG,
     *,
@@ -497,6 +512,7 @@ def sync_webshop(
                         "components": view["components"],
                     })
                 throttle()
+        pack_art = _sync_pack_art(out_path, items, products, http)
     finally:
         if own_client:
             http.close()
@@ -507,6 +523,7 @@ def sync_webshop(
         "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "items": items,
         "products": products,
+        "pack_art": pack_art,
     }
     out_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = out_path.with_suffix(".tmp")
@@ -1033,6 +1050,9 @@ def collect_missing_targets(
             if clean:
                 resolved_names.add(clean)
 
+    currencies = prob_data.get("event_currencies") or {}
+    resolved_names |= {strip_slot_prefix(str(n)) for n in currencies}
+
     missing: list[str] = []
     seen: set[str] = set()
 
@@ -1069,6 +1089,10 @@ def collect_missing_targets(
                 continue
             if ref := entry.get("item_name"):
                 add_missing(str(ref))
+
+    for entry in currencies.values():
+        for ex in (entry.get("exchange") or []) if isinstance(entry, dict) else []:
+            add_missing(ex["item"])
 
     return missing
 
@@ -1305,27 +1329,46 @@ def build_extractor_js(
 """
 
 
+def _clean_exchange(name: str, raw: Any) -> list[dict[str, Any]]:
+    """`[{"item": 확률 페이지 상품명, "cost": 필요한 개수}]`. 빈 목록은 '확인했는데 바꿀 곳이 없음'."""
+    if not isinstance(raw, list):
+        raise ValueError(f"event_currencies[{name!r}] exchange는 리스트여야 합니다.")
+    out = []
+    for ex in raw:
+        try:
+            item, cost = str(ex["item"]).strip(), float(ex["cost"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"event_currencies[{name!r}] exchange에는 item과 cost(개수)가 필요해요: {ex!r}") from exc
+        if not item or not 0 < cost < float("inf"):
+            raise ValueError(f"event_currencies[{name!r}] exchange 값이 올바르지 않아요: {ex!r}")
+        out.append({"item": item, "cost": int(cost) if cost.is_integer() else cost})
+    return out
+
+
 def import_probability_payload(
     incoming: dict[str, Any],
     out_path: Path = DEFAULT_SHOP_PROBABILITIES,
     *,
     catalog_path: Path = DEFAULT_SHOP_CATALOG,
 ) -> tuple[dict[str, Any], int]:
-    """Merge decoded probability payload (`pages`/`items`/`products`) into `shop_probabilities.json`."""
-    if not isinstance(incoming, dict) or not any(key in incoming for key in ("pages", "items", "products")):
-        raise ValueError("JSON에 pages, items 또는 products 필드가 필요합니다.")
+    """Merge decoded probability payload (`pages`/`items`/`products`/`event_currencies`) into `shop_probabilities.json`."""
+    if not isinstance(incoming, dict) or not any(key in incoming for key in ("pages", "items", "products", "event_currencies")):
+        raise ValueError("JSON에 pages, items, products 또는 event_currencies 필드가 필요합니다.")
     if "pages" in incoming and not isinstance(incoming["pages"], list):
         raise ValueError("pages 필드는 리스트여야 합니다.")
     if "items" in incoming and not isinstance(incoming["items"], dict):
         raise ValueError("items 필드는 객체여야 합니다.")
     if "products" in incoming and not isinstance(incoming["products"], list):
         raise ValueError("products 필드는 리스트여야 합니다.")
+    if "event_currencies" in incoming and not isinstance(incoming["event_currencies"], dict):
+        raise ValueError("event_currencies 필드는 객체여야 합니다.")
 
     existing: dict[str, Any] = {}
     if out_path.exists():
         existing = json.loads(out_path.read_text(encoding="utf-8"))
     items = dict(existing.get("items") or {})
     products = list(existing.get("products") or [])
+    event_currencies = dict(existing.get("event_currencies") or {})
     catalog = json.loads(catalog_path.read_text(encoding="utf-8")) if catalog_path.exists() else None
 
     updated_keys: set[str] = set()
@@ -1345,14 +1388,51 @@ def import_probability_payload(
             else:
                 extra.append(p)
         products = [*by_id.values(), *extra]
+    if isinstance(incoming.get("event_currencies"), dict):
+        for raw_name, raw_val in incoming["event_currencies"].items():
+            name = str(raw_name).strip()
+            if not name:
+                continue
+            if raw_val is None:
+                event_currencies.pop(name, None)
+                updated_keys.add(f"currency:{name}")
+                continue
+            note: str | None = None
+            exchange: list[dict[str, Any]] | None = None
+            if isinstance(raw_val, dict):
+                if raw_val.get("exchange") is not None:
+                    exchange = _clean_exchange(name, raw_val["exchange"])
+                    old = event_currencies.get(name)
+                    raw_val = {**(old if isinstance(old, dict) else {"bp": old}), **raw_val}  # 손으로 넣은 값은 계산이 안 될 때 쓰려고 남긴다
+                bp_raw = raw_val.get("bp")
+                note_raw = raw_val.get("note")
+                note = str(note_raw).strip() if note_raw is not None and str(note_raw).strip() else None
+            else:
+                bp_raw = raw_val
+            try:
+                bp_val = int(round(float(bp_raw))) if bp_raw is not None else 0
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"event_currencies[{name!r}] BP 값이 올바르지 않아요: {bp_raw!r}") from exc
+            if bp_val <= 0 and exchange is None:
+                event_currencies.pop(name, None)
+            else:
+                entry: dict[str, Any] = {"bp": bp_val} if bp_val > 0 else {}
+                if exchange is not None:
+                    entry["exchange"] = exchange
+                if note:
+                    entry["note"] = note
+                event_currencies[name] = entry
+            updated_keys.add(f"currency:{name}")
 
-    merged = {
+    merged: dict[str, Any] = {
         "probability_url": PROBABILITY_PAGE_URL,
         "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "note": existing.get("note") or "비균등 상자·선수팩 및 스페셜 상점 확률 데이터를 등록/병합하는 파일입니다.",
-        "items": items,
-        "products": products,
     }
+    if event_currencies or "event_currencies" in existing:
+        merged["event_currencies"] = event_currencies
+    merged["items"] = items
+    merged["products"] = products
     out_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = out_path.with_suffix(".tmp")
     tmp_path.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -1395,6 +1475,18 @@ def main(argv: list[str] | None = None) -> int:
     p_scr.add_argument("--missing-only", action="store_true", help="현재 미반영 구성품만 추출하도록 JS 생성")
     p_scr.add_argument("--no-download", action="store_true", help="다운로드/alert 없이 payload를 반환하도록 JS 생성")
     p_scr.add_argument("--copy", action="store_true", help="macOS 클립보드(pbcopy)에 복사")
+    p_set_cur = sub.add_parser("set-currency", help="이벤트 재화 수동 교환 BP 등록/수정")
+    p_set_cur.add_argument("name", help="이벤트 재화 이름 (예: '눈꽃 설탕', '[26.11] 제비가 물어다준 박씨')")
+    p_set_cur.add_argument("bp", help="1개당 교환 BP (예: 7630만, 76300000)")
+    p_set_cur.add_argument("--note", default="", help="메모/근거 설명")
+    p_set_cur.add_argument("--out", type=Path, default=DEFAULT_SHOP_PROBABILITIES)
+    p_set_cur.add_argument("--catalog", type=Path, default=DEFAULT_SHOP_CATALOG)
+    p_rm_cur = sub.add_parser("remove-currency", help="이벤트 재화 수동 교환 BP 삭제")
+    p_rm_cur.add_argument("name", help="삭제할 이벤트 재화 이름")
+    p_rm_cur.add_argument("--out", type=Path, default=DEFAULT_SHOP_PROBABILITIES)
+    p_rm_cur.add_argument("--catalog", type=Path, default=DEFAULT_SHOP_CATALOG)
+    p_ls_cur = sub.add_parser("list-currencies", help="등록된 이벤트 재화 수동 교환 BP 목록")
+    p_ls_cur.add_argument("--out", type=Path, default=DEFAULT_SHOP_PROBABILITIES)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
@@ -1405,6 +1497,42 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "import-prob":
         res = import_probability_file(args.file, out_path=args.out, catalog_path=args.catalog)
         print(f"확률표 병합 완료: {len(res['items'])}개 아이템, {len(res['products'])}개 상품 → {args.out}")
+        return 0
+    if args.command == "set-currency":
+        from ..market.money import parse_bp
+
+        raw_bp = str(args.bp).strip()
+        bp_val = int(raw_bp.replace(",", "")) if raw_bp.replace(",", "").isdigit() else parse_bp(raw_bp)
+        if bp_val <= 0:
+            raise ValueError("BP 값은 1 이상이어야 합니다.")
+        entry: dict[str, Any] = {"bp": bp_val}
+        if args.note.strip():
+            entry["note"] = args.note.strip()
+        res, _ = import_probability_payload(
+            {"event_currencies": {args.name.strip(): entry}},
+            out_path=args.out,
+            catalog_path=args.catalog,
+        )
+        print(f"이벤트 재화 등록 완료: {args.name.strip()} = {bp_val:,} BP (총 {len(res.get('event_currencies') or {})}종) → {args.out}")
+        return 0
+    if args.command == "remove-currency":
+        res, _ = import_probability_payload(
+            {"event_currencies": {args.name.strip(): None}},
+            out_path=args.out,
+            catalog_path=args.catalog,
+        )
+        print(f"이벤트 재화 삭제 완료: {args.name.strip()} (남은 {len(res.get('event_currencies') or {})}종) → {args.out}")
+        return 0
+    if args.command == "list-currencies":
+        data = json.loads(args.out.read_text(encoding="utf-8")) if args.out.exists() else {}
+        cur = data.get("event_currencies") or {}
+        print(f"등록된 이벤트 재화: {len(cur)}종")
+        for nm, val in cur.items():
+            if isinstance(val, dict):
+                note = f" — {val['note']}" if val.get("note") else ""
+                print(f"- {nm}: {int(val.get('bp') or 0):,} BP{note}")
+            else:
+                print(f"- {nm}: {int(val or 0):,} BP")
         return 0
     if args.command == "missing":
         missing = collect_missing_targets(args.catalog, args.prob)

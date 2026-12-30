@@ -68,7 +68,14 @@
   & :is(.pos, .tr-ovr-pill .pos, .tr-ovr-up, .tr-s-val small, .compare-role.mf) { color: #246244; }
   & :is(.rk-tier.tier-0, .shop-badge.partial) { color: #735006; }
   & :is(.rk-tier.tier-1, .rk-tier.tier-2, .compare-role.df) { color: #36536e; }
-  & :is(.shop-rec-chat-btn, .shop-in-rec, .shop-comp-share) { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
+  & .shop-budget-in { --pick: #1f7a45; } & .shop-budget-in[data-cur="MP"] { --pick: #9c4a12; }
+  & .shop-in-rec { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
+  & .shop-sim-btn.primary { background: var(--text); color: var(--on-text); }
+  & .shop-sim-btn.primary:hover { background: var(--strong); }
+  & .shop-sim-pull.is-jackpot { border-color: rgba(180, 110, 0, .45); background: rgba(217, 155, 25, .14); }
+  & .shop-sim-delta.pos { color: #246244; }
+  & .cpk-diff.pos { color: #6ee7a8; } /* 개봉 창은 라이트 모드에서도 어둡다 */
+  & .shop-pdist-fill { background: linear-gradient(90deg, #9a6e17, #d6a22c); }
   & :is(.compare-role.fw, .shop-badge.pending, .rec-match-row.is-loss .rec-res-pill) { color: var(--loss); }
   & :is(.compare-label, .cl-fold p, .tip, .g-block li, .g-copy p, .g-copy li, .g-keys dd, .g-parts dd) { color: var(--muted); }
   & :is(#tip, .pm-head) :is(.pos-fw, .pos-mf, .pos-df, .pos-gk) { color: var(--text); }

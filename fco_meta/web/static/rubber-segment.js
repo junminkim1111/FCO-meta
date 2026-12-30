@@ -101,6 +101,7 @@ export function rubberSegment({ items, value, onChange, ariaLabel = "보기 전�
     b.textContent = it.label;
     b.addEventListener("pointerdown", (e) => onDown(e, i));
     b.addEventListener("keydown", onKey);
+    b.addEventListener("click", (e) => { if (!e.detail && i !== index) { commit(i); jumpTo(i); } }); // 화면낭독기·음성 명령의 누르기 (포인터 없이 click만 온다)
     const c = document.createElement("span");
     c.className = "rubber-segment__item rubber-segment__copy";
     c.textContent = it.label;

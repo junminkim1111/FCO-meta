@@ -102,6 +102,43 @@ BEGIN
     ON CONFLICT (spid, grade) DO UPDATE SET price = excluded.price, fetched_at = excluded.fetched_at
     WHERE excluded.fetched_at >= card_price_latest.fetched_at;
 END;
+
+-- 공식 스쿼드/로스터 업데이트에서 파싱한 생성 제한 이력 원본
+CREATE TABLE IF NOT EXISTS limited_player_source (
+    url           TEXT PRIMARY KEY,
+    source_date   TEXT NOT NULL,
+    title         TEXT,
+    added_count   INTEGER NOT NULL DEFAULT 0,
+    removed_count INTEGER NOT NULL DEFAULT 0,
+    fetched_at    TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS limited_player_event (
+    source_url  TEXT NOT NULL,
+    source_date TEXT NOT NULL,
+    player_name TEXT NOT NULL,
+    action      TEXT NOT NULL,
+    scope       TEXT NOT NULL DEFAULT 'all',
+    PRIMARY KEY (source_url, player_name, action)
+);
+
+-- 최신 생성 제한(은퇴/라이선스 종료) 판정 결과 (pid 기준 — card 테이블과 분리해 save_cards()가 덮어쓰지 않게)
+CREATE TABLE IF NOT EXISTS limited_player (
+    pid        INTEGER PRIMARY KEY,
+    name       TEXT NOT NULL,
+    last_date  TEXT NOT NULL,
+    source_url TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- 상점 팩 시즌별 전체 카드 동기화 기록
+CREATE TABLE IF NOT EXISTS shop_season_sync (
+    season_id     INTEGER PRIMARY KEY,
+    season_code   TEXT NOT NULL,
+    cards_fetched INTEGER NOT NULL DEFAULT 0,
+    truncated     INTEGER NOT NULL DEFAULT 0,
+    synced_at     TEXT NOT NULL
+);
 """
 
 

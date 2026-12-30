@@ -15,8 +15,10 @@ class PlayerSearch:
 
     team_color_id: int = 0
     positions: tuple[int, ...] = ()  # spposition 코드
+    seasons: tuple[int, ...] = ()  # season_id 코드 (예: 519 = 26PLA)
     name: str = ""
     salary: tuple[int, int] | None = None  # (min, max), 양 끝 포함
+    ovr: tuple[int, int] | None = None  # (min, max), 양 끝 포함
     order_by: str = ""  # 예: " n8playergrade1 descending" (1강 가격 내림차순)
 
     def to_form(self) -> dict[str, str]:
@@ -25,10 +27,14 @@ class PlayerSearch:
             form["teamcolorid"] = str(self.team_color_id)
         if self.positions:
             form["strPosition"] = "," + ",".join(str(p) for p in self.positions) + ","
+        if self.seasons:
+            form["strSeason"] = "," + ",".join(str(s) for s in self.seasons) + ","
         if self.name:
             form["strPlayerName"] = self.name
         if self.salary is not None:
             form["n4SalaryMin"], form["n4SalaryMax"] = str(self.salary[0]), str(self.salary[1])
+        if self.ovr is not None:
+            form["n4OvrMin"], form["n4OvrMax"] = str(self.ovr[0]), str(self.ovr[1])
         if self.order_by:
             form["strOrderby"] = self.order_by
         return form

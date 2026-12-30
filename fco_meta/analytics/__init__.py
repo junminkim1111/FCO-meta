@@ -41,8 +41,10 @@ from .shop import (
     DEFAULT_SHOP_CATALOG,
     DEFAULT_SHOP_PROBABILITIES,
     SHOP_RECOMMEND_STYLES,
+    list_unvalued_items,
     parse_purchase_limit,
     query_shop_efficiency,
+    query_shop_item_detail,
     recommend_shop_packages,
 )
 from .training import calc_training_ovr, calc_transfer_fee, card_training_info, search_cards_for_tools
@@ -90,6 +92,7 @@ __all__ = [
     "calc_transfer_fee",
     "card_training_info",
     "formation_matchups",
+    "list_unvalued_items",
     "market_price_movers",
     "player_roles",
     "parse_purchase_limit",
@@ -98,6 +101,7 @@ __all__ = [
     "position_stat_baselines",
     "query_rankers",
     "query_shop_efficiency",
+    "query_shop_item_detail",
     "query_squads",
     "recommend_shop_packages",
     "ranker_benchmarks",

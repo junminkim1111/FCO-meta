@@ -79,6 +79,11 @@ jobs:
           if [ "${{ github.ref }}" = "refs/heads/main" ] && [ "$DRY_RUN" != "true" ]; then
             python -m fco_meta.cloud push-shop --catalog-only
           fi
+      - name: Sync limited players and missing shop-season cards
+        continue-on-error: true
+        run: |
+          python -m fco_meta.market sync-limited
+          python -m fco_meta.market sync-shop-cards --max-requests 120
       - name: Status
         if: always()
         run: |
