@@ -16,6 +16,7 @@ import { electricBorder } from "/static/electric-border.js"; // 스쿼드봇 원
 import { pixelSwap } from "/static/pixel-swap.js"; // AI가 바꾼 자리 픽셀 교체
 import { mountFileDrop } from "/static/file-drop.js";
 import { mountOrb } from "/static/orb.js";
+import { mergeSyncedCollection } from "/static/auth.js";
 
 const STORAGE_KEY = "fclm-squad-maker-v1";
 const VAULT_KEY = "fclm-squad-maker-vault-v1";
@@ -221,7 +222,7 @@ export function mountSquadMakerView(container, deps) {
     POS, POS_LINE, playerTip, hover, betaHeaders, sendToMainChat, TRAIT_IMG, TRAIT_ICON,
     isScreenshotEnabled = () => false, onScreenshotAccessChange, screenshotLocked = () => false, askScreenshotLogin, onAuthRequired,
     isLoggedIn = () => false, askReviewLogin,
-    remoteUserData = null, getAuthUser = () => null, isLoginEnabled = () => false, askAccountLogin,
+    remoteUserData = null, waitAuthReady = null, getAuthUser = () => null, isLoginEnabled = () => false, askAccountLogin,
     getMyCoachNickname, openMyCoachSettings,
   } = deps;
   const logoLoading = () => el("div", { class: "rec-loading" }, el("div", { class: "logo-loader", role: "status", ariaLabel: "불러오는 중" }));
@@ -958,7 +959,10 @@ export function mountSquadMakerView(container, deps) {
     tcSubView.hidden = nextTab !== "teamcolor";
     vaultSubView.hidden = nextTab !== "vault";
     if (nextTab === "teamcolor") renderTeamColorsView();
-    if (nextTab === "vault") renderVaultView();
+    if (nextTab === "vault") {
+      renderVaultView();
+      syncAccountStorage(true);
+    }
   }
 
   const leftPane = el("section", { class: "sm-left sm-panel", ariaLabel: "스쿼드 구성" },
@@ -1560,7 +1564,10 @@ export function mountSquadMakerView(container, deps) {
     onChange: (v) => {
       favTab = v === "fav";
       searchControls.hidden = favTab;
-      if (favTab) renderFavTab();
+      if (favTab) {
+        renderFavTab();
+        syncAccountStorage(true);
+      }
       else if (searchResults.length) renderSearchResults(searchResults);
       else runSearch();
     },
@@ -3145,6 +3152,7 @@ export function mountSquadMakerView(container, deps) {
     grade: c.grade || 8, salary: c.salary, prices: c.prices || {}, left_foot: c.left_foot,
     right_foot: c.right_foot, skill_moves: c.skill_moves, new_traits: c.new_traits || [],
     traits: c.traits || [], clubs: c.clubs || [], positions: c.positions || {},
+    ...(c.added_at ? { added_at: Number(c.added_at) } : {}),
   });
   const compactVaultSnapshot = (snap) => {
     if (!snap) return null;
@@ -3165,6 +3173,9 @@ export function mountSquadMakerView(container, deps) {
   let favs = [];
   let accountStorageSynced = false;
   let accountSyncPromise = null;
+  let lastSyncedAt = 0;
+  let vaultWriteChain = Promise.resolve();
+  let favWriteChain = Promise.resolve();
 
   function readLocalJson(key) {
     if (!key) return null;
@@ -3177,17 +3188,122 @@ export function mountSquadMakerView(container, deps) {
     if (!key) return;
     try { localStorage.setItem(key, JSON.stringify(items)); } catch {}
   }
-  if (!isLoginEnabled?.()) {
-    vaultItems = readLocalJson(VAULT_KEY) || [];
-    favs = readLocalJson(FAV_KEY) || [];
+
+  const syncMetaKey = (kind) => {
+    const base = userCacheKey(kind);
+    return base ? `${base}-sync` : null;
+  };
+  function readSyncMeta(kind) {
+    const key = syncMetaKey(kind);
+    if (!key) return { dirty: false, deleted: {}, hasMeta: false };
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) return { dirty: false, deleted: {}, hasMeta: false };
+      const parsed = JSON.parse(raw);
+      return {
+        dirty: Boolean(parsed?.dirty),
+        deleted: parsed?.deleted && typeof parsed.deleted === "object" ? parsed.deleted : {},
+        hasMeta: true,
+      };
+    } catch {
+      return { dirty: false, deleted: {}, hasMeta: false };
+    }
+  }
+  function writeSyncMeta(kind, { dirty, deleted }) {
+    const key = syncMetaKey(kind);
+    if (!key) return;
+    try { localStorage.setItem(key, JSON.stringify({ dirty: Boolean(dirty), deleted: deleted || {} })); } catch {}
+  }
+
+  const vaultKey = (it) => String(it?.id || "");
+  const vaultTs = (it) => Number(it?.updated_at) || parseInt(String(it?.id || "").split("-")[0], 36) || 0;
+  const favKey = (it) => String(it?.sp_id || "");
+  const favTs = (it) => Number(it?.added_at) || 0;
+
+  function collectionConfig(kind) {
+    if (kind === "vault") {
+      return {
+        remoteKey: "sm_vault",
+        legacyKey: VAULT_KEY,
+        max: 20,
+        keyOf: vaultKey,
+        tsOf: vaultTs,
+        getItems: () => vaultItems,
+        setItems: (items) => { vaultItems = items; },
+        normalize: (it) => ({ ...it, snapshot: compactVaultSnapshot(it.snapshot) }),
+      };
+    }
+    return {
+      remoteKey: "sm_favs",
+      legacyKey: FAV_KEY,
+      max: 60,
+      keyOf: favKey,
+      tsOf: favTs,
+      getItems: () => favs,
+      setItems: (items) => { favs = items; },
+      normalize: compactFavCard,
+    };
+  }
+
+  async function flushCollectionWrite(kind) {
+    await waitAuthReady?.();
+    if (storageNeedsLogin() || !isLoginEnabled?.() || !remoteUserData) return;
+    const cfg = collectionConfig(kind);
+    const cacheKey = userCacheKey(kind);
+    const meta = readSyncMeta(kind);
+    const remote = await remoteUserData.pull(cfg.remoteKey);
+    let nextItems = cfg.getItems();
+    let nextDeleted = meta.deleted;
+    if (remote) {
+      const merged = mergeSyncedCollection({
+        remoteItems: remote.items,
+        remoteDeleted: remote.deleted,
+        remoteMissing: remote.missing,
+        localItems: nextItems,
+        localDeleted: meta.deleted,
+        keyOf: cfg.keyOf,
+        tsOf: cfg.tsOf,
+        max: cfg.max,
+        includeLocalExtras: true,
+      });
+      nextItems = merged.items.map(cfg.normalize).slice(0, cfg.max);
+      nextDeleted = merged.deleted;
+      cfg.setItems(nextItems);
+      writeLocalJson(cacheKey, nextItems);
+    }
+    const ok = await remoteUserData.save(cfg.remoteKey, nextItems, { deleted: nextDeleted });
+    if (ok) {
+      writeSyncMeta(kind, { dirty: false, deleted: nextDeleted });
+      accountStorageSynced = true;
+      lastSyncedAt = Date.now();
+    } else {
+      writeSyncMeta(kind, { dirty: true, deleted: nextDeleted });
+      showNotice("이 기기에 저장됐지만 계정 동기화에 실패했어요. 잠시 후 다시 확인해 주세요.", { ms: 3400 });
+    }
+    if (kind === "favs") {
+      if (favTab) renderFavTab();
+      resultsList.querySelectorAll(".sm-card-row").forEach((r) => r._syncFav?.());
+    } else if (activeLeftTab === "vault") {
+      renderVaultView();
+    }
+  }
+
+  function enqueueCollectionWrite(kind) {
+    if (kind === "vault") {
+      vaultWriteChain = vaultWriteChain.then(() => flushCollectionWrite("vault")).catch(() => {});
+    } else {
+      favWriteChain = favWriteChain.then(() => flushCollectionWrite("favs")).catch(() => {});
+    }
   }
 
   function persistFavs() {
     if (storageNeedsLogin()) return;
     const uKey = userCacheKey("favs");
-    if (uKey && remoteUserData) {
+    if (isLoginEnabled?.() && uKey && remoteUserData) {
       writeLocalJson(uKey, favs);
-      remoteUserData.save("sm_favs", favs).catch(() => {});
+      const meta = readSyncMeta("favs");
+      writeSyncMeta("favs", { dirty: true, deleted: meta.deleted });
+      enqueueCollectionWrite("favs");
     } else if (!isLoginEnabled?.()) {
       writeLocalJson(FAV_KEY, favs);
     }
@@ -3195,14 +3311,17 @@ export function mountSquadMakerView(container, deps) {
   function persistVault() {
     if (storageNeedsLogin()) return;
     const uKey = userCacheKey("vault");
-    if (uKey && remoteUserData) {
+    if (isLoginEnabled?.() && uKey && remoteUserData) {
       writeLocalJson(uKey, vaultItems);
-      remoteUserData.save("sm_vault", vaultItems).catch(() => {});
+      const meta = readSyncMeta("vault");
+      writeSyncMeta("vault", { dirty: true, deleted: meta.deleted });
+      enqueueCollectionWrite("vault");
     } else if (!isLoginEnabled?.()) {
       writeLocalJson(VAULT_KEY, vaultItems);
     }
   }
   async function syncAccountStorage(force = false) {
+    await waitAuthReady?.();
     if (storageNeedsLogin()) {
       favs = [];
       vaultItems = [];
@@ -3216,60 +3335,73 @@ export function mountSquadMakerView(container, deps) {
         vaultItems = readLocalJson(VAULT_KEY) || [];
         favs = readLocalJson(FAV_KEY) || [];
         accountStorageSynced = true;
+        if (favTab) renderFavTab();
+        if (activeLeftTab === "vault") renderVaultView();
+        resultsList.querySelectorAll(".sm-card-row").forEach((r) => r._syncFav?.());
       }
       return;
     }
-    if (accountStorageSynced && !force) return;
-    if (accountSyncPromise && !force) return accountSyncPromise;
+    if (!force && accountStorageSynced && (Date.now() - lastSyncedAt < 5000)) return;
+    if (accountSyncPromise) return accountSyncPromise;
 
+    const firstLoad = !accountStorageSynced;
     const favCache = userCacheKey("favs");
     const vaultCache = userCacheKey("vault");
-    const cachedFavs = readLocalJson(favCache);
-    const cachedVault = readLocalJson(vaultCache);
+    const cachedFavs = firstLoad ? readLocalJson(favCache) : null;
+    const cachedVault = firstLoad ? readLocalJson(vaultCache) : null;
     if (cachedFavs) favs = cachedFavs;
     if (cachedVault) vaultItems = cachedVault;
 
     accountSyncPromise = (async () => {
       try {
+        await Promise.all([vaultWriteChain, favWriteChain]);
         const [rFav, rVault] = await Promise.all([
           remoteUserData.pull("sm_favs"),
           remoteUserData.pull("sm_vault"),
         ]);
-        if (rFav) {
-          if (rFav.missing) {
-            const legacy = readLocalJson(FAV_KEY);
-            if (legacy && legacy.length) {
-              favs = legacy.map(compactFavCard).slice(0, 60);
-              await remoteUserData.save("sm_favs", favs);
-              try { localStorage.removeItem(FAV_KEY); } catch {}
-            } else if (cachedFavs?.length) {
-              favs = cachedFavs;
+        let syncedOk = true;
+        for (const [kind, remote] of [["favs", rFav], ["vault", rVault]]) {
+          if (!remote) {
+            syncedOk = false;
+            continue;
+          }
+          const cfg = collectionConfig(kind);
+          const cacheKey = userCacheKey(kind);
+          const meta = readSyncMeta(kind);
+          const legacy = readLocalJson(cfg.legacyKey);
+          const includeLocalExtras = meta.dirty || !meta.hasMeta || Boolean(legacy?.length) || remote.missing;
+          const localItems = [...(cfg.getItems() || []), ...(legacy || [])];
+          const merged = mergeSyncedCollection({
+            remoteItems: remote.items,
+            remoteDeleted: remote.deleted,
+            remoteMissing: remote.missing,
+            localItems,
+            localDeleted: meta.deleted,
+            keyOf: cfg.keyOf,
+            tsOf: cfg.tsOf,
+            max: cfg.max,
+            includeLocalExtras,
+          });
+          const nextItems = merged.items.map(cfg.normalize).slice(0, cfg.max);
+          cfg.setItems(nextItems);
+          writeLocalJson(cacheKey, nextItems);
+          if (merged.changedRemote) {
+            const ok = await remoteUserData.save(cfg.remoteKey, nextItems, { deleted: merged.deleted });
+            if (ok) {
+              writeSyncMeta(kind, { dirty: false, deleted: merged.deleted });
+              if (legacy?.length) {
+                try { localStorage.removeItem(cfg.legacyKey); } catch {}
+              }
             } else {
-              favs = [];
+              writeSyncMeta(kind, { dirty: true, deleted: merged.deleted });
+              syncedOk = false;
             }
           } else {
-            favs = rFav.items;
+            writeSyncMeta(kind, { dirty: false, deleted: merged.deleted });
           }
-          writeLocalJson(favCache, favs);
         }
-        if (rVault) {
-          if (rVault.missing) {
-            const legacy = readLocalJson(VAULT_KEY);
-            if (legacy && legacy.length) {
-              vaultItems = legacy.slice(0, 20).map((it) => ({ ...it, snapshot: compactVaultSnapshot(it.snapshot) }));
-              await remoteUserData.save("sm_vault", vaultItems);
-              try { localStorage.removeItem(VAULT_KEY); } catch {}
-            } else if (cachedVault?.length) {
-              vaultItems = cachedVault;
-            } else {
-              vaultItems = [];
-            }
-          } else {
-            vaultItems = rVault.items;
-          }
-          writeLocalJson(vaultCache, vaultItems);
-        }
-        accountStorageSynced = true;
+        accountStorageSynced = syncedOk;
+        lastSyncedAt = Date.now();
         if (favTab) renderFavTab();
         if (activeLeftTab === "vault") renderVaultView();
         resultsList.querySelectorAll(".sm-card-row").forEach((r) => r._syncFav?.());
@@ -3285,8 +3417,10 @@ export function mountSquadMakerView(container, deps) {
       askAccountLogin?.("스쿼드 보관함은 로그인하면 계정에 저장되어 모든 기기에서 이어 볼 수 있어요.");
       return false;
     }
+    const now = Date.now();
     const entry = {
-      id: Date.now().toString(36),
+      id: `${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      updated_at: now,
       title: state.title || `스쿼드 ${state.formation}`,
       formation: state.formation,
       mode: state.mode,
@@ -3295,7 +3429,7 @@ export function mountSquadMakerView(container, deps) {
       total_salary: state.totals?.total_salary || 0,
       avg_ovr: state.totals?.avg_ovr || null,
       total_price: state.totals?.total_price || "0 BP",
-      saved_at: new Date().toLocaleString("ko-KR", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }),
+      saved_at: new Date(now).toLocaleString("ko-KR", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }),
       snapshot: compactVaultSnapshot(cloneState()),
     };
     vaultItems = [entry, ...vaultItems].slice(0, 20);
@@ -3313,7 +3447,6 @@ export function mountSquadMakerView(container, deps) {
       );
       return;
     }
-    if (isLoginEnabled?.() && !accountStorageSynced) syncAccountStorage();
     const saveNowBtn = el("button", { type: "button", class: "sm-act sm-act-primary", text: "현재 스쿼드 보관함에 저장" });
     saveNowBtn.addEventListener("click", () => saveCurrentToVault());
 
@@ -3326,6 +3459,12 @@ export function mountSquadMakerView(container, deps) {
       });
       const delBtn = el("button", { type: "button", class: "sm-ins-btn danger", text: "삭제" });
       delBtn.addEventListener("click", () => {
+        const key = vaultKey(item);
+        if (key && isLoginEnabled?.()) {
+          const meta = readSyncMeta("vault");
+          meta.deleted[key] = Date.now();
+          writeSyncMeta("vault", { dirty: true, deleted: meta.deleted });
+        }
         vaultItems = vaultItems.filter((x) => x.id !== item.id);
         persistVault();
         renderVaultView();
@@ -4460,7 +4599,18 @@ export function mountSquadMakerView(container, deps) {
       askAccountLogin?.("관심 선수는 로그인하면 계정에 저장되어 모든 기기에서 이어 볼 수 있어요.");
       return false;
     }
-    favs = isFav(c.sp_id) ? favs.filter((f) => f.sp_id !== c.sp_id) : [compactFavCard(c), ...favs].slice(0, 60);
+    const key = String(c.sp_id || "");
+    const removing = isFav(c.sp_id);
+    const now = Date.now();
+    if (isLoginEnabled?.() && key) {
+      const meta = readSyncMeta("favs");
+      if (removing) meta.deleted[key] = now;
+      else delete meta.deleted[key];
+      writeSyncMeta("favs", { dirty: true, deleted: meta.deleted });
+    }
+    favs = removing
+      ? favs.filter((f) => f.sp_id !== c.sp_id)
+      : [compactFavCard({ ...c, added_at: now }), ...favs].slice(0, 60);
     persistFavs();
     return true;
   }
@@ -4473,7 +4623,6 @@ export function mountSquadMakerView(container, deps) {
       resultsList.replaceChildren(makeLockCard("관심 선수는 계정에 저장되어 다른 기기에서도 그대로 볼 수 있어요."));
       return;
     }
-    if (isLoginEnabled?.() && !accountStorageSynced) syncAccountStorage();
     if (!favs.length) return resultsList.replaceChildren(favEmpty());
     resultsList.replaceChildren(resultsHl, ...favs.map((c) => buildCardRow({ ...c })));
     resultsHl.classList.remove("on");
@@ -4955,9 +5104,18 @@ export function mountSquadMakerView(container, deps) {
 
   renderSquadSide();
 
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && !container.hidden) syncAccountStorage(false);
+  });
+
   return {
     // 메인 화면 선수 메뉴의 "선수 상세": 스쿼드메이커 선수 정보 창을 그대로 연다
     openPlayerDetail,
+    onAuthReady() {
+      accountStorageSynced = false;
+      lastSyncedAt = 0;
+      return syncAccountStorage(true);
+    },
     // 화면 구경(tour.js)의 시범: 랭커 스쿼드에서 공격수 한 자리를 비워 두고 실제 기능을 그대로 쓴다. 저장은 하지 않고, 끝나면 쓰던 스쿼드로 돌아간다
     // 화면 구경(tour.js)의 시범. 저장하지 않고, stop()이 쓰던 스쿼드와 대화를 되돌린다
     demo: {
@@ -5028,7 +5186,7 @@ export function mountSquadMakerView(container, deps) {
     },
     onShow() {
       ensureMeta();
-      syncAccountStorage();
+      syncAccountStorage(true);
       renderSquadSide();
       if (!chatOpen && !searchResults.length) runSearch();
     },

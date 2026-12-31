@@ -2656,6 +2656,9 @@ const authReady = initAuth().then((b) => {
   beta = !!b.login;
   mainSessions = sessionStore();
   syncAccountUI();
+  if (squadMakerPromise) {
+    squadMakerPromise.then((m) => m.onAuthReady?.()).catch(() => {});
+  }
   reportVisit(location.pathname, document.referrer);
   if (b.loginError) askLogin(b.loginError, true); // 로그인 실패 안내 (예전 로그인은 그대로)
   if (beta && authUser()) {
@@ -4452,6 +4455,7 @@ function loadSquadMaker() {
       screenshotLocked,
       askScreenshotLogin,
       remoteUserData,
+      waitAuthReady: () => authReady,
       getAuthUser: () => authUser(),
       isLoginEnabled: () => beta,
       askAccountLogin: (msg) => askLogin(msg || "로그인하면 계정에 저장되어 다른 기기에서도 이어 볼 수 있어요."),
