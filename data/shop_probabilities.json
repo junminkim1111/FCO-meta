@@ -165,7 +165,23 @@
         }
       ],
       "sale_end": "2026-12-30",
-      "exchange_end": "2027-01-06"
+      "exchange_end": "2027-01-06",
+      "pack_art": {
+        "[스페셜SSS][DR 11강 기회] 상자": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/201711099.png",
+        "[스페셜SS][DR 10강 기회] 상자": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/201711100.png",
+        "[스페셜S][DR 10강 기회] 상자": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/201711101.png",
+        "[스페셜A][DR 9강 기회] 상자": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/201711102.png",
+        "[스페셜SSS] 행운의 BP 카드 (7.5억~15억)": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/200333732.png",
+        "[스페셜SS] 행운의 BP 카드 (2.5억~5억)": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/200333731.png",
+        "[스페셜S] 행운의 BP 카드 (1.5억~3억)": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/200333730.png",
+        "[스페셜A] 행운의 BP 카드 (1억~2억)": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/200333729.png",
+        "[스페셜B] 행운의 BP 카드 (5000만~1억)": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/200333728.png",
+        "황금 리본 상자": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/201711104.png",
+        "은빛 리본 상자": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/201711105.png",
+        "[선수팩 80%] 루돌프 상자": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/201711106.png",
+        "[11강 or BP] 반반 상자": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/201711107.png",
+        "전체 수수료 40% 할인 쿠폰": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/102002070.png"
+      }
     },
     {
       "id": "261203_rudolph_normal",
@@ -220,7 +236,12 @@
       "exchange_label": "프리미엄 코인 교환소",
       "exchange_unit": "코인",
       "exchanges": [],
-      "sale_end": "2026-12-30"
+      "sale_end": "2026-12-30",
+      "pack_art": {
+        "[일반SSS][DR 11강 기회] 상자": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/201711103.png",
+        "[일반SSS] 행운의 BP 카드 (2.1억~4.2억)": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/200333727.png",
+        "[일반A] 행운의 BP 카드 (2800만~5600만)": "https://fco.dn.nexoncdn.co.kr/live/externalAssets/shop/items/usePack/200333726.png"
+      }
     }
   ],
   "items": {

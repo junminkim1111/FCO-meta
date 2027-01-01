@@ -1023,7 +1023,7 @@ def _load_shop_sources(
         "event_currencies": event_currencies,
         "raw_currencies": raw_currencies,
         "lookup_spec": lookup_spec,
-        "pack_art": catalog.get("pack_art") or {},
+        "pack_art": {**(catalog.get("pack_art") or {}), **{n: u for sp in special_shops for n, u in (sp.get("pack_art") or {}).items()}},
         "note": None if (raw_products or special_shops) else "등록된 상점 상품 데이터가 아직 없어요.",
     }
 
@@ -1099,6 +1099,7 @@ def _evaluate_special_shops(
                     "item_id": item_id,
                     "item_name": item_name or label,
                     "name": label,
+                    "image": sources["pack_art"].get(item_name),
                     "slots": opt_slots if opt_slots > 0 else None,
                     "prob": round(tier_prob / max(1, len(raw_opts)), 6) if mode == "split" and opt_slots <= 0 else (
                         round(opt_slots / board_size, 6) if mode == "split" and opt_slots > 0 else None
@@ -1300,6 +1301,7 @@ def _evaluate_special_shops(
                 "item_id": item_id,
                 "item_name": item_name or label,
                 "name": label,
+                "image": sources["pack_art"].get(item_name),
                 "cost": _clean_qty(cost),
                 "limit": ex.get("limit"),
                 "expected_bp": ev,

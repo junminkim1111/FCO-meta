@@ -5403,7 +5403,7 @@ def test_shop_iteminfo_player_grade_table_parsing_and_unvalued(tmp_path):
 
 
 def test_shop_special_webshop_engine_targets_and_endpoint(tmp_path):
-    from fco_meta.analytics.shop import query_shop_efficiency, recommend_shop_packages
+    from fco_meta.analytics.shop import query_shop_efficiency, query_shop_item_detail, recommend_shop_packages
     from fco_meta.crawler.shop import collect_missing_targets, import_probability_payload
     from fco_meta.market.storage import MarketStorage
 
@@ -5451,6 +5451,7 @@ def test_shop_special_webshop_engine_targets_and_endpoint(tmp_path):
             ],
             "exchange_label": "코인 교환소",
             "exchange_unit": "코인",
+            "pack_art": {"교환 대박 상자": "https://img.test/box.png"},
             "exchanges": [
                 {"item_name": "교환 대박 상자", "cost": 10},
                 {"item_name": "A 기본 BP", "cost": 2},
@@ -5501,6 +5502,8 @@ def test_shop_special_webshop_engine_targets_and_endpoint(tmp_path):
     assert [e["name"] for e in sp["exchanges"]] == ["교환 대박 상자", "A 기본 BP", "수수료 쿠폰"]
     assert sp["exchanges"][0]["best"] is True
     assert sp["exchanges"][0]["bp_per_coin"] == 100_000_000
+    assert [e["image"] for e in sp["exchanges"]] == ["https://img.test/box.png", None, None]
+    assert query_shop_item_detail(st.conn, item_name="교환 대박 상자", catalog_path=cat_path, prob_path=prob_path)["image"] == "https://img.test/box.png"
 
     # recommend respects special category & budget & limits
     rec = recommend_shop_packages(st.conn, 5000, category="special", style="expected", catalog_path=cat_path, prob_path=prob_path)

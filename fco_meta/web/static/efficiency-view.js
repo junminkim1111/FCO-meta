@@ -921,6 +921,12 @@ export function mountEfficiencyView(container, deps) {
     riskSel.value = state.shopRisk;
   }
 
+  // 스페셜 상점 표의 상품 칸: 그림과 이름
+  const spItemCell = (image, ...name) => el("td", { class: "col-item" },
+    el("div", { class: "shop-cell-item" },
+      image ? el("img", { src: image, alt: "", class: "shop-comp-img", loading: "lazy", onerror() { this.style.visibility = "hidden"; } }) : null,
+      el("div", { class: "shop-name-inline" }, ...name)));
+
   let spSeg = null;
   let spSegKey = "";
   let spWrap = null;
@@ -951,14 +957,13 @@ export function mountEfficiencyView(container, deps) {
         class: `shop-row cov-${tk.coverage || "exact"}${synthProd ? "" : " is-static"}`,
         ...(synthProd ? { tabIndex: 0, role: "button", ariaLabel: `${tk.name} 상세 보기` } : {}),
       },
-        el("td", { class: "col-item" },
-          el("div", { class: "shop-name-inline" },
-            el("strong", { class: "shop-row-name", text: tk.name }), " ",
-            riskBadge(tk),
-            tk.best_eff ? " " : null,
-            tk.best_eff ? el("span", { class: "shop-in-rec", text: "최고 효율" }) : null,
-            limTxt ? el("span", { class: "stat shop-sp-lim", text: limTxt }) : null,
-            el("span", { class: "shop-price-inline" }, ...priceNodes(tk.price, tk.currency)))),
+        spItemCell(active.image,
+          el("strong", { class: "shop-row-name", text: tk.name }), " ",
+          riskBadge(tk),
+          tk.best_eff ? " " : null,
+          tk.best_eff ? el("span", { class: "shop-in-rec", text: "최고 효율" }) : null,
+          limTxt ? el("span", { class: "stat shop-sp-lim", text: limTxt }) : null,
+          el("span", { class: "shop-price-inline" }, ...priceNodes(tk.price, tk.currency))),
         el("td", { class: "col-price" }, ...priceNodes(tk.price, tk.currency)),
         el("td", { class: "col-bp" }, hasDist ? el("strong", { class: "shop-main-val" }, bpDecimal(tk.expected_bp), bpCoin()) : el("span", { class: "shop-main-val muted", text: "-" })),
         hasDist
@@ -1013,12 +1018,11 @@ export function mountEfficiencyView(container, deps) {
               : el("div", { class: "shop-sp-grade-cell" },
                   el("span", { class: gCls, text: t.grade }),
                   el("span", { class: "stat", text: subTxt }))),
-          el("td", { class: "col-item" },
-            el("div", { class: "shop-name-inline" },
-              el("strong", { class: "shop-row-name", text: opt.name }),
-              opt.recommended ? " " : null,
-              opt.recommended ? el("span", { class: "shop-in-rec", text: "추천" }) : null,
-              t.mode === "choice" && !opt.recommended ? el("span", { class: "stat shop-sp-lim", text: " · 선택" }) : null)),
+          spItemCell(opt.image,
+            el("strong", { class: "shop-row-name", text: opt.name }),
+            opt.recommended ? " " : null,
+            opt.recommended ? el("span", { class: "shop-in-rec", text: "추천" }) : null,
+            t.mode === "choice" && !opt.recommended ? el("span", { class: "stat shop-sp-lim", text: " · 선택" }) : null),
           el("td", { class: "col-bp" }, bpNode));
         if (opt.drillable) {
           tr.addEventListener("click", () => openShopItem({ item_id: opt.item_id, name: opt.item_name }));
@@ -1060,13 +1064,12 @@ export function mountEfficiencyView(container, deps) {
         class: `shop-row${ex.drillable ? "" : " is-static"}`,
         ...(ex.drillable ? { tabIndex: 0, role: "button", ariaLabel: `${ex.name} 상세 보기` } : {}),
       },
-        el("td", { class: "col-item" },
-          el("div", { class: "shop-name-inline" },
-            el("strong", { class: "shop-row-name", text: ex.name }),
-            ex.best ? " " : null,
-            ex.best ? el("span", { class: "shop-in-rec", text: "최고 효율" }) : null,
-            ex.limit ? el("span", { class: "stat shop-sp-lim", text: ` · ${ex.limit}` }) : null,
-            el("span", { class: "shop-price-inline", text: `${ex.cost}${unit}` }))),
+        spItemCell(ex.image,
+          el("strong", { class: "shop-row-name", text: ex.name }),
+          ex.best ? " " : null,
+          ex.best ? el("span", { class: "shop-in-rec", text: "최고 효율" }) : null,
+          ex.limit ? el("span", { class: "stat shop-sp-lim", text: ` · ${ex.limit}` }) : null,
+          el("span", { class: "shop-price-inline", text: `${ex.cost}${unit}` })),
         el("td", { class: "col-price", text: `${ex.cost}${unit}` }),
         el("td", { class: "col-bp" }, bpNode),
         effNode);
