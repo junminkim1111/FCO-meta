@@ -8,10 +8,12 @@ import random
 import re
 import sqlite3
 from bisect import bisect_left
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 from zlib import crc32
 
+from ..config import KST
 from ..crawler.shop import PROBABILITY_PAGE_URL, normalize_season_code, strip_slot_prefix
 from ..market.money import format_bp
 
@@ -493,24 +495,26 @@ def _resolve_player_table_pmf(conn: sqlite3.Connection, spec: dict[str, Any]) ->
     price_by_name_season_grade: dict[tuple[str, str, int], float] = {}
     price_by_name_grade: dict[tuple[str, int], float] = {}
     try:
-        marks = ",".join("?" * len(names))
-        params: list[Any] = [*names]
-        where = [f"c.name IN ({marks})", "p.price IS NOT NULL", "p.price > 0"]
-        if seasons:
-            smarks = ",".join("?" * len(seasons))
-            where.append(f"c.season_code IN ({smarks})")
-            params.extend(seasons)
-        rows = conn.execute(
-            f"SELECT c.name, c.season_code, p.grade, MAX(p.price) FROM card c"
-            f" JOIN card_price_latest p ON p.spid = c.spid WHERE {' AND '.join(where)}"
-            f" GROUP BY c.name, c.season_code, p.grade",
-            params,
-        ).fetchall()
-        for nm, sc, gr, pr in rows:
-            price_by_name_season_grade[(str(nm).strip(), normalize_season_code(str(sc or "")), int(gr))] = float(pr)
-            key2 = (str(nm).strip(), int(gr))
-            if key2 not in price_by_name_grade or float(pr) > price_by_name_grade[key2]:
-                price_by_name_grade[key2] = float(pr)
+        for i in range(0, len(names), 400):
+            chunk = names[i : i + 400]
+            marks = ",".join("?" * len(chunk))
+            params: list[Any] = [*chunk]
+            where = [f"c.name IN ({marks})", "p.price IS NOT NULL", "p.price > 0"]
+            if seasons:
+                smarks = ",".join("?" * len(seasons))
+                where.append(f"c.season_code IN ({smarks})")
+                params.extend(seasons)
+            rows = conn.execute(
+                f"SELECT c.name, c.season_code, p.grade, MAX(p.price) FROM card c"
+                f" JOIN card_price_latest p ON p.spid = c.spid WHERE {' AND '.join(where)}"
+                f" GROUP BY c.name, c.season_code, p.grade",
+                params,
+            ).fetchall()
+            for nm, sc, gr, pr in rows:
+                price_by_name_season_grade[(str(nm).strip(), normalize_season_code(str(sc or "")), int(gr))] = float(pr)
+                key2 = (str(nm).strip(), int(gr))
+                if key2 not in price_by_name_grade or float(pr) > price_by_name_grade[key2]:
+                    price_by_name_grade[key2] = float(pr)
     except sqlite3.OperationalError:
         return [(0.0, 1.0)], False
 
@@ -895,6 +899,21 @@ def evaluate_bundle_distribution(
     }
 
 
+def _open_special_shops(shops: list[Any], today: date | None = None) -> list[dict[str, Any]]:
+    """판매 마지막 날(`sale_end`)이 지난 상점은 교환소만 남기고, 교환 마지막 날(`exchange_end`)도 지나면 뺀다."""
+    day = (today or datetime.now(KST).date()).isoformat()
+    out: list[dict[str, Any]] = []
+    for sp in shops:
+        if not isinstance(sp, dict):
+            continue
+        if sp.get("sale_end") and day > str(sp["sale_end"]):
+            if not sp.get("exchanges") or day > str(sp.get("exchange_end") or sp["sale_end"]):
+                continue
+            sp = {**sp, "tickets": [], "tiers": []}
+        out.append(sp)
+    return out
+
+
 def _load_shop_sources(
     catalog_path: Path | None = None,
     prob_path: Path | None = None,
@@ -905,7 +924,9 @@ def _load_shop_sources(
     if resolved_prob_path is not None and resolved_prob_path.exists():
         prob_data = json.loads(resolved_prob_path.read_text(encoding="utf-8"))
 
-    if not path.exists() and not (prob_data and prob_data.get("products")) and not (prob_data and prob_data.get("items")):
+    if not path.exists() and not (
+        prob_data and any(prob_data.get(k) for k in ("products", "items", "special_shops"))
+    ):
         return {
             "status": "awaiting_sync",
             "updated_at": None,
@@ -913,6 +934,7 @@ def _load_shop_sources(
             "prob_url": PROBABILITY_PAGE_URL,
             "has_special": False,
             "raw_products": [],
+            "special_shops": [],
             "event_currencies": [],
             "raw_currencies": {},
             "lookup_spec": lambda item_id=None, item_name=None: (f"missing:{item_id or item_name}", None),
@@ -957,7 +979,8 @@ def _load_shop_sources(
     updated_at = catalog.get("updated_at") or (prob_data.get("updated_at") if prob_data else None)
     prob_updated_at = prob_data.get("updated_at") if prob_data else None
     prob_url = str(catalog.get("probability_url") or (prob_data.get("probability_url") if prob_data else "") or PROBABILITY_PAGE_URL)
-    has_special = any(p.get("category") == "special" for p in raw_products)
+    special_shops = _open_special_shops(prob_data.get("special_shops") or []) if prob_data else []
+    has_special = bool(any(p.get("category") == "special" for p in raw_products) or special_shops)
 
     def lookup_spec(item_id: Any = None, item_name: Any = None) -> tuple[str, dict[str, Any] | None]:
         sid = str(item_id).strip() if item_id is not None and str(item_id).strip() else ""
@@ -990,18 +1013,336 @@ def _load_shop_sources(
     currency_names = {_norm_currency_label(n) for n in raw_currencies}
     event_currencies = _parse_event_currencies(raw_currencies)
     return {
-        "status": "ok" if raw_products else "awaiting_sync",
+        "status": "ok" if (raw_products or special_shops) else "awaiting_sync",
         "updated_at": updated_at,
         "prob_updated_at": prob_updated_at,
         "prob_url": prob_url,
         "has_special": has_special,
         "raw_products": raw_products,
+        "special_shops": special_shops,
         "event_currencies": event_currencies,
         "raw_currencies": raw_currencies,
         "lookup_spec": lookup_spec,
         "pack_art": catalog.get("pack_art") or {},
-        "note": None if raw_products else "등록된 상점 상품 데이터가 아직 없어요.",
+        "note": None if (raw_products or special_shops) else "등록된 상점 상품 데이터가 아직 없어요.",
     }
+
+
+def _evaluate_special_shops(
+    conn: sqlite3.Connection,
+    sources: dict[str, Any],
+    pmf_cache: dict[str, tuple[list[tuple[float, float]], str, tuple[tuple[str, int, str | None], ...]]],
+    event_currencies: list[tuple[str, str, float, str | None]],
+) -> tuple[list[dict[str, Any]], list[tuple[dict[str, Any], list[tuple[list[tuple[float, float]], int]]]]]:
+    """Evaluate configured special webshops (board tiers, bonus gauge, tickets, coin exchanges)."""
+    lookup_spec = sources["lookup_spec"]
+    shop_views: list[dict[str, Any]] = []
+    synthesized: list[tuple[dict[str, Any], list[tuple[list[tuple[float, float]], int]]]] = []
+
+    for sp in sources.get("special_shops") or []:
+        if not isinstance(sp, dict):
+            continue
+        sp_id = str(sp.get("id") or sp.get("event_name") or "special").strip()
+        event_name = str(sp.get("event_name") or sp_id).strip()
+        tab_label = str(sp.get("tab_label") or event_name).strip()
+        sp_url = sp.get("url")
+        period = sp.get("period")
+        currency_default = str(sp.get("currency") or "FC")
+        exchange_label = str(sp.get("exchange_label") or "코인 교환소")
+        exchange_unit = str(sp.get("exchange_unit") or "코인")
+        raw_tiers = [t for t in (sp.get("tiers") or []) if isinstance(t, dict)]
+        board_size = max(1, int(sp.get("board_size") or sum(int(t.get("slots") or 0) for t in raw_tiers) or 1))
+
+        tier_views: list[dict[str, Any]] = []
+        tier_pmf_by_grade: dict[str, list[tuple[float, float]]] = {}
+        base_raw: list[tuple[float, float]] = []
+        unresolved_count = 0
+        has_partial = False
+        has_exact_positive = False
+
+        for t in raw_tiers:
+            grade = str(t.get("grade") or "").strip()
+            mode = str(t.get("mode") or "split").strip().lower()
+            raw_opts = [o for o in (t.get("options") or []) if isinstance(o, dict)]
+            tier_slots = int(t.get("slots") or sum(int(o.get("slots") or 0) for o in raw_opts) or 0)
+            tier_prob = float(t["prob"]) if t.get("prob") is not None else (tier_slots / board_size)
+
+            opt_views: list[dict[str, Any]] = []
+            opt_pmfs: list[tuple[list[tuple[float, float]], float]] = []
+            for opt in raw_opts:
+                opt_slots = int(opt.get("slots") or 0)
+                item_id = opt.get("item_id")
+                item_name = str(opt.get("item_name") or opt.get("name") or "").strip()
+                label = str(opt.get("name") or item_name or "보상").strip()
+                if opt.get("non_bp"):
+                    o_pmf, o_status, o_kind, drillable = [(0.0, 1.0)], "non_bp", "non_bp", False
+                else:
+                    c_key, c_spec = lookup_spec(item_id, item_name)
+                    if c_spec is None:
+                        o_pmf, o_status, o_kind, drillable = [(0.0, 1.0)], "prob_needed", "unresolved", False
+                        unresolved_count += 1
+                    else:
+                        o_pmf, o_status, _ = _resolve_spec_pmf(
+                            conn, c_spec, lookup_spec, pmf_cache, set(), c_key, event_currencies
+                        )
+                        o_kind = str(c_spec.get("type") or "unresolved")
+                        drillable = o_kind in _DRILLABLE_KINDS
+                        if o_status in ("prob_needed", "no_price_data"):
+                            unresolved_count += 1
+                        elif o_status == "partial":
+                            has_partial = True
+                o_ev = round(sum(v * p for v, p in o_pmf))
+                if o_status in ("exact", "partial") and o_ev > 0:
+                    has_exact_positive = True
+                opt_pmfs.append((o_pmf, float(opt_slots) if opt_slots > 0 else 1.0))
+                opt_views.append({
+                    "item_id": item_id,
+                    "item_name": item_name or label,
+                    "name": label,
+                    "slots": opt_slots if opt_slots > 0 else None,
+                    "prob": round(tier_prob / max(1, len(raw_opts)), 6) if mode == "split" and opt_slots <= 0 else (
+                        round(opt_slots / board_size, 6) if mode == "split" and opt_slots > 0 else None
+                    ),
+                    "expected_bp": o_ev,
+                    "expected": format_bp(o_ev),
+                    "status": o_status,
+                    "kind": o_kind,
+                    "drillable": drillable,
+                    "recommended": False,
+                })
+
+            if mode == "choice" and opt_views:
+                best_idx = max(
+                    range(len(opt_views)),
+                    key=lambda idx: (
+                        opt_views[idx]["expected_bp"],
+                        1 if opt_views[idx]["status"] == "exact" else 0,
+                    ),
+                )
+                opt_views[best_idx]["recommended"] = True
+                tier_pmf = opt_pmfs[best_idx][0]
+            elif opt_pmfs:
+                w_sum = sum(w for _, w in opt_pmfs) or 1.0
+                combined_tier: list[tuple[float, float]] = []
+                for o_pmf, w in opt_pmfs:
+                    weight = w / w_sum
+                    combined_tier.extend((v, p * weight) for v, p in o_pmf)
+                tier_pmf = _normalize_pmf(combined_tier)
+            else:
+                tier_pmf = [(0.0, 1.0)]
+
+            tier_pmf_by_grade[grade] = tier_pmf
+            if tier_prob > 0:
+                base_raw.extend((v, p * tier_prob) for v, p in tier_pmf)
+            tier_ev = round(sum(v * p for v, p in tier_pmf))
+            tier_views.append({
+                "grade": grade,
+                "mode": mode,
+                "slots": tier_slots,
+                "prob": round(tier_prob, 6),
+                "expected_bp": tier_ev,
+                "expected": format_bp(tier_ev),
+                "options": opt_views,
+            })
+
+        base_pmf = _normalize_pmf(base_raw)
+        base_expected_bp = round(sum(v * p for v, p in base_pmf))
+
+        bonus_every = int(sp.get("bonus_every") or 0)
+        bonus_tier = str(sp.get("bonus_tier") or "").strip()
+        bonus_label = sp.get("bonus_label")
+        seed = crc32(sp_id.encode())
+        if bonus_every > 0 and bonus_tier in tier_pmf_by_grade:
+            b_pmf = tier_pmf_by_grade[bonus_tier]
+            bonus_expected_bp = round(sum(v * p for v, p in b_pmf) / bonus_every)
+            bonus_trigger_pmf = _normalize_pmf(
+                [(0.0, 1.0 - 1.0 / bonus_every), *((v, p / bonus_every) for v, p in b_pmf)]
+            )
+            unit_pmf = _combine_bundle_pmfs([(base_pmf, 1), (bonus_trigger_pmf, 1)], seed=seed)
+            if not bonus_label:
+                bonus_label = f"{bonus_every}회마다 {bonus_tier} 보너스 포함"
+        else:
+            bonus_expected_bp = 0
+            unit_pmf = base_pmf
+
+        unit_dist = evaluate_bundle_distribution([(unit_pmf, 1)], seed=seed)
+        unit_expected_bp = round(unit_dist["expected_bp"])
+
+        if unresolved_count:
+            shop_coverage = "partial" if has_exact_positive else "pending_prob"
+        elif has_partial:
+            shop_coverage = "partial"
+        elif not has_exact_positive:
+            shop_coverage = "non_bp"
+        else:
+            shop_coverage = "exact"
+
+        ticket_views: list[dict[str, Any]] = []
+        for tk in sp.get("tickets") or []:
+            if not isinstance(tk, dict):
+                continue
+            qty = max(1, int(tk.get("qty") or 1))
+            price = int(tk.get("price") or 0)
+            cur = str(tk.get("currency") or currency_default)
+            tk_id = str(tk.get("id") or tk.get("name") or f"tk_{qty}_{price}")
+            tk_name = str(tk.get("name") or f"참여권 {qty}개")
+            tk_limit = tk.get("limit")
+            t_dist = evaluate_bundle_distribution(
+                [(unit_pmf, qty)],
+                seed=crc32(f"{sp_id}:{tk_id}".encode()),
+            )
+            exp_bp = round(t_dist["expected_bp"])
+            med_bp = round(t_dist["median_bp"])
+            t10_bp = round(t_dist["top10_bp"])
+            b10_bp = round(t_dist["bottom10_bp"])
+            div = price if price > 0 else 1
+            r_type = risk_type(exp_bp, med_bp, b10_bp, t10_bp) if shop_coverage in ("exact", "partial") else None
+            exp_eff = round(exp_bp / div, 1) if price > 0 else None
+            tk_view = {
+                "id": tk_id,
+                "name": tk_name,
+                "qty": qty,
+                "price": price,
+                "currency": cur,
+                "limit": tk_limit,
+                "max_purchases": parse_purchase_limit(tk_limit),
+                "coverage": shop_coverage,
+                "risk": r_type,
+                "risk_label": RISK_LABELS.get(r_type) if r_type else None,
+                "expected_bp": exp_bp,
+                "median_bp": med_bp,
+                "top10_bp": t10_bp,
+                "bottom10_bp": b10_bp,
+                "expected": format_bp(exp_bp),
+                "median": format_bp(med_bp),
+                "top10": format_bp(t10_bp),
+                "bottom10": format_bp(b10_bp),
+                "expected_eff": exp_eff,
+                "eff_score": _eff_score(exp_eff, cur),
+                "best_eff": False,
+            }
+            ticket_views.append(tk_view)
+
+            prod_row = {
+                "id": f"sp:{sp_id}:{tk_id}",
+                "name": f"[{event_name} · {tab_label}] {tk_name}",
+                "category": "special",
+                "price": price,
+                "currency": cur,
+                "image": sp.get("image"),
+                "url": sp_url,
+                "period": period,
+                "limit": tk_limit,
+                "max_purchases": tk_view["max_purchases"],
+                "coverage": shop_coverage,
+                "risk": r_type,
+                "risk_label": RISK_LABELS.get(r_type) if r_type else None,
+                "floor_ratio": round(b10_bp / exp_bp, 2) if (exp_bp > 0 and shop_coverage in ("exact", "partial")) else None,
+                "unresolved_count": unresolved_count,
+                "expected_bp": exp_bp,
+                "median_bp": med_bp,
+                "top10_bp": t10_bp,
+                "bottom10_bp": b10_bp,
+                "expected": format_bp(exp_bp),
+                "median": format_bp(med_bp),
+                "top10": format_bp(t10_bp),
+                "bottom10": format_bp(b10_bp),
+                "expected_eff": exp_eff,
+                "score": _eff_score(exp_eff, cur),
+                "median_eff": round(med_bp / div, 1) if price > 0 else None,
+                "top10_eff": round(t10_bp / div, 1) if price > 0 else None,
+                "bottom10_eff": round(b10_bp / div, 1) if price > 0 else None,
+                "components": [
+                    {
+                        "item_id": None,
+                        "name": f"{tab_label} 참여권",
+                        "qty": qty,
+                        "kind": "special_ticket",
+                        "drillable": False,
+                        "status": shop_coverage,
+                        "unit_expected_bp": unit_expected_bp,
+                        "total_expected_bp": exp_bp,
+                        "unit_expected": format_bp(unit_expected_bp),
+                        "total_expected": format_bp(exp_bp),
+                    }
+                ],
+            }
+            synthesized.append((prod_row, [(unit_pmf, qty)]))
+
+        eff_cands = [(i, tv["expected_eff"]) for i, tv in enumerate(ticket_views) if tv.get("expected_eff") is not None]
+        if eff_cands:
+            best_i = max(eff_cands, key=lambda x: x[1])[0]
+            ticket_views[best_i]["best_eff"] = True
+
+        exchange_views: list[dict[str, Any]] = []
+        for ex in sp.get("exchanges") or []:
+            if not isinstance(ex, dict):
+                continue
+            cost = float(ex.get("cost") or 0)
+            item_id = ex.get("item_id")
+            item_name = str(ex.get("item_name") or ex.get("name") or "").strip()
+            label = str(ex.get("name") or item_name or "교환 아이템").strip()
+            if ex.get("non_bp"):
+                ev, per_coin, e_status, e_kind, drillable = 0, 0, "non_bp", "non_bp", False
+            else:
+                c_key, c_spec = lookup_spec(item_id, item_name)
+                if c_spec is None:
+                    ev, per_coin, e_status, e_kind, drillable = 0, 0, "prob_needed", "unresolved", False
+                else:
+                    e_pmf, e_status, _ = _resolve_spec_pmf(
+                        conn, c_spec, lookup_spec, pmf_cache, set(), c_key, event_currencies
+                    )
+                    e_kind = str(c_spec.get("type") or "unresolved")
+                    drillable = e_kind in _DRILLABLE_KINDS
+                    ev = round(sum(v * p for v, p in e_pmf))
+                    per_coin = round(ev / cost) if cost > 0 else 0
+            exchange_views.append({
+                "item_id": item_id,
+                "item_name": item_name or label,
+                "name": label,
+                "cost": _clean_qty(cost),
+                "limit": ex.get("limit"),
+                "expected_bp": ev,
+                "expected": format_bp(ev),
+                "bp_per_coin": per_coin,
+                "bp_per_coin_text": format_bp(per_coin),
+                "status": e_status,
+                "kind": e_kind,
+                "drillable": drillable,
+                "best": False,
+            })
+        exchange_views.sort(key=lambda x: (-x["bp_per_coin"], -x["expected_bp"], x["name"]))
+        if exchange_views and exchange_views[0]["bp_per_coin"] > 0:
+            exchange_views[0]["best"] = True
+
+        shop_views.append({
+            "id": sp_id,
+            "event_name": event_name,
+            "tab_label": tab_label,
+            "url": sp_url,
+            "period": period,
+            "image": sp.get("image"),
+            "currency": currency_default,
+            "board_size": board_size,
+            "coverage": shop_coverage,
+            "base_expected_bp": base_expected_bp,
+            "base_expected": format_bp(base_expected_bp),
+            "bonus_every": bonus_every if bonus_every > 0 else None,
+            "bonus_tier": bonus_tier or None,
+            "bonus_label": bonus_label,
+            "bonus_expected_bp": bonus_expected_bp,
+            "bonus_expected": format_bp(bonus_expected_bp),
+            "unit_expected_bp": unit_expected_bp,
+            "unit_expected": format_bp(unit_expected_bp),
+            "tickets": ticket_views,
+            "tiers": tier_views,
+            "exchange_label": exchange_label,
+            "exchange_unit": exchange_unit,
+            "exchange_end": sp.get("exchange_end"),
+            "exchanges": exchange_views,
+        })
+
+    return shop_views, synthesized
 
 
 def _evaluate_shop_products(
@@ -1155,12 +1496,21 @@ def _evaluate_shop_products(
         }
         evaluated.append((row, comp_pmfs))
 
+    special_shop_views: list[dict[str, Any]] = []
+    if category == "special" and sources.get("special_shops"):
+        special_shop_views, sp_products = _evaluate_special_shops(conn, sources, pmf_cache, event_currencies)
+        for p_row, p_pmfs in sp_products:
+            if search_q and search_q not in p_row["name"].lower():
+                continue
+            evaluated.append((p_row, p_pmfs))
+
     meta = {
         "status": "ok",
         "updated_at": updated_at,
         "prob_updated_at": prob_updated_at,
         "prob_url": prob_url,
         "has_special": has_special,
+        **({"special_shops": special_shop_views} if category == "special" else {}),
     }
     return meta, evaluated
 
@@ -1234,6 +1584,7 @@ def query_shop_efficiency(
         "partial_count": sum(1 for r in rows if r["coverage"] == "partial"),
         "pending_count": sum(1 for r in rows if r["coverage"] == "pending_prob"),
         "non_bp_count": sum(1 for r in rows if r["coverage"] == "non_bp"),
+        **({"special_shops": meta.get("special_shops") or []} if category == "special" else {}),
         **({"note": note} if note else {}),
         "products": rows,
     }
@@ -1765,30 +2116,32 @@ def _resolve_card_pack_detail(
         by_nsg: dict[tuple[str, str, int], tuple[Any, ...]] = {}
         by_ng: dict[tuple[str, int], tuple[Any, ...]] = {}
         if names:
-            marks = ",".join("?" * len(names))
-            params = [*names]
-            where = [f"c.name IN ({marks})", "p.price IS NOT NULL", "p.price > 0"]
-            if seasons:
-                where.append(f"c.season_code IN ({','.join('?' * len(seasons))})")
-                params.extend(seasons)
             try:
-                rows = conn.execute(
-                    f"SELECT c.spid, c.pid, c.season_id, c.season_code, c.name, c.main_position, c.ovr, p.grade, p.price"
-                    f" FROM card c JOIN card_price_latest p ON p.spid = c.spid"
-                    f" WHERE {' AND '.join(where)}",
-                    params,
-                ).fetchall()
-                for row in rows:
-                    nm = str(row[4]).strip()
-                    sc = normalize_season_code(str(row[3] or ""))
-                    gr = int(row[7])
-                    pr = float(row[8])
-                    k1 = (nm, sc, gr)
-                    if k1 not in by_nsg or pr > float(by_nsg[k1][8]):
-                        by_nsg[k1] = row
-                    k2 = (nm, gr)
-                    if k2 not in by_ng or pr > float(by_ng[k2][8]):
-                        by_ng[k2] = row
+                for i in range(0, len(names), 400):
+                    chunk = names[i : i + 400]
+                    marks = ",".join("?" * len(chunk))
+                    params = [*chunk]
+                    where = [f"c.name IN ({marks})", "p.price IS NOT NULL", "p.price > 0"]
+                    if seasons:
+                        where.append(f"c.season_code IN ({','.join('?' * len(seasons))})")
+                        params.extend(seasons)
+                    rows = conn.execute(
+                        f"SELECT c.spid, c.pid, c.season_id, c.season_code, c.name, c.main_position, c.ovr, p.grade, p.price"
+                        f" FROM card c JOIN card_price_latest p ON p.spid = c.spid"
+                        f" WHERE {' AND '.join(where)}",
+                        params,
+                    ).fetchall()
+                    for row in rows:
+                        nm = str(row[4]).strip()
+                        sc = normalize_season_code(str(row[3] or ""))
+                        gr = int(row[7])
+                        pr = float(row[8])
+                        k1 = (nm, sc, gr)
+                        if k1 not in by_nsg or pr > float(by_nsg[k1][8]):
+                            by_nsg[k1] = row
+                        k2 = (nm, gr)
+                        if k2 not in by_ng or pr > float(by_ng[k2][8]):
+                            by_ng[k2] = row
             except sqlite3.OperationalError:
                 by_nsg = {}
                 by_ng = {}

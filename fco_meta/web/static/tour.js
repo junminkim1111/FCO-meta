@@ -91,7 +91,42 @@ const STEPS = [
   { ch: 4, view: "record", at: ".rec-bench-box", set: "coach", scroll: true, say: "랭커 평균과 비교한 위치예요. 구단주님 이름으로 검색하면 어디가 부족한지 바로 보여요.",
     play: (c, d) => SETS.coach.on(c, d) },
   { ch: 5, view: "tools", at: "#view-tools", act: "laptop", say: "다음은 편의 기능 탭이에요! 선수를 팔면 수수료를 떼고 얼마 받는지 계산해요. 옆 탭은 집중훈련 계산기예요." },
-  { ch: 5, view: "efficiency", at: "#view-efficiency", act: "laptop", say: "몇 강에서 어떤 카드가 이득인지 순위로 볼 수 있어요. 상점 상품 효율도 있어요." },
+  { ch: 5, view: "efficiency", at: "#view-efficiency", act: "laptop", set: "shop", say: "여기는 효율이에요! 상점 상품을 사면 평균 얼마가 나오는지 비교해요. 효율 점수가 높을수록 같은 FC로 BP를 더 많이 받아요.",
+    play: (c, d) => SETS.shop.list(d) },
+  { ch: 5, view: "efficiency", at: ".shop-rec-card", set: "shop", say: "가진 FC를 적으면 예산에 맞는 상품을 골라 드려요. 저한테 ‘3만 FC로 뭐 사?’라고 물어봐도 돼요.",
+    async play(c, d) {
+      SETS.shop.list(d);
+      await c.press(".shop-rec-toggle");
+      await c.wait(600);
+      (await c.find(".shop-budget-in")).value = "";
+      await c.type(".shop-budget-in", "30000");
+      await c.press(".shop-rec-go");
+    } },
+  { ch: 5, view: "efficiency", at: "#view-efficiency", set: "shop", say: "상품을 누르면 기댓값과 구성품을 자세히 볼 수 있어요. 구성품을 누르면 나올 확률도 나와요.",
+    async play(c, d) {
+      SETS.shop.list(d);
+      if (narrow.matches) c.look(shop.row);
+      await c.press(shop.row);
+      c.look("");
+    } },
+  { ch: 5, view: "efficiency", at: "dialog.cpk", set: "shop", say: "‘1개 개봉’으로 미리 까 볼 수도 있어요. 실제 확률대로 나오고, 다 까면 영수증을 드려요.",
+    async play(c, d) {
+      const btn = ".shop-sim-btn.primary", one = (q) => document.querySelector(q);
+      if (!rectOf(btn)) { SETS.shop.list(d); await c.find(shop.row); shop.row()[0].click(); }
+      if (narrow.matches) c.look(".shop-sim-sec");
+      await c.press(btn);
+      c.look("");
+      for (let i = 0; i < 2; i++) { // 손잡이를 돌리고(팩이면 찢고) 나온 것을 연다
+        await c.find(".cpk-hit, .cpk-next");
+        await c.wait(700);
+        await c.press(".cpk-stage", () => (one(".cpk-hit") || one(".cpk-next"))?.click());
+        await c.wait(900);
+      }
+      await c.wait(1200);
+      await c.press(".cpk-top > :nth-last-child(2)"); // 한 번에 까기
+    }, off: () => document.querySelector("dialog.cpk")?.close() },
+  { ch: 5, view: "efficiency", at: "#view-efficiency", act: "laptop", set: "shop", say: "옆 탭은 강화 효율이에요. 몇 강에서 어떤 카드가 이득인지 순위로 볼 수 있어요.",
+    play: (c) => c.press("[aria-label='효율 메뉴'] button:nth-of-type(2)") },
   { ch: 6, view: "home", at: ".sb-foot > .sb-hide:first-child, #mobile-acc", when: () => !$("mobile-acc").hidden, say: "그 밖에 로그인하면 하루 20번까지 물어볼 수 있고, 대화와 스쿼드가 계정에 저장돼요.",
     play: (c, d) => { d.sidebar.open(); }, off: (d) => d.sidebar.close() },
   { ch: 6, view: "home", at: ".sb-foot", when: () => !narrow.matches, say: "화면이 버벅이면 설정에서 경량 모드를 켜 보세요.",
@@ -104,6 +139,7 @@ const ASKS = ["스쿼드메이커 어떻게 열어?", "로그인하면 뭐가 �
 // 시범 대화: 2026-12-29에 운영 모델에 실제로 물어 받아 둔 질문과 답 (둘러볼 때는 서버에 묻지 않는다). coach는 지어낸 예시 전적
 let talked;
 const talk = () => (talked ??= fetch("/static/tour-demo.json").then((r) => r.json()));
+let shop = null; // 상점 효율의 시범 (efficiency-view.js demo)
 let maker = null; // 스쿼드메이커의 시범 모드 (squad-maker-view.js demo): 저장하지 않고, 끝나면 쓰던 스쿼드로 되돌린다
 const SETS = {
   squad: {
@@ -119,6 +155,10 @@ const SETS = {
       if (turn.squad) { await c.wait(4000); c.look(".sm-left"); }
     },
     off: () => maker?.stop(),
+  },
+  shop: {
+    list(d) { shop = d.shop(); shop.reset(); },
+    off: () => shop?.reset(),
   },
   coach: {
     async name(c) { // 만들어 둔 구단주의 이름만 쳐 둔다
@@ -173,7 +213,7 @@ const body = (eyt) => { const r = eyt.getBoundingClientRect(); return { x: r.lef
 const make = (tag, className, props = {}) => Object.assign(document.createElement(tag), { className }, props);
 
 /* from: 시작할 단계 번호(1~7). 없으면 인사부터
-   deps: go(view) 화면 바꾸기 · stats() 통계 칸을 처음 모습으로 · sidebar, goo { open, close } · chat 메인 챗봇 시범 · record(전적) 전적검색에 띄우기 · demo() 스쿼드메이커 시범 모드 · onEnd 끝났을 때 */
+   deps: go(view) 화면 바꾸기 · stats() 통계 칸을 처음 모습으로 · sidebar, goo { open, close } · chat 메인 챗봇 시범 · record(전적) 전적검색에 띄우기 · demo() 스쿼드메이커 시범 모드 · shop() 상점 효율 시범 · onEnd 끝났을 때 */
 export function startTour(deps, from = 0) {
   const dialog = make("dialog", "tour", { ariaLabel: "둘러보기", tabIndex: -1 }); // showModal이라 뒤쪽 화면은 눌리지 않고 Esc로 닫힌다
   const hole = make("div", "tour-hole");

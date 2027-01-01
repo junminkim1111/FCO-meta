@@ -59,7 +59,7 @@ export function openShell({ el, label, className = "", onClose }) {
   let alive = true, turn = 0, now = null;
   const fit = () => dialog.style.setProperty("--u", `${unit()}px`), onResize = () => { fit(); now?.onResize?.(); };
   fit();
-  document.body.append(dialog); dialog.showModal();
+  document.body.append(dialog); if (document.documentElement.classList.contains("touring")) dialog.open = true; else dialog.showModal(); // 둘러보기(tour.js) 중에는 아바타와 말풍선 아래에, 초점은 그대로 두고 띄운다
   addEventListener("resize", onResize);
   closeBtn.onclick = () => dialog.close();
   dialog.onclose = () => { alive = false; calm(); removeEventListener("resize", onResize); dialog.remove(); onClose?.(); };

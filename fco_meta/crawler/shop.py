@@ -58,6 +58,11 @@ _PCT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*%")
 _SLOT_PREFIX_RE = re.compile(r"^(?:\[(?:\d+칸|★+)\]\s*)+")
 _TRAILING_QTY_RE = re.compile(r"(?:\s*[xX×]\s*(\d+)|\s*\(\s*(\d+)\s*개\s*\))\s*$")
 _GRADE_ROW_RE = re.compile(r"^(\d{1,2})\s*강$")
+_PLAYER_GRADE_ITEM_RE = re.compile(r"^(.+?)\s*\((\d{1,2})\s*강\)\s*$")
+_NON_PLAYER_ITEM_KEYWORDS = (
+    "bp", "top price", "팩", "상자", "뽑기", "하우스", "맛집",
+    "카드", "스페셜", "클래스", "포함", "선수", "복주머니", "금고", "구간",
+)
 _RANK_TOP_RE = re.compile(r"기준가\s*TOP\s*(\d+)", re.I)
 _NON_BP_GUARD_KEYWORDS = ("bp", "강", "top price", "클래스", "선수", "팩", "상자", "뽑기", "하우스", "맛집", "카드")
 
@@ -868,6 +873,60 @@ def parse_iteminfo_export(
                 grade_weights = grade_hits
                 continue
 
+            # Priority 3b: Per-player card table (e.g. headers ['등급', '아이템', '개수', '확률'], items '<선수명> (11강)')
+            if tier_col is not None and item_col is not None:
+                card_player_entries: list[dict[str, Any]] = []
+                valid_rows = 0
+                last_tier = ""
+                for row in rows:
+                    if any(str(c).strip() in ("합계", "총합") for c in row):
+                        continue
+                    shifted = tier_col == 0 and len(row) == len(headers) - 1
+                    row_item_col = item_col - 1 if shifted else item_col
+                    row_pct_col = (pct_col - 1 if shifted else pct_col) if pct_col is not None else len(row) - 1
+                    if row_pct_col < 0 or row_pct_col >= len(row):
+                        row_pct_col = len(row) - 1
+                    prob = _parse_pct_cell(str(row[row_pct_col])) if 0 <= row_pct_col < len(row) else None
+                    if prob is None:
+                        continue
+                    valid_rows += 1
+                    if shifted:
+                        tier_val = last_tier
+                    elif tier_col < len(row):
+                        tier_val = str(row[tier_col]).strip()
+                        if tier_val:
+                            last_tier = tier_val
+                    else:
+                        tier_val = ""
+                    item_val = str(row[row_item_col]).strip() if 0 <= row_item_col < len(row) else ""
+                    if (
+                        not tier_val
+                        or tier_val.upper() == "BP"
+                        or "," in tier_val
+                        or len(tier_val) > 16
+                    ):
+                        continue
+                    pm = _PLAYER_GRADE_ITEM_RE.fullmatch(item_val)
+                    if not pm:
+                        continue
+                    pname = pm.group(1).strip()
+                    pname_l = pname.lower()
+                    if not pname or any(kw in pname_l for kw in _NON_PLAYER_ITEM_KEYWORDS):
+                        continue
+                    card_player_entries.append({
+                        "name": pname,
+                        "season": normalize_season_code(tier_val),
+                        "grade": int(pm.group(2)),
+                        "prob": prob,
+                    })
+                if (
+                    card_player_entries
+                    and len(card_player_entries) >= max(1, int(valid_rows * 0.7))
+                    and (len(card_player_entries) >= 3 or len(card_player_entries) == valid_rows)
+                ):
+                    player_entries.extend(card_player_entries)
+                    continue
+
             # Priority 4: Explicit player list table
             has_player_header = any(any(k in h for k in ("선수", "클래스", "시즌")) for h in headers)
             has_item_header = any(k in h for h in headers for k in ("아이템", "구성품", "보상"))
@@ -1093,6 +1152,19 @@ def collect_missing_targets(
     for entry in currencies.values():
         for ex in (entry.get("exchange") or []) if isinstance(entry, dict) else []:
             add_missing(ex["item"])
+
+    for shop in prob_data.get("special_shops") or []:
+        if not isinstance(shop, dict):
+            continue
+        for tier in shop.get("tiers") or []:
+            if not isinstance(tier, dict):
+                continue
+            for opt in tier.get("options") or []:
+                if isinstance(opt, dict) and not opt.get("non_bp") and opt.get("item_name"):
+                    add_missing(str(opt["item_name"]))
+        for ex in shop.get("exchanges") or []:
+            if isinstance(ex, dict) and not ex.get("non_bp") and ex.get("item_name"):
+                add_missing(str(ex["item_name"]))
 
     return missing
 
@@ -1351,9 +1423,11 @@ def import_probability_payload(
     *,
     catalog_path: Path = DEFAULT_SHOP_CATALOG,
 ) -> tuple[dict[str, Any], int]:
-    """Merge decoded probability payload (`pages`/`items`/`products`/`event_currencies`) into `shop_probabilities.json`."""
-    if not isinstance(incoming, dict) or not any(key in incoming for key in ("pages", "items", "products", "event_currencies")):
-        raise ValueError("JSON에 pages, items, products 또는 event_currencies 필드가 필요합니다.")
+    """Merge decoded probability payload (`pages`/`items`/`products`/`event_currencies`/`special_shops`) into `shop_probabilities.json`."""
+    if not isinstance(incoming, dict) or not any(
+        key in incoming for key in ("pages", "items", "products", "event_currencies", "special_shops")
+    ):
+        raise ValueError("JSON에 pages, items, products, event_currencies 또는 special_shops 필드가 필요합니다.")
     if "pages" in incoming and not isinstance(incoming["pages"], list):
         raise ValueError("pages 필드는 리스트여야 합니다.")
     if "items" in incoming and not isinstance(incoming["items"], dict):
@@ -1362,6 +1436,8 @@ def import_probability_payload(
         raise ValueError("products 필드는 리스트여야 합니다.")
     if "event_currencies" in incoming and not isinstance(incoming["event_currencies"], dict):
         raise ValueError("event_currencies 필드는 객체여야 합니다.")
+    if "special_shops" in incoming and not isinstance(incoming["special_shops"], list):
+        raise ValueError("special_shops 필드는 리스트여야 합니다.")
 
     existing: dict[str, Any] = {}
     if out_path.exists():
@@ -1369,6 +1445,7 @@ def import_probability_payload(
     items = dict(existing.get("items") or {})
     products = list(existing.get("products") or [])
     event_currencies = dict(existing.get("event_currencies") or {})
+    special_shops = list(existing.get("special_shops") or [])
     catalog = json.loads(catalog_path.read_text(encoding="utf-8")) if catalog_path.exists() else None
 
     updated_keys: set[str] = set()
@@ -1423,6 +1500,9 @@ def import_probability_payload(
                     entry["note"] = note
                 event_currencies[name] = entry
             updated_keys.add(f"currency:{name}")
+    if isinstance(incoming.get("special_shops"), list):
+        special_shops = list(incoming["special_shops"])
+        updated_keys.add("special_shops")
 
     merged: dict[str, Any] = {
         "probability_url": PROBABILITY_PAGE_URL,
@@ -1431,6 +1511,8 @@ def import_probability_payload(
     }
     if event_currencies or "event_currencies" in existing:
         merged["event_currencies"] = event_currencies
+    if special_shops or "special_shops" in existing:
+        merged["special_shops"] = special_shops
     merged["items"] = items
     merged["products"] = products
     out_path.parent.mkdir(parents=True, exist_ok=True)

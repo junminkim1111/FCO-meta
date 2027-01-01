@@ -2235,7 +2235,7 @@
   .shop-empty strong { font-size: 14px; }
   .shop-empty p { margin: 0; }
   .shop-list { display: flex; flex-direction: column; }
-  .shop-list-wrap[hidden], .shop-detail-page[hidden] { display: none !important; }
+  :is(.shop-list-wrap, .shop-detail-page, .shop-filter-bar, .shop-rec-card)[hidden] { display: none !important; }
   .shop-list-wrap { display: flex; flex-direction: column; gap: 16px; }
   .shop-table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
   .shop-table { width: 100%; min-width: 440px; border-collapse: separate; border-spacing: 0; font-variant-numeric: tabular-nums; }
@@ -2762,6 +2762,40 @@
     .shop-pdist-row { grid-template-columns: minmax(80px, 112px) minmax(0, 1fr) auto; gap: 6px; font-size: 12px; }
     .shop-pdist-val { min-width: 78px; }
     .shop-item-players { min-width: 390px; font-size: 12px; }
+  }
+
+  /* 스페셜 웹 상점: FC 아이템 목록과 같은 선 없는 표·절제된 배지 */
+  .shop-sp-wrap { display: flex; flex-direction: column; gap: 14px; }
+  .shop-sp-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
+  .shop-sp-meta { display: flex; align-items: baseline; justify-content: flex-end; flex-wrap: wrap; gap: 4px 12px; margin-left: auto; }
+  .shop-sp-meta:only-child { flex: 1; justify-content: space-between; }
+  .shop-sp-body { display: flex; flex-direction: column; gap: 24px; }
+  .shop-sp-sec { display: flex; flex-direction: column; gap: 8px; }
+  .shop-sp-sec-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 0 2px; }
+  .shop-sp-sec-head h4 { margin: 0; font-size: 14px; font-weight: 700; color: var(--strong); }
+  .shop-sp-note { margin: 2px 2px 0; font-size: 12px; line-height: 1.5; }
+  .shop-sp-lim { font-size: 12px; font-weight: 500; white-space: nowrap; }
+  .shop-table tbody tr.shop-row.is-static { cursor: default; }
+  @media (hover: hover) { .shop-table tbody tr.shop-row.is-static:hover td { background: transparent; } }
+  .shop-sp-tier-table tbody tr.shop-row td,
+  .shop-sp-ex-table tbody tr.shop-row td { padding: 17px 7px; }
+  .shop-sp-tier-table tbody tr.shop-row:has(+ .is-cont) td { border-bottom: 0; } /* 같은 등급은 한 묶음 */
+  .shop-sp-tier-table .col-grade { width: 1%; min-width: 58px; white-space: nowrap; text-align: left; }
+  .shop-sp-grade-cell { display: flex; flex-direction: column; gap: 1px; line-height: 1.25; }
+  .shop-sp-grade-cell .stat { font-size: 11px; }
+  .shop-sp-grade { font-size: 12.5px; font-weight: 800; letter-spacing: .02em; color: var(--muted); }
+  .shop-sp-grade.g-sss { color: var(--warn); }
+  .shop-sp-grade.g-ss { color: var(--accent); }
+  .shop-sp-grade.g-s { color: var(--bar); }
+  .shop-sp-grade.g-a { color: var(--text); }
+  .shop-sp-grade.g-b { color: var(--muted); }
+  @container (max-width: 460px) {
+    .shop-sp-ex-table .shop-eff-num::before { content: var(--sp-unit, "코인당 "); }
+    .shop-sp-tier-table tr { grid-template-columns: 54px minmax(0, 1fr) auto; }
+    .shop-sp-tier-table :is(th, td):is(.col-grade, .col-item, .col-bp) { grid-row: 1; grid-column: auto; width: auto; min-width: 0; }
+    .shop-sp-tier-table tbody tr.shop-row td { display: flex; align-items: center; padding-block: 14px; }
+    .shop-sp-tier-table tbody tr.shop-row td.col-bp { align-items: center; padding: 14px 10px 14px 6px; border-bottom: 1px solid var(--line); }
+    .shop-sp-tier-table tbody tr.shop-row:is(:last-child, :has(+ .is-cont)) td.col-bp { border-bottom: 0; }
   }
 
   /* --- 스쿼드메이커 --- */
@@ -4439,6 +4473,11 @@ button.stp-dot::after { content: ""; position: absolute; inset: -8px; }
 .tour.coming .tour-bubble { opacity: 0; } .tour.coming .tour-bubble p span { animation: none; } /* 떼는 순간 말이 한 낱말씩 나온다 */
 .tour-away #chat-title canvas, .tour-out :is(.sm-ai-fab, .sm-chat-avatar) canvas { visibility: hidden; } /* 구경하는 동안은 아바타가 나와 있다. 끝나고 돌아가는 동안은 스쿼드메이커의 것도 비워 둔다 */
 .touring .sm-chat-hint { display: none; }
+/* 개봉 창(open-stage.js)은 단계 표시 아래, 아바타의 왼쪽(좁으면 위)에 뜬다 */
+.touring .cpk { z-index: 999; inset: 84px 12px 205px; width: auto; height: auto; border-radius: var(--radius); }
+.touring .cpk-hit { position: absolute; }
+@media (min-width: 1280px) { .touring .cpk { inset: 84px 504px 12px 12px; } }
+@media (max-width: 860px) { .touring .cpk:not(.is-receipt) .cpk-foot { height: 112px; } .touring .ub-now { display: none; } } /* 낮은 창이라 안내 자리를 줄여 기계와 카드를 키운다 */
 @media (min-width: 861px) { .tour-bar { width: min(560px, calc(100% - 340px)); } } /* 오른쪽 위 가이드 버튼을 가리지 않게 */
 @media (max-width: 860px) {
   .touring body { padding: 64px 0 50vh; } /* 위 단계 표시에 가리지 않고, 맨 아래 칸도 아바타 위로 올라오게 */

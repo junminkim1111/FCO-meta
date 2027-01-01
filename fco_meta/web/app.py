@@ -3747,7 +3747,7 @@ def create_app(
                 status_code=400,
                 detail=f"오류가 포함된 데이터는 반영할 수 없어요 (error={payload.get('error')}).",
             )
-        if "pages" in payload and not any(payload.get(k) for k in ("pages", "items", "products", "event_currencies")):
+        if "pages" in payload and not any(payload.get(k) for k in ("pages", "items", "products", "event_currencies", "special_shops")):
             raise HTTPException(status_code=400, detail="추출된 확률 페이지(pages)가 비어 있어요.")
 
         def _apply_import() -> dict[str, Any]:

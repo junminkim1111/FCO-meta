@@ -5281,3 +5281,261 @@ def test_shop_item_detail_card_pack_box_bundle_and_bp_endpoint(db, tmp_path):
     assert len(bd["components"]) == 2
     assert bd["components"][0]["drillable"] is True
     assert bd["components"][1]["drillable"] is False
+
+
+def test_shop_iteminfo_player_grade_table_parsing_and_unvalued(tmp_path):
+    from fco_meta.analytics.shop import list_unvalued_items, query_shop_efficiency, query_shop_item_detail
+    from fco_meta.crawler.shop import import_probability_payload, parse_iteminfo_export
+    from fco_meta.market.models import Card
+    from fco_meta.market.shop_sync import collect_shop_season_codes
+    from fco_meta.market.storage import MarketStorage
+
+    payload = {
+        "pages": [
+            {
+                "title": "[26/12/31 기준] ICON TM 포함 11강 선수팩",
+                "tables": [
+                    {
+                        "title": "",
+                        "headers": ["등급", "아이템", "개수", "확률"],
+                        "rows": [
+                            # Rowspan-expanded 4-col row
+                            ["ICON TM", "펠레 (11강)", "1", "20%"],
+                            # Unexpanded 3-col row carrying forward previous tier ('ICON TM')
+                            ["티에리 앙리 (11강)", "1", "30%"],
+                            # Normalized season codes
+                            ["NO.7", "데이비드 베컴 (11강)", "1", "25%"],
+                            ["26HEROES", "디에고 밀리토 (11강)", "1", "25%"],
+                        ],
+                    }
+                ],
+            },
+            {
+                "title": "진짜 상자 테스트",
+                "tables": [
+                    {
+                        "title": "",
+                        "headers": ["등급", "아이템", "개수", "확률"],
+                        "rows": [
+                            ["DR", "DR, 26KB Top Price 85 (11강)", "1", "40%"],
+                            ["BP", "10억 BP", "1", "60%"],
+                        ],
+                    }
+                ],
+            },
+        ]
+    }
+    parsed = parse_iteminfo_export(payload)
+
+    pt = parsed["[26/12/31 기준] ICON TM 포함 11강 선수팩"]
+    assert pt["type"] == "player_table"
+    assert pt["entries"] == [
+        {"name": "펠레", "season": "ICONTM", "grade": 11, "prob": pytest.approx(0.20)},
+        {"name": "티에리 앙리", "season": "ICONTM", "grade": 11, "prob": pytest.approx(0.30)},
+        {"name": "데이비드 베컴", "season": "NO7", "grade": 11, "prob": pytest.approx(0.25)},
+        {"name": "디에고 밀리토", "season": "26HR", "grade": 11, "prob": pytest.approx(0.25)},
+    ]
+
+    # Real box row with Top Price pack name must remain a box
+    bx = parsed["진짜 상자 테스트"]
+    assert bx["type"] == "box"
+
+    # End-to-end import + unvalued + efficiency + item detail + shop_sync season discovery
+    cat_path = tmp_path / "shop_products.json"
+    prob_path = tmp_path / "shop_probabilities.json"
+    cat_path.write_text(
+        json.dumps(
+            {
+                "updated_at": "2027-01-01T00:00:00+00:00",
+                "items": {"9001": {"type": "unresolved", "name": "[26/12/31 기준] ICON TM 포함 11강 선수팩"}},
+                "products": [
+                    {
+                        "id": "p9001",
+                        "name": "[26/12/31 기준] ICON TM 포함 11강 선수팩",
+                        "category": "fc",
+                        "price": 10000,
+                        "currency": "FC",
+                        "components": [
+                            {"item_id": "9001", "name": "[26/12/31 기준] ICON TM 포함 11강 선수팩", "qty": 1}
+                        ],
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    import_probability_payload({"pages": [payload["pages"][0]]}, out_path=prob_path, catalog_path=cat_path)
+    assert list_unvalued_items(cat_path, prob_path) == []
+
+    rank_seasons, _ = collect_shop_season_codes(cat_path, prob_path)
+    assert {"ICONTM", "NO7", "26HR"}.issubset(set(rank_seasons))
+
+    st = MarketStorage(tmp_path / "pt.sqlite")
+    st.save_cards(
+        [
+            Card(100000001, "펠레", "ICONTM", "ST", 118, 30, 9.0, 5, {11: 10_000_000_000}),
+            Card(100000002, "티에리 앙리", "ICONTM", "ST", 117, 29, 8.8, 5, {11: 8_000_000_000}),
+            Card(290000001, "데이비드 베컴", "NO7", "CM", 115, 25, 8.5, 5, {11: 2_000_000_000}),
+            Card(846000001, "디에고 밀리토", "26HR", "ST", 114, 24, 8.0, 5, {11: 4_000_000_000}),
+        ],
+        fetched_at="2027-01-01T00:00:00+00:00",
+    )
+    res = query_shop_efficiency(st.conn, category="fc", catalog_path=cat_path, prob_path=prob_path)
+    prod = res["products"][0]
+    expected_ev = int(round(0.20 * 10e9 + 0.30 * 8e9 + 0.25 * 2e9 + 0.25 * 4e9))
+    assert prod["coverage"] == "exact"
+    assert prod["expected_bp"] == expected_ev
+
+    det = query_shop_item_detail(
+        st.conn,
+        item_id="9001",
+        item_name="[26/12/31 기준] ICON TM 포함 11강 선수팩",
+        catalog_path=cat_path,
+        prob_path=prob_path,
+    )
+    assert det is not None
+    assert det["category_kind"] == "card_pack"
+    assert det["simulatable"] is True
+    assert det["expected_bp"] == prod["components"][0]["unit_expected_bp"] == expected_ev
+    assert len(det["players"]) == 4
+    st.close()
+
+
+def test_shop_special_webshop_engine_targets_and_endpoint(tmp_path):
+    from fco_meta.analytics.shop import query_shop_efficiency, recommend_shop_packages
+    from fco_meta.crawler.shop import collect_missing_targets, import_probability_payload
+    from fco_meta.market.storage import MarketStorage
+
+    cat_path = tmp_path / "shop_products.json"
+    prob_path = tmp_path / "shop_probabilities.json"
+    db_path = tmp_path / "special.sqlite"
+
+    cat_path.write_text(
+        json.dumps({"updated_at": "2027-01-01T00:00:00+00:00", "items": {}, "products": []}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    special_shops = [
+        {
+            "id": "ev_test_sp",
+            "event_name": "테스트 스페셜",
+            "tab_label": "스페셜 게임",
+            "url": "https://shop.fconline.nexon.com/Events/test",
+            "period": "2027.01.01 ~ 01.31",
+            "currency": "FC",
+            "board_size": 10,
+            "bonus_every": 5,
+            "bonus_tier": "A",
+            "tickets": [
+                {"id": "tk1_sale", "name": "참여권 1개 (할인)", "qty": 1, "price": 1000, "currency": "FC", "limit": "구매제한계정2회"},
+                {"id": "tk4", "name": "참여권 4개", "qty": 4, "price": 3800, "currency": "FC"},
+            ],
+            "tiers": [
+                {
+                    "grade": "S",
+                    "slots": 2,
+                    "mode": "choice",
+                    "options": [
+                        {"item_name": "S 선택 상자 A"},
+                        {"item_name": "S 선택 BP B"},
+                    ],
+                },
+                {
+                    "grade": "A",
+                    "slots": 8,
+                    "mode": "split",
+                    "options": [
+                        {"item_name": "A 기본 BP", "slots": 8},
+                    ],
+                },
+            ],
+            "exchange_label": "코인 교환소",
+            "exchange_unit": "코인",
+            "exchanges": [
+                {"item_name": "교환 대박 상자", "cost": 10},
+                {"item_name": "A 기본 BP", "cost": 2},
+                {"item_name": "수수료 쿠폰", "cost": 1, "non_bp": True},
+            ],
+        }
+    ]
+    import_probability_payload({"special_shops": special_shops}, out_path=prob_path, catalog_path=cat_path)
+
+    # collect_missing_targets discovers tier options + exchanges (excluding non_bp)
+    missing = collect_missing_targets(cat_path, prob_path)
+    assert set(missing) == {"S 선택 상자 A", "S 선택 BP B", "A 기본 BP", "교환 대박 상자"}
+
+    # Subsequent import of pages preserves special_shops
+    import_probability_payload(
+        {
+            "items": {
+                "S 선택 상자 A": {"type": "fixed_dist", "name": "S 선택 상자 A", "outcomes": [{"bp": 500_000_000, "prob": 1.0}]},
+                "S 선택 BP B": {"type": "bp", "name": "S 선택 BP B", "amount": 200_000_000},
+                "A 기본 BP": {"type": "bp", "name": "A 기본 BP", "amount": 100_000_000},
+                "교환 대박 상자": {"type": "bp", "name": "교환 대박 상자", "amount": 1_000_000_000},
+            }
+        },
+        out_path=prob_path,
+        catalog_path=cat_path,
+    )
+    saved = json.loads(prob_path.read_text(encoding="utf-8"))
+    assert len(saved["special_shops"]) == 1
+    assert collect_missing_targets(cat_path, prob_path) == []
+
+    # base = 0.2 * 500M (choice picks A) + 0.8 * 100M = 180M
+    # bonus = 100M / 5 = 20M -> unit = 200M
+    st = MarketStorage(db_path)
+    res_sp = query_shop_efficiency(st.conn, category="special", catalog_path=cat_path, prob_path=prob_path)
+    assert res_sp["has_special"] is True
+    assert len(res_sp["special_shops"]) == 1
+    sp = res_sp["special_shops"][0]
+    assert sp["coverage"] == "exact"
+    assert sp["base_expected_bp"] == 180_000_000
+    assert sp["bonus_expected_bp"] == 20_000_000
+    assert sp["unit_expected_bp"] == 200_000_000
+    assert sp["tiers"][0]["options"][0]["recommended"] is True
+    assert sp["tiers"][0]["options"][1]["recommended"] is False
+    # ticket 4개 (3800FC, 800M, eff=210526.3) beats 1개 할인 (1000FC, 200M, eff=200000.0)
+    assert sp["tickets"][1]["best_eff"] is True
+    assert sp["tickets"][0]["best_eff"] is False
+    # exchanges sorted by bp_per_coin desc (100M > 50M > 0)
+    assert [e["name"] for e in sp["exchanges"]] == ["교환 대박 상자", "A 기본 BP", "수수료 쿠폰"]
+    assert sp["exchanges"][0]["best"] is True
+    assert sp["exchanges"][0]["bp_per_coin"] == 100_000_000
+
+    # recommend respects special category & budget & limits
+    rec = recommend_shop_packages(st.conn, 5000, category="special", style="expected", catalog_path=cat_path, prob_path=prob_path)
+    assert rec["status"] == "ok"
+    assert rec["total_cost"] == 4800  # 1x tk4 (3800) + 1x tk1_sale (1000)
+    assert rec["expected_bp"] == 1_000_000_000
+    st.close()
+
+    # HTTP endpoints expose has_special, special_shops, and special recommendation
+    app = create_app(db_path, accounts=None, shop_catalog_path=cat_path, shop_prob_path=prob_path)
+    c = TestClient(app)
+    r_fc = c.get("/api/efficiency/shop?category=fc")
+    assert r_fc.status_code == 200
+    assert r_fc.json()["has_special"] is True
+
+    r_sp = c.get("/api/efficiency/shop?category=special")
+    assert r_sp.status_code == 200
+    assert len(r_sp.json()["special_shops"]) == 1
+
+    r_rec = c.get("/api/efficiency/shop/recommend?category=special&budget=5000")
+    assert r_rec.status_code == 200
+    assert r_rec.json()["expected_bp"] == 1_000_000_000
+
+
+def test_shop_special_webshop_hides_what_is_over():
+    from datetime import date
+
+    from fco_meta.analytics.shop import _open_special_shops
+
+    game = {"id": "a", "sale_end": "2026-12-30", "exchange_end": "2027-01-06", "tickets": [1], "tiers": [1], "exchanges": [1]}
+    plain = {"id": "b", "sale_end": "2026-12-30", "tickets": [1], "tiers": [1], "exchanges": []}
+    shops = [game, plain, {"id": "c", "tickets": [1]}]
+    assert _open_special_shops(shops, date(2026, 12, 30)) == shops  # 마지막 날까지는 그대로
+    ended = _open_special_shops(shops, date(2026, 12, 31))
+    assert [s["id"] for s in ended] == ["a", "c"]
+    assert ended[0]["tickets"] == [] and ended[0]["exchanges"] == [1]
+    assert game["tickets"] == [1]  # 원본은 건드리지 않는다
+    assert [s["id"] for s in _open_special_shops(shops, date(2027, 1, 7))] == ["c"]

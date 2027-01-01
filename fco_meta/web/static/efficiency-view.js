@@ -44,6 +44,7 @@ export function mountEfficiencyView(container, deps) {
     shopPriceSort: "", // "" | "price_desc" | "price_asc"
     shopRisk: "all",
     shopHasSpecial: false,
+    shopSpecialId: null,
     shopBudget: 10_000,
     shopBudgetByCat: { fc: 10_000, mileage: 100_000, special: 10_000 },
     shopStyle: "expected",
@@ -635,12 +636,15 @@ export function mountEfficiencyView(container, deps) {
     if (goBtn.type !== "button") return;
     e.preventDefault();
     if (e.detail > 1) return; // 추천받기를 두 번 눌러도 막 나온 결과가 지워지지 않게
+    resetRec();
+  });
+  function resetRec() {
     state.shopStyle = "expected";
     state.shopBudget = state.shopCategory === "mileage" ? 100_000 : 10_000;
     state.shopBudgetByCat[state.shopCategory] = state.shopBudget;
     clearRec();
     syncRecControls();
-  });
+  }
 
   // 조건이 바뀌면 앞 조건의 결과를 지운다 (계산 중이던 응답도 버린다)
   function clearRec() {
@@ -738,9 +742,13 @@ export function mountEfficiencyView(container, deps) {
       renderShopItemDetail(prev.data, { loading: !prev.data });
       const y = prev.scrollY || 0;
       requestAnimationFrame(() => window.scrollTo({ top: y, behavior: "auto" }));
-    } else {
+    } else if (state.shopSelected) {
       shopDetailWrap.classList.remove("shop-item-page");
       renderShopDetail(state.shopSelected);
+      const y = state.shopDetailScrollY || 0;
+      requestAnimationFrame(() => window.scrollTo({ top: y, behavior: "auto" }));
+    } else {
+      closeShopProduct({ restoreScroll: false });
       const y = state.shopDetailScrollY || 0;
       requestAnimationFrame(() => window.scrollTo({ top: y, behavior: "auto" }));
     }
@@ -913,10 +921,227 @@ export function mountEfficiencyView(container, deps) {
     riskSel.value = state.shopRisk;
   }
 
+  let spSeg = null;
+  let spSegKey = "";
+  let spWrap = null;
+  let spBody = null;
+  let spMetaLinkSlot = null;
+
+  function renderSpecialShopBody(shops) {
+    const active = shops.find((s) => s.id === state.shopSpecialId) || shops[0];
+    if (!active || !spBody) return;
+    state.shopSpecialId = active.id;
+
+    const tickets = active.tickets || [];
+    const [, endMonth, endDay] = String(active.exchange_end || "").split("-").map(Number);
+    spMetaLinkSlot.replaceChildren(
+      ...(tickets.length ? [] : [el("span", { class: "stat", text: `참여권 판매는 끝났어요.${endDay ? ` 남은 ${active.exchange_unit} 교환은 ${endMonth}월 ${endDay}일까지예요.` : ""}` })]),
+      active.url
+        ? el("a", { class: "shop-meta-link", href: active.url, target: "_blank", rel: "noopener noreferrer", text: `${active.event_name} ↗` })
+        : el("span", { class: "stat", text: active.event_name }),
+    );
+
+    const ticketRows = tickets.map((tk) => {
+      const hasDist = ["exact", "partial"].includes(tk.coverage) && tk.risk;
+      const lim = String(tk.limit || "").match(/(계정|월|주|일)\s*(\d+회)/);
+      const limTxt = lim ? (lim[1] === "계정" ? ` · 계정당 ${lim[2]}` : ` · ${lim[1]} ${lim[2]}`) : "";
+      const synthId = `sp:${active.id}:${tk.id}`;
+      const synthProd = (state.shopProducts || []).find((p) => String(p.id) === synthId);
+      const tr = el("tr", {
+        class: `shop-row cov-${tk.coverage || "exact"}${synthProd ? "" : " is-static"}`,
+        ...(synthProd ? { tabIndex: 0, role: "button", ariaLabel: `${tk.name} 상세 보기` } : {}),
+      },
+        el("td", { class: "col-item" },
+          el("div", { class: "shop-name-inline" },
+            el("strong", { class: "shop-row-name", text: tk.name }), " ",
+            riskBadge(tk),
+            tk.best_eff ? " " : null,
+            tk.best_eff ? el("span", { class: "shop-in-rec", text: "최고 효율" }) : null,
+            limTxt ? el("span", { class: "stat shop-sp-lim", text: limTxt }) : null,
+            el("span", { class: "shop-price-inline" }, ...priceNodes(tk.price, tk.currency)))),
+        el("td", { class: "col-price" }, ...priceNodes(tk.price, tk.currency)),
+        el("td", { class: "col-bp" }, hasDist ? el("strong", { class: "shop-main-val" }, bpDecimal(tk.expected_bp), bpCoin()) : el("span", { class: "shop-main-val muted", text: "-" })),
+        hasDist
+          ? el("td", { class: "col-eff" }, el("span", { class: "shop-eff-num", text: effScore(tk.expected_eff, tk.currency) }), effCoin())
+          : el("td", { class: "col-eff" }, el("span", { class: "shop-main-val muted", text: "-" })));
+      if (synthProd) {
+        tr.addEventListener("click", () => openShopProduct(synthProd));
+        tr.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openShopProduct(synthProd); }
+        });
+      }
+      return tr;
+    });
+
+    const ticketTable = el("div", { class: "shop-table-wrap" },
+      el("table", { class: "shop-table" },
+        el("thead", {},
+          el("tr", {},
+            el("th", { scope: "col", class: "col-item", text: "상품" }),
+            el("th", { scope: "col", class: "col-price", text: "가격" }),
+            el("th", { scope: "col", class: "col-bp", text: "기댓값" }),
+            el("th", { scope: "col", class: "col-eff", text: "효율 점수" }))),
+        el("tbody", {}, ...ticketRows)));
+
+    const bonusTxt = active.bonus_expected_bp > 0
+      ? `1회 기댓값 ${bpDecimal(active.unit_expected_bp)} (기본 ${bpDecimal(active.base_expected_bp)} + 보너스 ${bpDecimal(active.bonus_expected_bp)} · 선택 등급은 최고 기댓값 기준)`
+      : `1회 기댓값 ${bpDecimal(active.unit_expected_bp)} · 선택 등급은 최고 기댓값 기준`;
+    const ticketSec = tickets.length
+      ? el("div", { class: "shop-sp-sec" }, ticketTable, el("p", { class: "stat shop-sp-note", text: bonusTxt }))
+      : null;
+
+    const tierRows = [];
+    for (const t of active.tiers || []) {
+      const gCls = `shop-sp-grade g-${String(t.grade || "").toLowerCase()}`;
+      const tierPct = `${((Number(t.prob) || 0) * 100).toFixed(1)}%`;
+      const opts = t.options || [];
+      opts.forEach((opt, idx) => {
+        const isCont = idx > 0;
+        const subTxt = t.mode === "split" && opts.length > 1 && opt.slots ? `${opt.slots}칸` : tierPct;
+        const bpNode = opt.status === "non_bp"
+          ? el("span", { class: "shop-main-val muted", text: "비BP" })
+          : opt.status === "prob_needed"
+            ? el("span", { class: "shop-main-val muted", text: "확률 대기" })
+            : el("strong", { class: "shop-main-val" }, bpDecimal(opt.expected_bp), bpCoin());
+        const tr = el("tr", {
+          class: `shop-row${opt.drillable ? "" : " is-static"}${isCont ? " is-cont" : ""}`,
+          ...(opt.drillable ? { tabIndex: 0, role: "button", ariaLabel: `${opt.name} 상세 보기` } : {}),
+        },
+          el("td", { class: "col-grade" },
+            isCont && t.mode === "choice"
+              ? el("div", { class: "shop-sp-grade-cell" }, el("span", { class: "stat", text: "택 1" }))
+              : el("div", { class: "shop-sp-grade-cell" },
+                  el("span", { class: gCls, text: t.grade }),
+                  el("span", { class: "stat", text: subTxt }))),
+          el("td", { class: "col-item" },
+            el("div", { class: "shop-name-inline" },
+              el("strong", { class: "shop-row-name", text: opt.name }),
+              opt.recommended ? " " : null,
+              opt.recommended ? el("span", { class: "shop-in-rec", text: "추천" }) : null,
+              t.mode === "choice" && !opt.recommended ? el("span", { class: "stat shop-sp-lim", text: " · 선택" }) : null)),
+          el("td", { class: "col-bp" }, bpNode));
+        if (opt.drillable) {
+          tr.addEventListener("click", () => openShopItem({ item_id: opt.item_id, name: opt.item_name }));
+          tr.addEventListener("keydown", (e) => {
+            if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openShopItem({ item_id: opt.item_id, name: opt.item_name }); }
+          });
+        }
+        tierRows.push(tr);
+      });
+    }
+    const tierSec = tierRows.length
+      ? el("div", { class: "shop-sp-sec" },
+          el("div", { class: "shop-sp-sec-head" },
+            el("h4", { text: "등급별 보상" }),
+            el("span", { class: "stat", text: `${active.board_size}칸 기준` })),
+          el("div", { class: "shop-table-wrap" },
+            el("table", { class: "shop-table shop-sp-tier-table" },
+              el("thead", {},
+                el("tr", {},
+                  el("th", { scope: "col", class: "col-grade", text: "등급" }),
+                  el("th", { scope: "col", class: "col-item", text: "보상" }),
+                  el("th", { scope: "col", class: "col-bp", text: "기댓값" }))),
+              el("tbody", {}, ...tierRows))))
+      : null;
+
+    const exchanges = active.exchanges || [];
+    const unit = active.exchange_unit || "코인";
+    const exRows = exchanges.map((ex) => {
+      const hasVal = ex.status !== "non_bp" && ex.status !== "prob_needed" && ex.expected_bp > 0;
+      const bpNode = ex.status === "non_bp"
+        ? el("span", { class: "shop-main-val muted", text: "비BP" })
+        : ex.status === "prob_needed"
+          ? el("span", { class: "shop-main-val muted", text: "-" })
+          : el("strong", { class: "shop-main-val" }, bpDecimal(ex.expected_bp), bpCoin());
+      const effNode = hasVal
+        ? el("td", { class: "col-eff" }, el("span", { class: "shop-eff-num", text: bpDecimal(ex.bp_per_coin) }), bpCoin())
+        : el("td", { class: "col-eff" }, el("span", { class: "shop-main-val muted", text: "-" }));
+      const tr = el("tr", {
+        class: `shop-row${ex.drillable ? "" : " is-static"}`,
+        ...(ex.drillable ? { tabIndex: 0, role: "button", ariaLabel: `${ex.name} 상세 보기` } : {}),
+      },
+        el("td", { class: "col-item" },
+          el("div", { class: "shop-name-inline" },
+            el("strong", { class: "shop-row-name", text: ex.name }),
+            ex.best ? " " : null,
+            ex.best ? el("span", { class: "shop-in-rec", text: "최고 효율" }) : null,
+            ex.limit ? el("span", { class: "stat shop-sp-lim", text: ` · ${ex.limit}` }) : null,
+            el("span", { class: "shop-price-inline", text: `${ex.cost}${unit}` }))),
+        el("td", { class: "col-price", text: `${ex.cost}${unit}` }),
+        el("td", { class: "col-bp" }, bpNode),
+        effNode);
+      if (ex.drillable) {
+        tr.addEventListener("click", () => openShopItem({ item_id: ex.item_id, name: ex.item_name }));
+        tr.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openShopItem({ item_id: ex.item_id, name: ex.item_name }); }
+        });
+      }
+      return tr;
+    });
+    const exSec = exRows.length
+      ? el("div", { class: "shop-sp-sec" },
+          el("div", { class: "shop-sp-sec-head" },
+            el("h4", { text: active.exchange_label || "코인 교환소" }),
+            el("span", { class: "stat", text: `${unit}당 효율 순` })),
+          el("div", { class: "shop-table-wrap" },
+            el("table", { class: "shop-table shop-sp-ex-table", style: `--sp-unit: "${unit}당 "` },
+              el("thead", {},
+                el("tr", {},
+                  el("th", { scope: "col", class: "col-item", text: "보상" }),
+                  el("th", { scope: "col", class: "col-price", text: unit }),
+                  el("th", { scope: "col", class: "col-bp", text: "기댓값" }),
+                  el("th", { scope: "col", class: "col-eff", text: `${unit}당` }))),
+              el("tbody", {}, ...exRows))))
+      : null;
+
+    spBody.replaceChildren(...[ticketSec, tierSec, exSec].filter(Boolean));
+  }
+
+  function renderSpecialShopView(shops) {
+    shopFilterBar.hidden = true;
+    const active = shops.find((s) => s.id === state.shopSpecialId) || shops[0];
+    if (!active) return;
+    state.shopSpecialId = active.id;
+
+    const segKey = shops.map((s) => `${s.id}:${s.tab_label}`).join("|");
+    if (!spWrap || spSegKey !== segKey) {
+      spSegKey = segKey;
+      spSeg = shops.length > 1
+        ? rubberSegment({
+            ariaLabel: "스페셜 게임 종류",
+            value: state.shopSpecialId,
+            items: shops.map((s) => ({ value: s.id, label: s.tab_label })),
+            onChange: (v) => {
+              if (state.shopSpecialId === v) return;
+              state.shopSpecialId = v;
+              renderSpecialShopBody(state.shopMeta?.special_shops || shops);
+            },
+          })
+        : null;
+      spMetaLinkSlot = el("div", { class: "shop-sp-meta" });
+      spBody = el("div", { class: "shop-sp-body" });
+      spWrap = el("div", { class: "shop-sp-wrap" },
+        el("div", { class: "shop-sp-bar" }, spSeg, spMetaLinkSlot),
+        spBody);
+    } else if (spSeg) {
+      spSeg.set(state.shopSpecialId);
+    }
+
+    renderSpecialShopBody(shops);
+    if (shopList.firstElementChild !== spWrap) shopList.replaceChildren(spWrap);
+  }
+
   function renderShopList() {
     const d = state.shopMeta;
     const allProds = state.shopProducts || [];
     renderShopFilterBar();
+
+    shopRecCard.hidden = state.shopCategory === "special" && !allProds.length; // 판매가 끝나 교환소만 남았으면 추천할 상품이 없다
+    if (state.shopCategory === "special" && d?.special_shops?.length) {
+      renderSpecialShopView(d.special_shops);
+      return;
+    }
+    shopFilterBar.hidden = false;
 
     if (!allProds.length) {
       shopList.replaceChildren(el("div", { class: "shop-empty" },
@@ -1138,7 +1363,11 @@ export function mountEfficiencyView(container, deps) {
     const text = (btn.dataset.text ||= btn.textContent);
     btn.disabled = true; btn.textContent = "준비하는 중";
     try {
-      await (await import("/static/unbox.js")).openUnbox({ el, makeDraw, formatBp: bpDecimal, bpCoin, gradeChip, load: (c) => c.item || fetchShopItem(c.item_id, c.name), ...opts });
+      await (await import("/static/unbox.js")).openUnbox({ el, makeDraw, formatBp: bpDecimal, bpCoin, gradeChip, ...opts, load: async (c) => {
+        const item = c.item || await fetchShopItem(c.item_id, c.name);
+        if (!btn.getClientRects().length) throw new Error("화면을 떠남"); // 받는 사이에 다른 화면으로 갔으면 창을 띄우지 않는다
+        return item;
+      } });
       btn.textContent = text;
       document.querySelector("dialog.cpk")?.addEventListener("close", () => btn.focus({ preventScroll: true })); // 잠근 버튼에는 초점이 저절로 돌아오지 않는다
     } catch { btn.textContent = "다시 시도"; }
@@ -1548,10 +1777,11 @@ export function mountEfficiencyView(container, deps) {
     const stackLen = state.shopItemStack.length;
     const prevName = stackLen >= 2
       ? state.shopItemStack[stackLen - 2].name
-      : (state.shopSelected ? "상품 상세" : "목록");
+      : (state.shopSelected ? "상품 상세" : (state.shopCategory === "special" ? "스페셜 상점" : "목록"));
     let crumb = null;
     if (stackLen >= 2) {
-      const parts = [state.shopSelected ? "상품" : "목록", ...state.shopItemStack.map((s) => shortLabel(s.name, 14))];
+      const rootLabel = state.shopSelected ? "상품" : (state.shopCategory === "special" ? "스페셜 상점" : "목록");
+      const parts = [rootLabel, ...state.shopItemStack.map((s) => shortLabel(s.name, 14))];
       crumb = el("div", { class: "shop-item-crumb" },
         ...parts.flatMap((txt, idx) => (idx === 0
           ? [el("span", { text: txt })]
@@ -1742,5 +1972,15 @@ export function mountEfficiencyView(container, deps) {
     setTab,
     setShopState,
     getViewContext,
+    // 둘러보기(tour.js)의 시범. reset: 처음 모습의 상점 목록으로, row: 까볼 수 있는 상품 중 맨 윗줄
+    demo: {
+      reset() {
+        openRec(false);
+        resetRec();
+        if (state.tab === "shop" && state.shopCategory === "fc" && state.shopRisk === "all" && sortOptionValue() === "expected_eff") closeShopProduct({ restoreScroll: false });
+        else setShopState({ category: "fc", style: "expected", risk: "all" });
+      },
+      row: () => [...shopList.querySelectorAll(".shop-row")].filter((tr) => canOpen(state.shopProducts.find((p) => String(p.id) === tr.dataset.productId))).slice(0, 1),
+    },
   };
 }

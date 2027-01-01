@@ -46,6 +46,13 @@ def collect_shop_season_codes(
         for spec in (prob_data.get("items") or {}).values():
             if not isinstance(spec, dict):
                 continue
+            if spec.get("type") == "player_table":
+                for entry in spec.get("entries") or []:
+                    if isinstance(entry, dict) and entry.get("season"):
+                        norm = normalize_season_code(str(entry["season"]))
+                        if norm:
+                            rank_seasons.add(norm)
+                continue
             target = rank_seasons if spec.get("type") == "rank_pack" else (pack_seasons if spec.get("type") == "player_pack" else None)
             if target is not None:
                 for raw in spec.get("seasons") or []:

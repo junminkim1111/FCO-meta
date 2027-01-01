@@ -70,6 +70,9 @@
   & :is(.rk-tier.tier-1, .rk-tier.tier-2, .compare-role.df) { color: #36536e; }
   & .shop-budget-in { --pick: #1f7a45; } & .shop-budget-in[data-cur="MP"] { --pick: #9c4a12; }
   & .shop-in-rec { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
+  & .shop-sp-grade.g-sss { color: #9a6700; }
+  & .shop-sp-grade.g-ss { color: var(--pick); }
+  & .shop-sp-grade.g-s { color: #246244; }
   & .shop-sim-btn.primary { background: var(--text); color: var(--on-text); }
   & .shop-sim-btn.primary:hover { background: var(--strong); }
   & .shop-sim-pull.is-jackpot { border-color: rgba(180, 110, 0, .45); background: rgba(217, 155, 25, .14); }

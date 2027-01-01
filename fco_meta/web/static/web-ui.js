@@ -4662,6 +4662,7 @@ function launchTour(from = 0) {
     chat: tourChat,
     record: (data) => getPanel("record").openCoachWithData(data),
     demo: () => loadSquadMaker().then((v) => v.demo),
+    shop: () => getPanel("efficiency").demo,
     onEnd: () => { touring = false; },
   }, from)).catch((err) => { touring = false; console.error("tour failed:", err); });
 }
