@@ -4,7 +4,8 @@ import { rubberSegment } from "/static/rubber-segment.js";
 import { glideSelect } from "/static/glide-select.js";
 
 const BASE_FEE_PCT = 40n;
-const MAX_CAP_BP = 100_000_000_000_000_000_000n; // 1해
+const PERKS_KEY = "fclm-fee-perks";
+const MAX_CAP_BP = 10n ** 15n; // 1000조. 금액 칸에 넣을 수 있는 가장 큰 값
 const UNIT_LABELS = ["해", "경", "조", "억", "만", "천", "백", ""];
 const UNIT_SIZES = [10n ** 20n, 10n ** 16n, 10n ** 12n, 10n ** 8n, 10n ** 4n, 1000n, 100n, 1n];
 
@@ -23,11 +24,6 @@ function formatKoreanBp(val) {
   return `${parts.join(" ")} BP`;
 }
 
-function formatCommaBp(val) {
-  const n = typeof val === "bigint" ? val : BigInt(Math.max(0, Math.trunc(Number(val) || 0)));
-  return n.toLocaleString() + " BP";
-}
-
 // "1조 2,345억 6,000만", "1.5억", "3억 5천만" 같은 한글 단위 입력(또는 숫자만)을 BP로 바꾼다
 function parseKoreanBp(raw) {
   const text = String(raw || "").replace(/[^\d.해경조억만천백십]/g, "");
@@ -43,10 +39,37 @@ function parseKoreanBp(raw) {
     }
     above = size;
   }
-  return total >= MAX_CAP_BP ? MAX_CAP_BP - 1n : total;
+  return total > MAX_CAP_BP ? MAX_CAP_BP : total;
 }
 
 const fmtPrice = (n) => formatKoreanBp(n).replace(/ BP$/, "");
+// "얼마 받아요"의 금액: BP 글자 대신 상점 효율과 같은 동전. 줄이 바뀌어도 동전만 떨어지지 않게 마지막 단위와 묶는다
+const bpNodes = (el, n) => {
+  const words = fmtPrice(n).split(" ");
+  const last = el("span", { class: "bp-last" }, words.pop(), el("span", { class: "shop-coin bp", role: "img", ariaLabel: "BP" }));
+  return [...words.map((w) => `${w} `), last];
+};
+
+// 금액을 넣는 칸은 모두 이걸 쓴다: "2억 3300만"도 숫자만도 읽고, 못 읽으면 아래에 알려 준다. onValue는 BP(BigInt), 빈 칸·못 읽은 글이면 null
+export function moneyField(el, { value, cls, ariaLabel, placeholder = "예: 1억 2000만 또는 120000000", onValue }) {
+  const hint = el("span", { class: "stat fee-hint", ariaLive: "polite" });
+  const input = el("input", { type: "text", class: cls, placeholder, ariaLabel, autocomplete: "off" });
+  const read = () => (/[\d천백십]/.test(input.value) ? parseKoreanBp(input.value) : null);
+  const paint = () => {
+    const bp = read();
+    const bad = bp === null && !!input.value.trim();
+    const full = bp === MAX_CAP_BP;
+    if (full) input.value = fmtPrice(bp); // 더 쳐도 칸이 길어지지 않는다
+    input.ariaInvalid = String(bad);
+    hint.classList.toggle("bad", bad || full);
+    hint.textContent = full ? "1,000조까지만 계산할 수 있어요" : bad ? "금액을 읽지 못했어요. 1억 2000만처럼 적어 주세요." : bp && !/[해경조억만천백십]/.test(input.value) ? formatKoreanBp(bp) : ""; // 숫자만 치면 얼마인지 읽어 준다
+  };
+  const set = (bp) => { input.value = bp > 0 ? fmtPrice(bp) : ""; paint(); };
+  input.addEventListener("input", () => { paint(); onValue(read()); });
+  input.addEventListener("blur", () => { if (read() !== null) set(read()); }); // 못 읽은 글은 고칠 수 있게 그대로 둔다
+  set(value);
+  return { input, hint, set };
+}
 
 const POS_LIST = ["ST", "CF", "RW", "LW", "CAM", "CM", "RM", "LM", "CDM", "RB", "LB", "RWB", "LWB", "CB", "SW", "GK"];
 const FEEL_PRIORITIES = {
@@ -66,7 +89,6 @@ export function mountToolsView(container, deps) {
   const { api, el, photo, IMG } = deps;
 
   let activeTab = "fee"; // "fee" | "training"
-  let rowSeq = 1;
 
   // --- Shared header + tab switcher ---
   const tabSeg = rubberSegment({
@@ -78,8 +100,7 @@ export function mountToolsView(container, deps) {
 
   const head = el("div", { class: "tools-head" },
     el("div", { class: "rec-title-wrap" },
-      el("h2", { text: "편의 기능" }),
-      el("span", { class: "stat", text: "이적시장 수수료 · 집중훈련 OVR 계산" })),
+      el("h2", { text: "편의 기능" })),
     tabSeg);
 
   const feePane = el("div", { class: "tools-pane" });
@@ -89,11 +110,12 @@ export function mountToolsView(container, deps) {
   // =========================================================================
   // 1. 이적시장 수수료 계산기
   // =========================================================================
+  let saved = null; // TOP CLASS·PC방은 잘 바뀌지 않아 이 기기에 기억해 둔다
+  try { saved = JSON.parse(localStorage.getItem(PERKS_KEY)); } catch {}
   const feeState = {
-    pcRoom: false,
-    topClass: false,
-    batchCoupon: 0, // 0, 10, 20, 30, 40, 50
-    rows: [{ id: rowSeq++, price: 0n, qty: 1, coupon: 0, maxDiscount: 0n }],
+    pcRoom: saved?.pcRoom === true,
+    topClass: saved?.topClass === true,
+    rows: [{ price: 0n, qty: 1, couponOn: false, coupon: 40 }], // 쿠폰은 쓸 때만 켠다. 켜면 강화 효율의 기본값과 같은 40%부터
   };
 
   function calcFee() {
@@ -105,21 +127,19 @@ export function mountToolsView(container, deps) {
 
     for (const r of feeState.rows) {
       const price = r.price > 0n ? r.price : 0n;
-      const qty = BigInt(Math.max(1, Math.min(100, r.qty || 1)));
+      const qty = BigInt(r.qty);
       const rowTotal = price * qty;
       const rowBase = (rowTotal * BASE_FEE_PCT) / 100n;
       const rowCommon = (rowBase * baseDiscPct) / 100n;
 
-      const cp = Math.max(0, Math.min(100, r.coupon || 0));
-      const effCp = BigInt(cp >= 1 ? Math.max(0, Math.min(cp, 100 - Number(baseDiscPct))) : 0);
-      let rowCoupon = (rowBase * effCp) / 100n;
-      const cap = r.maxDiscount > 0n ? r.maxDiscount * qty : 0n;
-      if (cap > 0n && rowCoupon > cap) rowCoupon = cap;
+      const effCp = r.couponOn ? Math.min(r.coupon, 100 - Number(baseDiscPct)) : 0;
+      const rowCoupon = (rowBase * BigInt(effCp)) / 100n;
 
       gross += rowTotal;
       baseFee += rowBase;
       commonDisc += rowCommon;
       couponDisc += rowCoupon;
+      r.net = rowTotal - rowBase + rowCommon + rowCoupon;
     }
     const finalFee = baseFee - commonDisc - couponDisc;
     const net = gross - finalFee;
@@ -127,149 +147,150 @@ export function mountToolsView(container, deps) {
     return { gross, baseFee, commonDisc, couponDisc, finalFee, net, effRatePct, baseDiscPct: Number(baseDiscPct) };
   }
 
-  const feeResultEl = el("div", { class: "fee-result" });
-  const feeRowsEl = el("div", { class: "fee-rows" });
-  const feeDiscountsEl = el("div", { class: "fee-discounts" });
+  // 결과: 받는 돈을 문장으로 한 번만. 수수료가 어떻게 빠졌는지는 '내역 보기'로 접어 둔다
+  const outWho = el("span", { class: "fee-name" });
+  const outVal = el("strong", { class: "fee-total" });
+  const outTail = el("span");
+  const outFee = el("span");
+  const outRows = el("div", { class: "fee-breakdown" });
+  const outEl = el("div", { class: "fee-out" },
+    outWho,
+    el("p", { class: "fee-say" }, outVal, outTail),
+    el("details", { class: "fee-detail" },
+      el("summary", {}, outFee, el("span", { class: "fee-detail-more" })),
+      outRows));
+
+  // 금액을 치기 시작하면 수량·할인·받는 돈을 펼친다. 금액을 지우고 다시 쳐도 접지는 않는다
+  function openFeeCard() {
+    const from = feeCard.offsetHeight;
+    feeCard.classList.remove("is-start");
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    feeCard.animate([{ height: `${from}px`, overflow: "clip" }, { height: `${feeCard.offsetHeight}px`, overflow: "clip" }], { duration: 350, easing: "cubic-bezier(.23, 1, .32, 1)" });
+  }
 
   function renderFeeResult() {
     const res = calcFee();
-    feeResultEl.replaceChildren(
-      el("div", { class: "fee-hero" },
-        el("div", { class: "fee-hero-top" },
-          el("span", { class: "k", text: "최종 수령 금액" }),
-          el("span", { class: "fee-rate-chip", text: `실질 수수료율 ${res.effRatePct.toFixed(1)}%` })),
-        el("strong", { class: "fee-hero-val", text: formatKoreanBp(res.net) }),
-        el("span", { class: "stat", text: formatCommaBp(res.net) })),
-      el("div", { class: "fee-breakdown" },
-        el("div", { class: "fee-b-row" }, el("span", { text: "판매 예정 합계" }), el("strong", { text: formatKoreanBp(res.gross) })),
-        el("div", { class: "fee-b-row" }, el("span", { text: "기본 수수료 (40%)" }), el("span", { class: "neg", text: res.baseFee > 0n ? `- ${formatKoreanBp(res.baseFee)}` : "0 BP" })),
-        el("div", { class: "fee-b-row" }, el("span", { text: `기본 할인 (${res.baseDiscPct}%)` }), el("span", { class: "pos", text: res.commonDisc > 0n ? `+ ${formatKoreanBp(res.commonDisc)}` : "0 BP" })),
-        el("div", { class: "fee-b-row" }, el("span", { text: "쿠폰 추가 할인" }), el("span", { class: "pos", text: res.couponDisc > 0n ? `+ ${formatKoreanBp(res.couponDisc)}` : "0 BP" })),
-        el("div", { class: "fee-b-row total" }, el("span", { text: "최종 수수료" }), el("strong", { class: "neg", text: res.finalFee > 0n ? `- ${formatKoreanBp(res.finalFee)}` : "0 BP" }))));
+    const rate = Number(res.effRatePct.toFixed(1));
+    feeState.rows.forEach((r) => r.paint(100 - res.baseDiscPct));
+    outVal.replaceChildren(...(res.gross > 0n ? bpNodes(el, res.net) : []));
+    outTail.textContent = res.gross > 0n ? " 받아요" : "최종 금액";
+    outEl.classList.toggle("is-empty", res.gross === 0n);
+    outFee.textContent = res.gross > 0n ? `수수료 ${formatKoreanBp(res.finalFee)} (${rate}%)` : `수수료율 ${rate}%`;
+    const line = (label, sign, bp, cls = "") => el("div", {}, el("span", { text: label }),
+      el("span", { class: bp > 0n ? cls : "", text: `${bp > 0n ? sign : ""}${formatKoreanBp(bp)}` }));
+    outRows.replaceChildren(
+      line("판매 금액", "", res.gross),
+      line("기본 수수료 (40%)", "- ", res.baseFee, "neg"),
+      line(`TOP CLASS·PC방 할인 (${res.baseDiscPct}%)`, "+ ", res.commonDisc, "pos"),
+      line("쿠폰 할인", "+ ", res.couponDisc, "pos"));
+    if (res.gross > 0n && feeCard.classList.contains("is-start")) openFeeCard();
   }
 
-  function renderFeeDiscounts() {
-    const mkToggle = (label, on, toggleFn) => {
-      const btn = el("button", { type: "button", class: on ? "fee-tog on" : "fee-tog", ariaPressed: String(on) },
-        el("span", { class: "fee-tog-t" }, el("strong", { text: label })),
-        el("span", { class: "fee-switch", ariaHidden: "true" }, el("i")));
-      btn.addEventListener("click", toggleFn);
-      return btn;
+  const lineName = (label, note) => el("span", { class: "fee-name" }, el("span", { text: label }), note);
+
+  // 줄 전체를 누르는 스위치. .note는 알릴 일이 있을 때만 쓰는 작은 글씨
+  const switchLine = (label, on, onToggle) => {
+    const note = el("small");
+    const btn = el("button", { type: "button", class: "fee-line fee-tog" },
+      lineName(label, note),
+      el("span", { class: "fee-switch", ariaHidden: "true" }, el("i")));
+    const paint = () => { btn.classList.toggle("on", on); btn.ariaPressed = String(on); };
+    btn.addEventListener("click", () => { on = !on; paint(); onToggle(on); renderFeeResult(); });
+    paint();
+    btn.note = note;
+    return btn;
+  };
+  const perks = [["TOP CLASS 20%", "topClass"], ["프리미엄 PC방 30%", "pcRoom"]].map(([label, key]) => {
+    const line = switchLine(label, feeState[key], (on) => {
+      feeState[key] = on;
+      try { localStorage.setItem(PERKS_KEY, JSON.stringify({ pcRoom: feeState.pcRoom, topClass: feeState.topClass })); } catch {}
+    });
+    line.prepend(el("span", { class: `fee-perk ${key}`, ariaHidden: "true" }));
+    return line;
+  });
+
+  // −/+로 바꾸고 직접 칠 수도 있는 숫자 줄 (수량·쿠폰). 친 값은 step에 맞춰 반올림한다
+  function stepField({ label, who, value, min, max, step, unit = "", over, onValue }) {
+    const input = el("input", { type: "text", inputMode: "numeric", class: "fee-sm-in", ariaLabel: `${who} ${label}` });
+    const note = el("small", { ariaLive: "polite" });
+    const mkBtn = (text, d, name) => {
+      const b = el("button", { type: "button", class: "tr-step", text, ariaLabel: `${who} ${label} ${name}` });
+      b.addEventListener("click", () => { set(value + d); onValue(value); });
+      return b;
     };
-
-    const couponPresets = el("div", { class: "rk-tiers fee-cp-presets" },
-      ...[0, 10, 20, 30, 40, 50].map((v) => {
-        const b = el("button", { type: "button", class: feeState.batchCoupon === v ? "on" : "", text: v === 0 ? "쿠폰 없음" : `${v}%` });
-        b.addEventListener("click", () => {
-          feeState.batchCoupon = v;
-          feeState.rows.forEach((r) => { r.coupon = v; });
-          renderFeeDiscounts();
-          renderFeeRows();
-          renderFeeResult();
-        });
-        return b;
-      }));
-
-    feeDiscountsEl.replaceChildren(
-      el("div", { class: "fee-tog-grid" },
-        mkToggle("프리미엄 PC방", feeState.pcRoom, () => {
-          feeState.pcRoom = !feeState.pcRoom;
-          renderFeeDiscounts();
-          renderFeeResult();
-        }),
-        mkToggle("TOP CLASS", feeState.topClass, () => {
-          feeState.topClass = !feeState.topClass;
-          renderFeeDiscounts();
-          renderFeeResult();
-        })),
-      el("div", { class: "fee-batch-wrap" },
-        el("span", { class: "stat", text: "일괄 쿠폰 적용" }),
-        couponPresets));
+    const minus = mkBtn("−", -step, "줄이기");
+    const plus = mkBtn("+", step, "늘리기");
+    const set = (n, typed) => {
+      const tooBig = n > max;
+      value = Math.max(min, Math.min(max, Math.round((n || 0) / step) * step));
+      if (!typed) input.value = value + unit;
+      else if (tooBig) input.value = String(max); // 그 밖에는 치는 중인 글자를 그대로 둔다
+      note.classList.toggle("bad", tooBig);
+      note.textContent = tooBig ? over : "";
+      minus.disabled = value <= min;
+      plus.disabled = value >= max;
+    };
+    let fresh = false; // 방금 들어온 칸: 치는 동안은 %를 떼고, 바로 새 값을 치게 전체를 고른다 (누르면 커서가 놓여 선택이 풀리므로 click에서 한 번 더)
+    input.addEventListener("focus", () => { fresh = true; input.value = String(value); input.select(); });
+    input.addEventListener("click", () => { if (fresh) input.select(); fresh = false; });
+    input.addEventListener("input", () => { set(parseInt(input.value.replace(/\D/g, ""), 10), true); onValue(value); });
+    input.addEventListener("blur", () => { input.value = value + unit; });
+    set(value);
+    return el("div", { class: "fee-line" }, lineName(label, note), el("div", { class: "fee-qty" }, minus, input, plus));
   }
 
-  function renderFeeRows() {
-    const cards = feeState.rows.map((r, idx) => {
-      const priceInput = el("input", {
-        type: "text",
-        class: "fee-price-in",
-        placeholder: "예: 1억 2000만 혹은 120000000",
-        value: r.price > 0n ? fmtPrice(r.price) : "",
-        ariaLabel: `선수 ${idx + 1} 판매 금액`,
-      });
-      const priceHint = el("span", { class: "stat fee-hint", text: r.price > 0n ? formatCommaBp(r.price) : "" });
+  const addBtn = el("button", { type: "button", class: "fee-add-btn", text: "+ 다른 선수도 함께 계산" });
+  addBtn.addEventListener("click", () => {
+    feeState.rows.push({ ...feeState.rows.at(-1), price: 0n, qty: 1 }); // 쿠폰은 바로 위 선수 것을 이어받는다
+    renderFee();
+    [...feePane.querySelectorAll(".fee-price-in")].at(-1).focus();
+  });
+  const feeCard = el("div", { class: "fee-card is-start" }); // is-start: 판매 금액 칸만 보인다
+  feePane.append(feeCard);
 
-      priceInput.addEventListener("input", () => {
-        r.price = parseKoreanBp(priceInput.value);
-        priceHint.textContent = r.price > 0n ? formatCommaBp(r.price) : "";
-        renderFeeResult();
+  // 금액 → 수량·할인 → 받는 돈 순서. 여러 명이면 선수별로 묶고 맨 아래에 합계를 둔다
+  function renderFee() {
+    const many = feeState.rows.length > 1;
+    const groups = feeState.rows.map((r, idx) => {
+      const who = `선수 ${idx + 1}`;
+      const price = moneyField(el, {
+        value: r.price, cls: "fee-price-in", ariaLabel: `${who} 판매 금액`,
+        onValue: (bp) => { r.price = bp ?? 0n; renderFeeResult(); },
       });
-      priceInput.addEventListener("blur", () => {
-        priceInput.value = r.price > 0n ? fmtPrice(r.price) : "";
+      const qty = stepField({
+        label: "수량", who, value: r.qty, min: 1, max: 100, step: 1, over: "100개까지만 계산할 수 있어요",
+        onValue: (n) => { r.qty = n; renderFeeResult(); },
       });
+      const couponRate = stepField({
+        label: "할인율", who: `${who} 쿠폰`, value: r.coupon, min: 0, max: 100, step: 5, unit: "%", over: "100%까지만 넣을 수 있어요",
+        onValue: (n) => { r.coupon = n; renderFeeResult(); },
+      });
+      couponRate.classList.add("is-sub");
+      const coupon = switchLine("쿠폰", r.couponOn, (on) => { r.couponOn = on; });
+      const netEl = el("span", { class: "fee-net" });
+      r.paint = (maxCoupon) => {
+        netEl.replaceChildren(...(r.price > 0n ? [...bpNodes(el, r.net), " 받아요"] : []));
+        couponRate.hidden = !r.couponOn;
+        coupon.note.textContent = r.couponOn && r.coupon > maxCoupon ? `다른 할인과 합쳐 100%까지라 ${maxCoupon}%만 적용돼요` : "";
+      };
+      const priceBox = el("label", { class: "fee-price" }, el("span", { class: "fee-name", text: "판매 금액" }), price.input, price.hint);
+      if (!many) return [priceBox, qty, coupon, couponRate];
 
-      const qtyIn = el("input", {
-        type: "number", min: 1, max: 100, class: "fee-sm-in", value: String(r.qty), ariaLabel: "수량",
-      });
-      qtyIn.addEventListener("input", () => {
-        r.qty = Math.max(1, Math.min(100, parseInt(qtyIn.value, 10) || 1));
-        renderFeeResult();
-      });
-
-      const cpIn = el("input", {
-        type: "number", min: 0, max: 100, class: "fee-sm-in", value: String(r.coupon), ariaLabel: "쿠폰 할인 %",
-      });
-      cpIn.addEventListener("input", () => {
-        r.coupon = Math.max(0, Math.min(100, parseInt(cpIn.value, 10) || 0));
-        renderFeeResult();
-      });
-
-      const capIn = el("input", {
-        type: "text", inputMode: "numeric", class: "fee-cap-in", placeholder: "무제한",
-        value: r.maxDiscount > 0n ? r.maxDiscount.toLocaleString() : "", ariaLabel: "최대 할인 한도 BP",
-      });
-      capIn.addEventListener("input", () => {
-        r.maxDiscount = parseKoreanBp(capIn.value);
-        renderFeeResult();
-      });
-
-      const delBtn = el("button", {
-        type: "button", class: "fee-del", text: "✕", ariaLabel: "항목 삭제", disabled: feeState.rows.length <= 1,
-      });
+      const delBtn = el("button", { type: "button", class: "fee-del", text: "✕", ariaLabel: `${who} 삭제` });
       delBtn.addEventListener("click", () => {
-        if (feeState.rows.length <= 1) return;
         feeState.rows.splice(idx, 1);
-        renderFeeRows();
-        renderFeeResult();
+        renderFee();
+        addBtn.focus({ preventScroll: true });
       });
-
-      return el("div", { class: "fee-row" },
-        el("div", { class: "fee-row-top" },
-          el("span", { class: "fee-idx", text: `판매 항목 ${idx + 1}` }),
-          delBtn),
-        el("div", { class: "fee-price-box" }, priceInput, priceHint),
-        el("div", { class: "fee-row-opts" },
-          el("label", {}, el("span", { text: "수량" }), qtyIn),
-          el("label", {}, el("span", { text: "쿠폰(%)" }), cpIn),
-          el("label", { class: "wide" }, el("span", { text: "최대 할인 한도(BP)" }), capIn)));
+      return [el("div", { class: "fee-group", role: "group", ariaLabel: who },
+        el("div", { class: "fee-group-top" }, el("strong", { text: who }), netEl, delBtn),
+        priceBox, qty, coupon, couponRate)];
     });
-
-    const addBtn = el("button", { type: "button", class: "fee-add-btn", text: "+ 판매 선수 추가" });
-    addBtn.addEventListener("click", () => {
-      feeState.rows.push({ id: rowSeq++, price: 0n, qty: 1, coupon: feeState.batchCoupon, maxDiscount: 0n });
-      renderFeeRows();
-      renderFeeResult();
-    });
-
-    feeRowsEl.replaceChildren(...cards, addBtn);
+    outWho.textContent = many ? `${feeState.rows.length}명 합계` : "";
+    feeCard.replaceChildren(...groups.flat(), el("div", { class: "fee-perks" }, ...perks), addBtn, outEl);
+    renderFeeResult();
   }
-
-  feePane.replaceChildren(
-        feeRowsEl,
-    feeDiscountsEl,
-    feeResultEl);
-  renderFeeRows();
-  renderFeeDiscounts();
-  renderFeeResult();
+  renderFee();
 
   // =========================================================================
   // 2. 집중훈련 (집훈) 계산기
@@ -293,7 +314,14 @@ export function mountToolsView(container, deps) {
   });
   const trDropdown = el("div", { class: "tr-dropdown", hidden: true });
   // 처음엔 선수를 미리 골라두지 않고, 점선 빈 칸에 안내만 띄운다
-  const trEmpty = () => el("div", { class: "tr-empty", text: "선수를 검색해 고르면 최적의 집중훈련을 계산해요." });
+  const trEmpty = () => el("div", { class: "tr-empty" },
+    el("p", { text: "선수를 고르면 오버롤을 올리는 집중훈련을 계산해요." }),
+    el("div", { class: "rk-tiers", role: "group", ariaLabel: "예시 선수" },
+      ...["굴리트", "음바페", "호날두", "반다이크"].map((name) => {
+        const b = el("button", { type: "button", text: name });
+        b.addEventListener("click", () => { trSearchIn.value = name; runCardSearch(name); });
+        return b;
+      })));
   const trWorkWrap = el("div", { class: "tr-work" }, trEmpty());
 
   trainPane.replaceChildren(
@@ -324,49 +352,22 @@ export function mountToolsView(container, deps) {
     return { weights, baseBonus, baseOvr, curOvr, baseWeighted, trainedWeighted, used, maxPts, pointsToNext };
   }
 
+  // 다음 오버롤까지 가장 적게 훈련하는 방법: 비중이 큰 능력치부터 채운다. 남은 횟수로 못 올리면 null
+  function planNextOvr(calc) {
+    const cands = Object.entries(calc.weights)
+      .flatMap(([stat, w]) => Array.from({ length: Math.max(0, 2 - (trState.deltas[stat] || 0)) }, () => ({ stat, w })))
+      .sort((a, b) => b.w - a.w)
+      .slice(0, calc.maxPts - calc.used);
+    let gained = 0;
+    const last = cands.findIndex((c) => (gained += c.w) >= calc.pointsToNext);
+    return last < 0 ? null : cands.slice(0, last + 1).map((c) => c.stat);
+  }
+
   function applyOvrPlusOne() {
-    const calc = computeOvrState();
-    if (!calc) return;
-    const need = calc.pointsToNext;
-    const remBudget = calc.maxPts - calc.used;
-    if (remBudget <= 0) return;
-
-    // Candidate single-point increments (+1 or +2 weighted contribution) from remaining room on weighted stats
-    const cands = [];
-    for (const [stat, w] of Object.entries(calc.weights)) {
-      const curD = trState.deltas[stat] || 0;
-      for (let step = curD; step < 2; step++) cands.push({ stat, w });
-    }
-    cands.sort((a, b) => b.w - a.w);
-    if (cands.slice(0, remBudget).reduce((s, x) => s + x.w, 0) < need) return; // cannot reach next OVR
-
-    // Bounded search for minimum points `k` in 1..remBudget reaching >= need
-    for (let targetK = 1; targetK <= remBudget; targetK++) {
-      let bestPick = null;
-      const dfs = (idx, leftK, gained, picked) => {
-        if (bestPick) return;
-        if (leftK === 0) {
-          if (gained >= need) bestPick = [...picked];
-          return;
-        }
-        if (idx >= cands.length || cands.length - idx < leftK) return;
-        // upper bound pruning
-        let ub = gained;
-        for (let i = 0; i < leftK; i++) ub += cands[idx + i].w;
-        if (ub < need) return;
-
-        picked.push(cands[idx].stat);
-        dfs(idx + 1, leftK - 1, gained + cands[idx].w, picked);
-        picked.pop();
-        if (!bestPick) dfs(idx + 1, leftK, gained, picked);
-      };
-      dfs(0, targetK, 0, []);
-      if (bestPick) {
-        for (const s of bestPick) trState.deltas[s] = (trState.deltas[s] || 0) + 1;
-        renderTrainingBody();
-        return;
-      }
-    }
+    const plan = planNextOvr(computeOvrState());
+    if (!plan) return;
+    for (const s of plan) trState.deltas[s] = (trState.deltas[s] || 0) + 1;
+    renderTrainingBody();
   }
 
   function applyMaxOvr() {
@@ -469,25 +470,26 @@ export function mountToolsView(container, deps) {
 
     const controls = el("div", { class: "tr-controls" }, gradeBar, posSel, tcSel); // 적응은 기본(+5)으로 고정
 
+    const plan = planNextOvr(calc);
+    const times = {};
+    for (const s of plan || []) times[s] = (times[s] || 0) + 1;
+    const stats = Object.keys(times);
+    const how = stats.length > 2 ? `능력치 ${stats.length}개에 ${plan.length}번` : stats.map((s) => `${s} ${times[s]}번`).join(" · ");
     const statusBar = el("div", { class: "tr-status" },
       el("div", { class: "tr-status-row" },
-        el("span", {}, el("strong", { text: `${calc.curOvr + 1}` }), ` 상승까지 `, el("strong", { text: `${calc.pointsToNext}` }), " 포인트"),
-        el("span", { class: "stat", text: `집훈 사용 ${calc.used} / ${calc.maxPts}` })),
+        plan
+          ? el("span", {}, el("strong", { text: how }), " 훈련하면 ", el("strong", { text: `${calc.curOvr + 1}` }), "까지 올라요")
+          : el("span", { text: calc.used >= calc.maxPts ? "집중훈련을 모두 썼어요" : `남은 훈련으로는 ${calc.curOvr + 1}까지 올릴 수 없어요` }),
+        el("span", { class: "stat", text: `집중훈련 ${calc.used} / ${calc.maxPts}번 사용` })),
       el("div", { class: "tr-progress" }, el("span", { style: `width:${progressPct}%` })));
 
     const remBudget = calc.maxPts - calc.used;
-    const remWeightedCap = Object.entries(calc.weights)
-      .flatMap(([stat, w]) => Array.from({ length: Math.max(0, 2 - (trState.deltas[stat] || 0)) }, () => w))
-      .sort((a, b) => b - a)
-      .slice(0, remBudget)
-      .reduce((s, w) => s + w, 0);
-    const canReachNext = remBudget > 0 && remWeightedCap >= calc.pointsToNext;
     const nextBtn = el("button", {
       type: "button",
       class: "tr-act-btn primary",
       text: "오버롤 +1 추천",
-      disabled: !canReachNext,
-      title: canReachNext ? "최소 포인트로 다음 OVR 달성" : "남은 포인트로 다음 OVR에 도달할 수 없어요",
+      disabled: !plan,
+      title: plan ? "가장 적은 훈련으로 오버롤을 1 올려요" : "남은 훈련으로는 더 올릴 수 없어요",
     });
     nextBtn.addEventListener("click", applyOvrPlusOne);
     const maxBtn = el("button", { type: "button", class: "tr-act-btn", text: "오버롤 최대" });
@@ -524,7 +526,8 @@ export function mountToolsView(container, deps) {
     const mainTable = el("div", { class: "tr-stat-table" },
       ...weightedEntries.map(([s, w]) => mkStatRow(s, w)));
 
-    const otherDetails = el("details", { class: "tr-other-details" },
+    const otherOpen = !!trWorkWrap.querySelector(".tr-other-details")?.open; // 다시 그려도 펼친 채로 둔다
+    const otherDetails = el("details", { class: "tr-other-details", open: otherOpen },
       el("summary", { text: `기타 능력치 (${otherStats.length}개 · 오버롤 가중치 없음)` }),
       el("div", { class: "tr-stat-table" }, ...otherStats.map((s) => mkStatRow(s, 0))));
 
@@ -598,6 +601,7 @@ export function mountToolsView(container, deps) {
     tabSeg.set(activeTab);
     feePane.hidden = activeTab !== "fee";
     trainPane.hidden = activeTab !== "training";
+    deps.setRoute({ tab: activeTab === "training" ? "training" : "" }, { replace: true });
   }
 
   setTab("fee");
@@ -607,5 +611,6 @@ export function mountToolsView(container, deps) {
       recordFeature(activeTab);
     },
     setTab,
+    applyRoute(q) { setTab(q.get("tab") === "training" ? "training" : "fee"); },
   };
 }

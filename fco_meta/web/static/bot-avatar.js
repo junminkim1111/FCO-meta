@@ -5,7 +5,7 @@ import { Sim, restPose, draw, LIGHT_DEFAULTS, OVERSCAN, RISE, hurry, takeMissed,
 
 const SLEEP_MS = 60000; // 1분 동안 아무 입력이 없으면 존다
 const still = () => !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-const lite = () => { try { return localStorage.getItem("fclm-lite") === "1"; } catch { return false; } };
+const lite = () => document.documentElement.hasAttribute("data-lite");
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const warmed = new Set();
 

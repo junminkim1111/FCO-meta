@@ -2,7 +2,7 @@
 <html lang="ko" class="loading"><!-- 첫 데이터·글꼴·아바타가 준비되면 web-ui.js가 loading을 떼고 한 번에 보인다 -->
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>FCLM | FC Online 랭커 데이터 기반 AI</title>
 <link rel="icon" type="image/png" sizes="144x144" href="/static/favicon-144.png">
 <link rel="icon" type="image/png" href="/static/favicon.png?v=2">
@@ -39,6 +39,8 @@
 <link rel="stylesheet" href="/static/light-theme.css">
 </head>
 <body>
+<a class="skip-link" href="#page">본문으로 건너뛰기</a>
+<a class="skip-link" href="#msg">챗봇 입력칸으로 건너뛰기</a>
 <!-- 구 메뉴(goo-menu.js): 가까운 방울끼리 녹아 붙게 하는 필터 -->
 <svg width="0" height="0" style="position: absolute" aria-hidden="true">
   <filter id="goo-filter" x="-50%" y="-50%" width="200%" height="200%">
@@ -48,7 +50,7 @@
   </filter>
 </svg>
 <div id="sidebar-root"></div>
-<main>
+<main id="page" tabindex="-1">
   <div class="col">
   <header>
     <div>
@@ -105,6 +107,14 @@
   <section id="squad-panel" aria-live="polite" hidden></section>
   <section id="comparison-panel" aria-labelledby="comparison-title" aria-live="polite" hidden></section>
   </div>
+  <script>
+    // 첫 그림부터 주소에 맞는 화면을 둔다 (web-ui.js가 올 때까지 홈을 보이면 그때 칸 순서가 바뀌며 화면이 밀린다)
+    (() => {
+      const view = document.querySelector(`.nav-view[data-view="${location.pathname.replace(/\/+$/, "").slice(1)}"]`);
+      document.body.dataset.nav = view ? view.dataset.view : "home";
+      if (view) { view.hidden = false; document.querySelectorAll("[data-home-el]").forEach((n) => (n.hidden = true)); }
+    })();
+  </script>
 
   <div class="side">
   <div id="split" role="separator" aria-orientation="vertical" aria-label="채팅창 폭 조절" tabindex="0" aria-valuemin="0" aria-valuemax="50" aria-valuenow="45"></div>
@@ -114,7 +124,7 @@
   </div>
   <section id="chat" aria-labelledby="chat-title">
     <div id="chat-sess-bar" class="chat-sess-bar" hidden>
-      <button type="button" id="sess-list-btn" class="chat-sess-btn" aria-label="세션 목록" aria-expanded="false" aria-controls="chat-sess-drawer" title="세션 목록">
+      <button type="button" id="sess-list-btn" class="chat-sess-btn" aria-label="대화 목록" aria-expanded="false" aria-controls="chat-sess-drawer" title="대화 목록">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/></svg>
       </button>
     </div>
@@ -133,7 +143,7 @@
     <div id="log" aria-live="polite"></div>
     <dialog id="model-dialog" aria-labelledby="model-title"><form method="dialog"><h3 id="model-title">답할 모델</h3>
       <fieldset id="model-opts" aria-labelledby="model-title"></fieldset>
-      <div class="row"><button type="button" id="model-cancel">취소</button><button value="yes" class="yes">적용</button></div></form></dialog>
+      <div class="row"><button type="button" id="model-cancel">닫기</button><button value="yes" class="yes">적용</button></div></form></dialog>
     <dialog id="login-dialog" aria-labelledby="login-title"><form method="dialog">
       <div class="login-art" aria-hidden="true">
         <canvas id="login-dither"></canvas>
@@ -217,26 +227,26 @@
     </form>
     <div id="chat-sess-layer" class="chat-sess-layer" hidden>
       <div id="chat-sess-scrim" class="chat-sess-scrim"></div>
-      <aside id="chat-sess-drawer" class="chat-sess-drawer" aria-label="세션 목록" inert>
+      <aside id="chat-sess-drawer" class="chat-sess-drawer" aria-label="대화 목록" inert>
         <div class="csd-head">
           <div class="csd-head-left">
-            <strong>세션 목록</strong>
+            <strong>대화 목록</strong>
             <span id="sess-total-count" class="csd-count">0</span>
           </div>
           <div class="csd-head-right">
             <button type="button" id="sess-drawer-new" class="csd-new">
               <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-              <span>새 세션</span>
+              <span>새 대화</span>
             </button>
-            <button type="button" id="sess-bulk-btn" class="chat-sess-btn is-sm csd-bulk-btn" aria-label="세션 선택 삭제" aria-pressed="false" title="세션 선택 삭제">
+            <button type="button" id="sess-bulk-btn" class="chat-sess-btn is-sm csd-bulk-btn" aria-label="대화 선택 삭제" aria-pressed="false" title="대화 선택 삭제">
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 7h13l-.81 10.97c-.13 1.77-.95 2.53-2.73 2.53H9.04c-1.78 0-2.6-.76-2.73-2.53L5.5 7Z"/><path d="M3.5 7h17"/><path d="M9 7V5.05c0-.91.39-1.3 1.3-1.3h3.4c.91 0 1.3.39 1.3 1.3V7"/><path d="M10 11v5.5M14 11v5.5"/></svg>
             </button>
-            <button type="button" id="sess-close-btn" class="chat-sess-btn is-sm" aria-label="세션 목록 닫기">✕</button>
+            <button type="button" id="sess-close-btn" class="chat-sess-btn is-sm" aria-label="대화 목록 닫기">✕</button>
           </div>
         </div>
         <div class="csd-search-wrap">
           <svg class="csd-search-ic" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-          <input type="search" id="sess-search" class="csd-search" placeholder="세션 검색…" aria-label="세션 검색" autocomplete="off">
+          <input type="search" id="sess-search" class="csd-search" placeholder="대화 검색…" aria-label="대화 검색" autocomplete="off">
           <button type="button" id="sess-search-clear" class="csd-search-clear" aria-label="검색어 지우기" hidden>✕</button>
         </div>
         <div id="chat-sess-list" class="csd-list"></div>
@@ -247,10 +257,10 @@
       </aside>
       <div id="sess-confirm" class="csd-confirm" hidden>
         <div class="csd-confirm-box" role="alertdialog" aria-modal="true" aria-labelledby="sess-confirm-title" aria-describedby="sess-confirm-desc">
-          <strong id="sess-confirm-title" class="csd-confirm-title">세션을 삭제할까요?</strong>
+          <strong id="sess-confirm-title" class="csd-confirm-title">대화를 삭제할까요?</strong>
           <p id="sess-confirm-desc" class="csd-confirm-desc"></p>
           <div class="csd-confirm-row">
-            <button type="button" id="sess-confirm-no" class="csd-confirm-no">취소</button>
+            <button type="button" id="sess-confirm-no" class="csd-confirm-no">닫기</button>
             <button type="button" id="sess-confirm-yes" class="csd-confirm-yes">삭제</button>
           </div>
         </div>
@@ -262,7 +272,8 @@
 <div id="chat-drop-hint" class="chat-drop-hint" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></div>
 <!-- 넥슨 Open API 이용 조건: 서비스에 'Data based on NEXON Open API'를 명시 -->
 <footer class="foot"><div data-nosnippet><!-- 검색 결과 설명에 이 안내문이 뽑히지 않게 -->
-  <p>© 2026 FCLM. All rights reserved.</p>
+  <button type="button" id="foot-lite" class="foot-lite" role="switch" aria-checked="false">경량 모드 OFF</button>
+  <p>© FCLM. All rights reserved.</p>
   <p>FCLM은 FC Online 유저를 위한 비공식 랭커 데이터 통계 서비스입니다.<br>
     FC Online 관련 데이터는 NEXON Open API(Data based on NEXON Open API)와 FC온라인 데이터센터의 공개 정보를 기반으로 제공됩니다.<br>
     FCLM은 NEXON 및 EA SPORTS와 공식적으로 관련이 없습니다.<br>

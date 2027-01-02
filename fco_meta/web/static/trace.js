@@ -206,7 +206,7 @@ export function traceBox() {
       for (const step of steps) if (step.status === "running") {
         const value = outcome === "done" && !step.name ? "done" : outcome === "cancelled" ? "stopped" : "error";
         status(step, value);
-        if (value !== "done") log(step, (step.detail.textContent ? "\n" : "") + (value === "stopped" ? "답변을 중지했습니다." : "처리 중 오류가 발생했습니다."), true);
+        if (value !== "done") log(step, (step.detail.textContent ? "\n" : "") + (value === "stopped" ? "답변을 멈췄어요." : "처리하다가 문제가 생겼어요."), true);
       }
       const elapsed = ((performance.now() - started) / 1000).toFixed(1);
       header.textContent = outcome === "done" ? `${elapsed}초 동안 작업 · ${steps.length}단계` : `${outcome === "cancelled" ? "작업 중지" : "작업 오류"} · ${steps.length}단계`;

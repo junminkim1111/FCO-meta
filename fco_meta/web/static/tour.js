@@ -3,7 +3,7 @@
 import { botAvatar } from "/static/bot-avatar.js";
 import { stepProgress } from "/static/step-progress.js";
 
-const narrow = matchMedia("(max-width: 860px)"); // 사이드바 대신 위쪽 메뉴가 나오는 폭 (web-ui.js NARROW와 같음)
+const narrow = matchMedia("(max-width: 860px)"); // 사이드바 대신 아래쪽 메뉴가 나오는 폭 (web-ui.js NARROW와 같음)
 const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const $ = (id) => document.getElementById(id);
 
@@ -340,18 +340,19 @@ export function startTour(deps, from = 0) {
   function frame(now) {
     raf = requestAnimationFrame(frame);
     const first = !last, s = STEPS[at], W = guide.offsetWidth, H = guide.offsetHeight, vw = innerWidth, vh = innerHeight;
-    const top = bar.getBoundingClientRect().bottom + 12, bottom = narrow.matches ? vh - H - 24 : vh - 8;
+    const top = bar.getBoundingClientRect().bottom + 12, navH = narrow.matches ? $("mobile-nav").offsetHeight : 0, bottom = narrow.matches ? vh - navH - H - 24 : vh - 8;
     const what = spot || s.at, found = what && rectOf(what), r = found || (s.at ? rectOf(`#view-${s.view}`) : { l: vw / 2, t: vh / 2, r: vw / 2, b: vh / 2 }); // 아직 불러오는 중이면 그 화면 전체를 비춘다
     if (!r) return;
-    if (found && !seen) {
+    const low = navH && found && r.t >= vh - navH - 1; // 휴대폰의 아래쪽 메뉴: 화면에 고정돼 있어 스크롤하지 않고, 아바타보다 아래를 비춘다
+    if (found && !seen && !low) {
       const tall = narrow.matches || (s.set === "squad" && !wide()), down = tall || (s.scroll && !spot); // PC는 scroll 칸 말고는 모두 첫 화면 안에 있다
       if (!down || tall || r.t < top || r.b > vh) scrollTo({ top: down ? r.t + scrollY - top - 8 : 0, behavior: reduce ? "instant" : "smooth" });
-    } else if (found && scrollY !== lastY) { cur.t += r.t - seen.t; cur.b += r.t - seen.t; } // 스크롤은 늦지 않게 바로 따라간다
+    } else if (found && !low && scrollY !== lastY) { cur.t += r.t - seen.t; cur.b += r.t - seen.t; } // 스크롤은 늦지 않게 바로 따라간다
     seen = found; lastY = scrollY;
 
     const k = reduce ? 1 : 1 - Math.exp(-Math.min((now - last) / 1000, .05) * 12); last = now;
     const pad = Math.min(r.r - r.l, r.b - r.t) > 250 ? 0 : 6; // 큰 칸은 딱 맞게 (둘레가 남으면 테두리처럼 보인다)
-    const to = !s.at ? r : { l: Math.max(4, r.l - pad), t: clamp(r.t - pad, 4, bottom - 40), r: Math.min(vw - 4, r.r + pad), b: clamp(r.b + pad, 44, bottom) };
+    const to = !s.at || low ? r : { l: Math.max(4, r.l - pad), t: clamp(r.t - pad, 4, bottom - 40), r: Math.min(vw - 4, r.r + pad), b: clamp(r.b + pad, 44, bottom) };
     for (const e in cur) cur[e] += (to[e] - cur[e]) * k;
     Object.assign(hole.style, { left: `${cur.l}px`, top: `${cur.t}px`, width: `${Math.max(0, cur.r - cur.l)}px`, height: `${Math.max(0, cur.b - cur.t)}px` });
 
@@ -360,7 +361,7 @@ export function startTour(deps, from = 0) {
     const by = !narrow.matches && s.by && rectOf(s.by)?.l - W - 12, beside = by > 8; // by: 그 칸의 왼쪽 아래에 선다 (칸 속의 입력칸을 가리지 않게)
     const right = vw - to.r >= W + 32, left = !right && to.l >= W + 32;
     const x = !s.at ? (vw - W) / 2 : narrow.matches ? 12 : beside ? by : right ? to.r + 20 : left ? to.l - 20 - W : vw - W - 24;
-    const y = !s.at ? (vh - H) / 2 : narrow.matches || beside || !(right || left) ? vh - H - 12 : clamp((to.t + to.b - H) / 2, top, vh - H - 12);
+    const y = !s.at ? (vh - H) / 2 : narrow.matches || beside || !(right || left) ? vh - navH - H - 12 : clamp((to.t + to.b - H) / 2, top, vh - H - 12);
     shape(!s.at ? "hello" : (left || beside) && !narrow.matches ? "flip" : "");
     if (first) { pos.x = x; pos.y = y; }
     pos.x += (x - pos.x) * k; pos.y += (y - pos.y) * k;

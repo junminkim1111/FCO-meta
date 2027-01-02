@@ -1,5 +1,6 @@
 // Always-visible floating spring sidebar rail with fast hover expand + optional auto-hide toggle, plus synced mobile bar.
 // Inspired by DesignBookmark "Sidebar Collapse" (W: 260/24, X: 260/24, Y: 380/28, H: 320/26, staggered labels 300/26).
+import { isLite, liteSource, setLiteMode } from "/static/lite-mode.js";
 
 const step = (s, dt) => {
   const a = -s.k * (s.x - s.t) - s.c * s.v;
@@ -25,7 +26,6 @@ const ICONS = {
 };
 
 const HIDE_KEY = "fclm-sb-autohide";
-const LITE_KEY = "fclm-lite"; // 경량 모드: 눈 같은 상시 애니메이션을 끈다 (web-ui.js가 "fclm-lite" 이벤트를 듣는다)
 
 const svgIcon = (pathMarkup) => {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -52,6 +52,7 @@ export function mountSidebar({
   ],
   value = items[0].id,
   onChange,
+  liteToggle, // 꼬리말의 경량 모드 스위치 (좁은 화면은 사이드바 설정이 없다)
   onAccount, // 계정 버튼 (로그인이 켜졌을 때 setAccount(이름)으로 보인다)
 } = {}) {
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
@@ -160,21 +161,24 @@ export function mountSidebar({
   track.className = "sb-sw__track";
   track.append(knob);
   liteBtn.append(liteIcon, liteLabel, track);
-  let lite = false;
-  try { lite = localStorage.getItem(LITE_KEY) === "1"; } catch {}
   const syncLite = () => {
-    liteBtn.setAttribute("aria-checked", String(lite));
-    liteLabel.textContent = lite ? "경량 모드 ON" : "경량 모드 OFF";
-    liteIcon.innerHTML = lite ? ICONS.lite : ICONS.full;
-    document.documentElement.toggleAttribute("data-lite", lite); // 흐림 끄기(web-ui.css)
+    const on = isLite();
+    const isAuto = on && liteSource() === "auto";
+    const text = on ? (isAuto ? "경량 모드 자동" : "경량 모드 ON") : "경량 모드 OFF";
+    const tip = isAuto ? "저사양 환경이 감지되어 자동으로 켜졌어요. 끄면 기본 화면으로 돌아가요." : "";
+    for (const b of [liteBtn, liteToggle]) {
+      if (!b) continue;
+      b.setAttribute("aria-checked", String(on));
+      if (tip) b.title = tip; else b.removeAttribute("title");
+    }
+    for (const t of [liteLabel, liteToggle]) if (t) t.textContent = text;
+    liteIcon.innerHTML = on ? ICONS.lite : ICONS.full;
   };
   syncLite();
-  liteBtn.addEventListener("click", (ev) => {
+  window.addEventListener("fclm-lite", syncLite);
+  for (const b of [liteBtn, liteToggle]) b?.addEventListener("click", (ev) => {
     ev.stopPropagation();
-    lite = !lite;
-    try { localStorage.setItem(LITE_KEY, lite ? "1" : "0"); } catch {}
-    syncLite();
-    window.dispatchEvent(new Event("fclm-lite"));
+    setLiteMode(!isLite(), { source: "manual" });
   });
   // 설정: 누르면 아래로 사이드바 숨기기·경량 모드 스위치가 펼쳐진다 (사이드바가 접히면 같이 닫힌다)
   const setBtn = document.createElement("button");
@@ -219,7 +223,7 @@ export function mountSidebar({
   wrap.append(hotzone, handle, aside);
   root.replaceChildren(wrap);
 
-  // Mobile sync tabs
+  // Mobile bottom bar (fixed, icon + label)
   let mobileBtns = [];
   if (mobileRoot) {
     mobileBtns = items.map((item) => {
@@ -227,7 +231,7 @@ export function mountSidebar({
       b.type = "button";
       b.className = "mnav-btn";
       b.dataset.id = item.id;
-      b.textContent = item.label;
+      b.append(svgIcon(ICONS[item.icon] || ICONS.home), Object.assign(document.createElement("span"), { textContent: item.label }));
       b.addEventListener("click", () => pick(item.id, { user: true }));
       return b;
     });

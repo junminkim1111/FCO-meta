@@ -25,19 +25,19 @@
   main section[id] { scroll-margin-top: 24px; }
   @media (max-width: 860px) { main section[id] { scroll-margin-top: 72px; } }
   @media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
-  .pv-meta { margin: 0 0 28px; color: var(--muted); font-size: 13.5px; }
+  .pv-meta { margin: 0 0 28px; color: var(--muted); font-size: 14px; }
   .pv-intro { margin: 0 0 24px; color: #c9c9d1; max-width: 780px; }
   .pv-summary h2 { font-size: 16px; margin: 0 0 10px; }
   .pv-summary ul { margin: 0; }
   .pv-summary li { font-size: 14px; }
   .pv-sec { padding-top: 28px; margin-top: 28px; border-top: 1px solid var(--line); max-width: 920px; }
-  .pv-sec h2 { font-size: 19px; margin: 0 0 12px; }
+  .pv-sec h2 { font-size: 20px; margin: 0 0 12px; }
   .pv-sec h3 { font-size: 15px; font-weight: 600; margin: 18px 0 8px; color: var(--text); }
-  .pv-sec p, .pv-sec li { color: #c9c9d1; font-size: 14.5px; line-height: 1.7; }
+  .pv-sec p, .pv-sec li { color: #c9c9d1; font-size: 15px; line-height: 1.7; }
   .pv-sec p strong, .pv-sec li strong { color: var(--text); }
   .pv-sec ul, .pv-sec ol { margin: 8px 0 12px; padding-left: 20px; }
   .pv-table-wrap { overflow-x: auto; margin: 12px 0 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
-  .pv-table-wrap table.g-table { margin: 0; min-width: 640px; font-size: 13.5px; line-height: 1.55; }
+  .pv-table-wrap table.g-table { margin: 0; min-width: 640px; font-size: 14px; line-height: 1.55; }
   .pv-table-wrap .g-table th, .pv-table-wrap .g-table td { padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
   .pv-table-wrap .g-table tr:last-child td { border-bottom: 0; }
   .pv-table-wrap .g-table th { background: var(--panel-strong); color: var(--text); font-weight: 600; white-space: nowrap; }
@@ -47,7 +47,7 @@
   .pv-contact-list { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 6px; }
   .pv-contact-list li { margin: 0; }
   .pv-agency-list a { color: var(--accent); }
-  .pv-badge { display: inline-block; padding: 1px 6px; border-radius: 6px; font-size: 11.5px; font-weight: 600;
+  .pv-badge { display: inline-block; padding: 1px 6px; border-radius: 6px; font-size: 12px; font-weight: 600;
               background: var(--panel-strong); border: 1px solid var(--line-strong); color: var(--text); vertical-align: 1px; margin-right: 4px; }
   :root[data-theme="light"] .pv-intro,
   :root[data-theme="light"] .pv-sec p,
@@ -289,7 +289,7 @@
     <p>1. 정보주체는 서비스에 대해 언제든지 개인정보 열람, 오류 정정, 삭제 및 <strong>회원 탈퇴</strong>, 처리정지 및 소셜 로그인 연동 해제를 요구할 수 있습니다.</p>
     <p>2. <strong>행사 방법</strong>:</p>
     <ul>
-      <li><strong>대화 세션 삭제</strong>: 로그인 후 메인 챗봇의 「세션 목록」에서 개별 세션을 직접 삭제할 수 있습니다.</li>
+      <li><strong>대화 세션 삭제</strong>: 로그인 후 메인 챗봇의 「대화 목록」에서 개별 대화를 직접 삭제할 수 있습니다.</li>
       <li><strong>기기 내 저장 정보 삭제</strong>: 계정 메뉴에서 「로그아웃」을 누르면 해당 기기의 로그인 토큰과 대화 사본이 즉시 삭제됩니다.</li>
       <li><strong>회원 탈퇴 및 열람·정정·삭제 요청</strong>: 계정 창 내 「회원 탈퇴」 안내에 따라 개인정보 보호책임자 이메일(<a href="mailto:fclmdev@gmail.com">fclmdev@gmail.com</a>)로 가입한 계정(이메일 또는 카카오 닉네임)과 함께 요청하시면 본인 확인 후 지체 없이(최대 10일 이내) 계정과 저장된 대화를 삭제하고 결과를 안내해 드립니다.</li>
       <li><strong>소셜 로그인 연동 해제</strong>: 카카오 또는 구글 계정 설정 페이지에서도 FCLM 앱 연결을 직접 해제할 수 있습니다.</li>
@@ -303,7 +303,7 @@
     <p>FCLM 자체 서버는 이용자 추적을 위한 자체 쿠키를 발급하지 않습니다. 대신 원활한 서비스 이용과 편의 기능 제공을 위해 이용자 브라우저의 <code>localStorage</code> 및 <code>sessionStorage</code>에 아래 정보를 저장하며, 이용자는 브라우저 설정에서 언제든지 삭제할 수 있습니다.</p>
     <ul>
       <li><strong>로그인·동기화</strong>: 소셜 로그인 인증 토큰 및 화면 표시용 프로필(<code>fclm-auth</code>), 대화 세션 로컬 사본(<code>fclm-sessions-*</code>) — 로그아웃 시 즉시 삭제</li>
-      <li><strong>스쿼드메이커·UI 설정</strong>: 작성 중인 스쿼드·로컬 보관함·관심 선수·가격 표시 여부(<code>fclm-squad-maker-*</code>, <code>sm-*</code>), 사이드바 자동 숨김·경량 모드·가이드 안내 확인 여부(<code>fclm-sb-autohide</code>, <code>fclm-lite</code>, <code>fclm-guide-*</code>, <code>fclm-sm-*</code>) — 서버로 전송되지 않고 이용자 기기에만 저장</li>
+      <li><strong>스쿼드메이커·UI 설정</strong>: 작성 중인 스쿼드·로컬 보관함·관심 선수·가격 표시 여부(<code>fclm-squad-maker-*</code>, <code>sm-*</code>), 사이드바 자동 숨김·경량 모드·가이드 안내 확인 여부·수수료 계산기 할인 설정(<code>fclm-sb-autohide</code>, <code>fclm-lite</code>, <code>fclm-guide-*</code>, <code>fclm-sm-*</code>, <code>fclm-fee-perks</code>) — 서버로 전송되지 않고 이용자 기기에만 저장</li>
       <li><strong>임시 세션 통계(<code>sessionStorage</code>)</strong>: 브라우저 탭 내 기능 이용 흐름 집계용 임의 난수 ID(<code>fclm-usage-visit</code>, 개인 식별 정보 없음, 탭 종료 또는 30분 경과 시 초기화)</li>
     </ul>
     <h3>2. Google 애드센스(AdSense) 쿠키 및 맞춤형 광고(행태정보) 안내</h3>

@@ -95,9 +95,10 @@ function program(gl) {
 // WebGL2가 없으면 host에 .no-gl을 붙인다 (CSS 빛으로 대신).
 // still: 움직이지 않는 홀로그램 한 장만 그린다
 export function holoStage(still = false) {
-  const reduce = still || matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const lite = document.documentElement.hasAttribute("data-lite");
+  const reduce = still || lite || matchMedia("(prefers-reduced-motion: reduce)").matches;
   const view = document.createElement("canvas");
-  const gl = view.getContext("webgl2", { alpha: true, premultipliedAlpha: true, antialias: false });
+  const gl = lite ? null : view.getContext("webgl2", { alpha: true, premultipliedAlpha: true, antialias: false });
   const prog = gl && program(gl), u = {};
   if (prog) {
     gl.useProgram(prog);

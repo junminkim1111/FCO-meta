@@ -938,7 +938,7 @@ def _load_shop_sources(
             "event_currencies": [],
             "raw_currencies": {},
             "lookup_spec": lambda item_id=None, item_name=None: (f"missing:{item_id or item_name}", None),
-            "note": "넥슨 웹상점(shop.fconline.nexon.com) 상품·확률 데이터 동기화가 필요합니다.",
+            "note": "상점 상품과 확률을 아직 불러오지 못했어요. 잠시 뒤에 다시 와 주세요.",
         }
 
     catalog = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
@@ -1024,7 +1024,7 @@ def _load_shop_sources(
         "raw_currencies": raw_currencies,
         "lookup_spec": lookup_spec,
         "pack_art": {**(catalog.get("pack_art") or {}), **{n: u for sp in special_shops for n, u in (sp.get("pack_art") or {}).items()}},
-        "note": None if (raw_products or special_shops) else "등록된 상점 상품 데이터가 아직 없어요.",
+        "note": None if (raw_products or special_shops) else "상점 상품을 아직 불러오지 못했어요. 잠시 뒤에 다시 와 주세요.",
     }
 
 
@@ -1568,7 +1568,7 @@ def query_shop_efficiency(
     search_q = q.strip().lower() if q and q.strip() else None
     note = None
     if not rows and category == "special":
-        note = "웹상점에는 FC·마일리지 상품만 게시됩니다. 인게임 스페셜 상점 상품은 data/shop_probabilities.json에 추가할 수 있어요."
+        note = "지금 열린 스페셜 상점이 없어요. 새로 열리면 여기에서 볼 수 있어요."
     elif not rows and search_q:
         note = f"'{q.strip()}'에 해당하는 상품이 없어요."
 
@@ -1876,7 +1876,7 @@ def recommend_shop_packages(
             "bottom10_eff": 0.0,
             "picks": [],
             "alternatives": [],
-            "note": meta.get("note") or "확률과 시세가 확인된 계산 가능 상품이 아직 없어요.",
+            "note": meta.get("note") or "확률과 시세를 모두 아는 상품이 아직 없어서 추천할 수 없어요.",
         }
 
     def _run_style(st: str) -> tuple[dict[str, int], dict[str, Any], bool]:
@@ -1896,14 +1896,14 @@ def recommend_shop_packages(
             (int(row["price"]) for row, _ in all_calculable if float(row.get("expected_eff") or 0) >= best_eff * 0.1),
             default=min(int(row["price"]) for row, _ in all_calculable),
         )
-        note = f"현재 예산({budget_i:,} {currency})으로 살 수 있는 상품이 없어요. 주력 효율 상품은 최소 {min_main:,} {currency}부터예요."
+        note = f"현재 예산({budget_i:,} {currency})으로 살 수 있는 상품이 없어요. 효율이 좋은 상품은 {min_main:,} {currency}부터 있어요."
     elif used_fallback:
         best_eff = max(float(row.get("expected_eff") or 0) for row, _ in all_calculable)
         min_main = min(
             (int(row["price"]) for row, _ in all_calculable if float(row.get("expected_eff") or 0) >= best_eff * 0.1),
             default=min(int(row["price"]) for row, _ in all_calculable),
         )
-        note = f"주력 효율 상품(최소 {min_main:,} {currency})보다 예산이 작아 소액 상품으로 조합했어요."
+        note = f"효율이 좋은 상품은 {min_main:,} {currency}부터라, 예산에 맞는 작은 상품으로 조합했어요."
 
     alternatives: list[dict[str, Any]] = []
     if primary_bundle["picks"]:
@@ -2392,7 +2392,7 @@ def query_shop_item_detail(
             qty_clean = _clean_qty(qty_f)
             if o.get("non_bp"):
                 hit = _lookup_event_currency(o.get("name") or o.get("item_name"), event_currencies)
-                label = str(o.get("name") or o.get("item_name") or (hit[0] if hit else "비BP 아이템")).strip()
+                label = str(o.get("name") or o.get("item_name") or (hit[0] if hit else "BP 아닌 아이템")).strip()
                 if hit is not None:
                     _, bp_val, note = hit
                     raw_box.append((
@@ -2544,7 +2544,7 @@ def query_shop_item_detail(
                 })
             elif comp.get("non_bp"):
                 hit = _lookup_event_currency(comp.get("name") or comp.get("item_name"), event_currencies)
-                label = str(comp.get("name") or comp.get("item_name") or (hit[0] if hit else "비BP 아이템")).strip()
+                label = str(comp.get("name") or comp.get("item_name") or (hit[0] if hit else "BP 아닌 아이템")).strip()
                 if hit is not None:
                     _, bp_val, note = hit
                     tot_bp = round(bp_val * max(0.0, qty_f))

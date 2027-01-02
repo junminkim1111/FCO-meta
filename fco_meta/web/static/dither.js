@@ -78,8 +78,8 @@ export function mountDither(canvas, { color = [0.3, 0.55, 0.38], pixel = 3 } = {
     mouse[1] = 1 - (e.clientY - r.top) / r.height;
   };
   const onLeave = () => { mouse[0] = mouse[1] = -9; };
-  canvas.parentElement.addEventListener("pointermove", onMove);
-  canvas.parentElement.addEventListener("pointerleave", onLeave);
+  const isLite = () => document.documentElement.hasAttribute("data-lite");
+  const lite = isLite();
 
   const t0 = performance.now();
   const draw = () => {
@@ -91,12 +91,26 @@ export function mountDither(canvas, { color = [0.3, 0.55, 0.38], pixel = 3 } = {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   };
   let raf = 0;
-  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const loop = () => { draw(); if (!still) raf = requestAnimationFrame(loop); };
-  if (still) canvas.parentElement.addEventListener("pointermove", draw);
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches || lite;
+  const loop = () => { draw(); if (!still && !isLite()) raf = requestAnimationFrame(loop); };
+  const onLite = () => {
+    if (!isLite()) return;
+    cancelAnimationFrame(raf);
+    raf = 0;
+    canvas.parentElement.removeEventListener("pointermove", onMove);
+    canvas.parentElement.removeEventListener("pointerleave", onLeave);
+    canvas.parentElement.removeEventListener("pointermove", draw);
+  };
+  if (!lite) {
+    canvas.parentElement.addEventListener("pointermove", onMove);
+    canvas.parentElement.addEventListener("pointerleave", onLeave);
+    if (still) canvas.parentElement.addEventListener("pointermove", draw);
+  }
+  window.addEventListener("fclm-lite", onLite);
   loop();
   return () => {
     cancelAnimationFrame(raf);
+    window.removeEventListener("fclm-lite", onLite);
     canvas.parentElement.removeEventListener("pointermove", onMove);
     canvas.parentElement.removeEventListener("pointerleave", onLeave);
     canvas.parentElement.removeEventListener("pointermove", draw);

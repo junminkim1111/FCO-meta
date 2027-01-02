@@ -29,7 +29,7 @@ if (bars) {
   });
   import("/static/dither.js").then(({ mountDither }) => {
     const stop = mountDither(document.getElementById("gh-dither"));
-    let lite = false; try { lite = localStorage.getItem("fclm-lite") === "1"; } catch {}
+    const lite = document.documentElement.hasAttribute("data-lite");
     if (lite) stop(); // 경량 모드는 멈춘 그림 한 장만
   });
   import("/static/bot-avatar.js").then(({ botAvatar }) => {
@@ -67,7 +67,7 @@ if (scopeLine) json("/api/meta").then((m) => {
 
 // ---------- 꼬리말 ----------
 document.body.append(html(`<footer class="foot">
-  <p>© 2026 FCLM. All rights reserved.</p>
+  <p>© FCLM. All rights reserved.</p>
   <p>FCLM은 FC Online 유저를 위한 비공식 랭커 데이터 통계 서비스입니다. FC Online 관련 데이터는 NEXON Open API(Data based on NEXON Open API)와
     FC온라인 데이터센터의 공개 정보를 기반으로 제공됩니다. FCLM은 NEXON 및 EA SPORTS와 공식적으로 관련이 없습니다.
     게임 관련 상표, 이미지, 선수 정보 및 저작권은 EA SPORTS 및 NEXON에 있습니다.</p>

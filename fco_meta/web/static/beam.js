@@ -22,9 +22,16 @@ export function mountBeam(wrapper) {
     if (ev.animationName.includes("fade-out")) wrapper.removeAttribute("data-fading");
   });
   const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const isLite = () => document.documentElement.hasAttribute("data-lite");
+  window.addEventListener("fclm-lite", () => {
+    if (isLite() && wrapper.hasAttribute("data-active")) {
+      wrapper.removeAttribute("data-active");
+      wrapper.removeAttribute("data-fading");
+    }
+  });
   return {
     set(on) {
-      if (on && !still) {
+      if (on && !still && !isLite()) {
         wrapper.removeAttribute("data-fading");
         wrapper.setAttribute("data-active", "");
       } else if (wrapper.hasAttribute("data-active")) { // 부드럽게 사라진다

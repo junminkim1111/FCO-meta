@@ -7,7 +7,7 @@ export function mountRecordView(container, deps) {
   const {
     api, el, pct, toEok, plain, tile, pitch, photo,
     renderSparkline, attachRankerTeam, sendToSquadMaker, requestCoachCoaching, rankerMenu, TIER_SHORT,
-    onViewChange,
+    onViewChange, setRoute, goUp,
   } = deps;
 
   const PAGE_SIZE = 12;
@@ -96,8 +96,11 @@ export function mountRecordView(container, deps) {
     });
   }
 
+  const coachRoute = (coach, mode) => ({ coach, mode: mode === "manager" ? "manager" : "" });
+
   // --- Directory mode (TOP 10,000 before search) ---
-  async function loadDirectory() {
+  async function loadDirectory({ replace = false } = {}) {
+    setRoute({}, { replace });
     state.activeCoach = null;
     state.coachData = null;
     backBtn.hidden = true;
@@ -151,6 +154,9 @@ export function mountRecordView(container, deps) {
       }
 
       const list = el("div", { class: "rec-ranker-list" },
+        el("div", { class: "rec-ranker-head" },
+          ...[["", "순위"], ["", "등급"], ["", "구단주"], ["rk-fm", "포메이션"], ["rk-val", "구단가치"], ["rk-wr", "승률"]]
+            .map(([cls, text]) => el("span", { class: cls, text }))),
         ...rows.map((r) => {
           const shortTier = TIER_SHORT[r.tier_icon] || (r.tier ? r.tier.slice(0, 2) : "-");
           const row = el("button", {
@@ -656,6 +662,7 @@ export function mountRecordView(container, deps) {
       return;
     }
     recordFeature("record_search");
+    setRoute(coachRoute(nick, mode), { replace: state.activeCoach === nick }); // 같은 구단주의 모드만 바꾼 것은 한 단계로 친다
     state.activeCoach = nick;
     state.coachData = null;
     state.query = nick;
@@ -694,6 +701,7 @@ export function mountRecordView(container, deps) {
     }
     state.loadingSeq++;
     state.mode = mode === "manager" ? "manager" : "official";
+    setRoute(coachRoute(nick, state.mode), { replace: state.activeCoach === nick });
     recordFeature("record_search");
     state.activeCoach = nick;
     state.query = nick;
@@ -718,8 +726,9 @@ export function mountRecordView(container, deps) {
   });
 
   backBtn.addEventListener("click", () => {
+    if (goUp({})) return;
     searchInput.value = "";
-    loadDirectory();
+    loadDirectory({ replace: true });
   });
 
   let initialized = false;
@@ -737,6 +746,16 @@ export function mountRecordView(container, deps) {
       lookupCoach(nickname, state.mode, opts);
     },
     openCoachWithData,
+    applyRoute(q) { // 주소(?coach=구단주명&mode=manager)대로 연다
+      const coach = (q.get("coach") || "").trim().slice(0, 30), mode = q.get("mode") === "manager" ? "manager" : "official";
+      if (coach) {
+        if (coach !== state.activeCoach || mode !== state.mode) this.openCoach(coach, mode);
+      } else if (!initialized || state.activeCoach) {
+        initialized = true;
+        searchInput.value = "";
+        loadDirectory();
+      }
+    },
     getViewContext,
     highlightSection,
   };

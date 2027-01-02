@@ -23,7 +23,7 @@
   main section[id] { scroll-margin-top: 24px; }
   @media (max-width: 860px) { .g-layout > .g-home { grid-column: 1; } main section[id] { scroll-margin-top: 72px; } }
   @media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
-  .cl-meta { margin: 0 0 4px; color: var(--muted); font-size: 13px; }
+  h2.cl-meta { margin: 0 0 4px; color: var(--muted); font: 400 13px/1.7 var(--font-body); letter-spacing: 0; }
   .cl-cat { color: var(--accent); } /* [기능추가] 같은 분류 */
   main h1 { padding-bottom: 24px; margin-bottom: 40px; border-bottom: 1px solid var(--line); } /* 제목과 첫 버전 사이 구분선 */
   main section.g-block { padding: 0; margin: 0 0 40px; background: none; border: 0; border-radius: 0; } /* 네모칸 없이 */
@@ -96,7 +96,7 @@
   <h1>업데이트 내역</h1>
   <!-- 새 버전은 이 줄 바로 아래(맨 위)에, 목차에도 맨 위에 한 줄. 같은 날짜는 section 하나에 모은다. 모양:
   <section class="g-block" id="날짜">
-    <p class="cl-meta"><time datetime="날짜">날짜</time> (V버전 — 그날 마지막 버전)</p>
+    <h2 class="cl-meta"><time datetime="날짜">날짜</time> (V버전 — 그날 마지막 버전)</h2>
     <div class="cl-item">
       <button class="cl-row" type="button" aria-expanded="false" aria-controls="cl-날짜-1"><span class="cl-cat">[기능추가·기능개선·버그수정]</span> 한 줄 제목</button>
       <div class="cl-fold" id="cl-날짜-1"><div><p>바뀐 점 한 줄 (많으면 &lt;br&gt;로 두세 줄까지)</p></div></div>
@@ -104,7 +104,7 @@
     <div class="cl-item">…그날의 다음 변경 (최신이 위)</div>
   </section> -->
   <section class="g-block" id="2026-12-27">
-    <p class="cl-meta"><time datetime="2026-12-27">2026-12-27</time> (V2.3.0)</p>
+    <h2 class="cl-meta"><time datetime="2026-12-27">2026-12-27</time> (V2.3.0)</h2>
     <div class="cl-item">
       <button class="cl-row" type="button" aria-expanded="false" aria-controls="cl-2026-12-27-1"><span class="cl-cat">[기능개선]</span> 전적검색</button>
       <div class="cl-fold" id="cl-2026-12-27-1"><div><p>경기를 누르면 양 팀 기록과 선수별 기록까지 볼 수 있어요.<br>최근 경기의 베스트·워스트 플레이어와 TOP 10,000 랭커 평균과의 비교도 보여 줘요.</p></div></div>
@@ -119,7 +119,7 @@
     </div>
   </section>
   <section class="g-block" id="2026-12-24">
-    <p class="cl-meta"><time datetime="2026-12-24">2026-12-24</time> (V2.2.1)</p>
+    <h2 class="cl-meta"><time datetime="2026-12-24">2026-12-24</time> (V2.2.1)</h2>
     <div class="cl-item">
       <button class="cl-row" type="button" aria-expanded="false" aria-controls="cl-2026-12-24-1"><span class="cl-cat">[기능추가]</span> AI 맞춤 지침</button>
       <div class="cl-fold" id="cl-2026-12-24-1"><div><p>로그인한 뒤 계정 창에 말투나 선호 조건을 적어 두면 AI가 답변에 반영해요.</p></div></div>
@@ -146,7 +146,7 @@
     </div>
   </section>
   <section class="g-block" id="2026-12-20">
-    <p class="cl-meta"><time datetime="2026-12-20">2026-12-20</time> (V2.2.0)</p>
+    <h2 class="cl-meta"><time datetime="2026-12-20">2026-12-20</time> (V2.2.0)</h2>
     <div class="cl-item">
       <button class="cl-row" type="button" aria-expanded="false" aria-controls="cl-2026-12-20-1"><span class="cl-cat">[기능추가]</span> 카카오·구글 로그인</button>
       <div class="cl-fold" id="cl-2026-12-20-1"><div><p>로그인으로 여러 기능을 사용할 수 있어요.</p></div></div>
@@ -161,14 +161,14 @@
     </div>
   </section>
   <section class="g-block" id="2026-12-14">
-    <p class="cl-meta"><time datetime="2026-12-14">2026-12-14</time> (V2.1.0)</p>
+    <h2 class="cl-meta"><time datetime="2026-12-14">2026-12-14</time> (V2.1.0)</h2>
     <div class="cl-item">
       <button class="cl-row" type="button" aria-expanded="false" aria-controls="cl-2026-12-14-1"><span class="cl-cat">[기능추가]</span> 스쿼드메이커 추가</button>
       <div class="cl-fold" id="cl-2026-12-14-1"><div><p>AI와 함께 나만의 스쿼드를 제작할 수 있어요.</p></div></div>
     </div>
   </section>
   <section class="g-block" id="2026-12-11">
-    <p class="cl-meta"><time datetime="2026-12-11">2026-12-11</time> (V2.0.0)</p>
+    <h2 class="cl-meta"><time datetime="2026-12-11">2026-12-11</time> (V2.0.0)</h2>
     <div class="cl-item">
       <button class="cl-row" type="button" aria-expanded="false" aria-controls="cl-2026-12-11-1"><span class="cl-cat">[기능추가]</span> 감독모드 지원</button>
       <div class="cl-fold" id="cl-2026-12-11-1"><div><p>감독모드 랭커 TOP 10,000의 포메이션·팀컬러·스쿼드를 매일 모아요.<br>랭킹 분포·@팀 불러오기·챗봇 답변에서 공식경기와 감독모드를 따로 볼 수 있어요.</p></div></div>
@@ -199,7 +199,7 @@
     </div>
   </section>
   <section class="g-block" id="2026-12-05">
-    <p class="cl-meta"><time datetime="2026-12-05">2026-12-05</time> (V1.4.0)</p>
+    <h2 class="cl-meta"><time datetime="2026-12-05">2026-12-05</time> (V1.4.0)</h2>
     <div class="cl-item">
       <button class="cl-row" type="button" aria-expanded="false" aria-controls="cl-2026-12-05-1"><span class="cl-cat">[기능개선]</span> 챗봇 아바타</button>
       <div class="cl-fold" id="cl-2026-12-05-1"><div><p>챗봇칸에 귀여운 아바타가 생겼어요.</p></div></div>
@@ -210,21 +210,21 @@
     </div>
   </section>
   <section class="g-block" id="2026-12-03">
-    <p class="cl-meta"><time datetime="2026-12-03">2026-12-03</time> (V1.3.0)</p>
+    <h2 class="cl-meta"><time datetime="2026-12-03">2026-12-03</time> (V1.3.0)</h2>
     <div class="cl-item">
       <button class="cl-row" type="button" aria-expanded="false" aria-controls="cl-2026-12-03-1"><span class="cl-cat">[기능추가]</span> 선수 비교 패널</button>
       <div class="cl-fold" id="cl-2026-12-03-1"><div><p>두 선수의 시즌·강화·가격과 랭커 사용률·평점, 주요 능력치를 나란히 비교해요.<br>예산이나 강화를 말하면 그 기준으로, 아니면 가격이 비슷한 8~11강으로 맞춰 보여 줘요.</p></div></div>
     </div>
   </section>
   <section class="g-block" id="2026-11-27">
-    <p class="cl-meta"><time datetime="2026-11-27">2026-11-27</time> (V1.2.5)</p>
+    <h2 class="cl-meta"><time datetime="2026-11-27">2026-11-27</time> (V1.2.5)</h2>
     <div class="cl-item">
       <button class="cl-row" type="button" aria-expanded="false" aria-controls="cl-2026-11-27-1"><span class="cl-cat">[기능개선]</span> 선수 검색 도구 추가</button>
       <div class="cl-fold" id="cl-2026-11-27-1"><div><p>모델이 데이터센터에서 선수를 직접 검색할 수 있어요.</p></div></div>
     </div>
   </section>
   <section class="g-block" id="2026-11-25">
-    <p class="cl-meta"><time datetime="2026-11-25">2026-11-25</time> (V1.2.4)</p>
+    <h2 class="cl-meta"><time datetime="2026-11-25">2026-11-25</time> (V1.2.4)</h2>
     <div class="cl-item">
       <button class="cl-row" type="button" aria-expanded="false" aria-controls="cl-2026-11-25-1"><span class="cl-cat">[기능개선]</span> 랭커 데이터에 컨트롤러 정보 추가</button>
       <div class="cl-fold" id="cl-2026-11-25-1"><div><p>경기 기록에 컨트롤러 정보를 함께 저장해, 해당 랭커가 키보드로 플레이하는지 패드로 플레이하는지 확인할 수 있어요.</p></div></div>
@@ -239,28 +239,28 @@
     </div>
   </section>
   <section class="g-block" id="2026-11-24">
-    <p class="cl-meta"><time datetime="2026-11-24">2026-11-24</time> (V1.2.1)</p>
+    <h2 class="cl-meta"><time datetime="2026-11-24">2026-11-24</time> (V1.2.1)</h2>
     <div class="cl-item">
       <button class="cl-row" type="button" aria-expanded="false" aria-controls="cl-2026-11-24-1"><span class="cl-cat">[버그수정]</span> 답변 안정성 개선</button>
       <div class="cl-fold" id="cl-2026-11-24-1"><div><p>답변을 멈추거나 화면을 떠나도 다음 질문이 막히지 않아요.<br>답변 과정의 생각 시간도 단계마다 제대로 표시돼요.</p></div></div>
     </div>
   </section>
   <section class="g-block" id="2026-11-23">
-    <p class="cl-meta"><time datetime="2026-11-23">2026-11-23</time> (V1.2.0)</p>
+    <h2 class="cl-meta"><time datetime="2026-11-23">2026-11-23</time> (V1.2.0)</h2>
     <div class="cl-item">
       <button class="cl-row" type="button" aria-expanded="false" aria-controls="cl-2026-11-23-1"><span class="cl-cat">[기능개선]</span> 오래 걸리는 질문도 끝까지 답변</button>
       <div class="cl-fold" id="cl-2026-11-23-1"><div><p>5분이 지나면 그때까지 찾은 내용으로 답을 마무리해요.<br>'백금 팀' 기준을 정리하고, 일부 선수 질문에서 나던 오류를 고쳤어요.</p></div></div>
     </div>
   </section>
   <section class="g-block" id="2026-11-21">
-    <p class="cl-meta"><time datetime="2026-11-21">2026-11-21</time> (V1.1.0)</p>
+    <h2 class="cl-meta"><time datetime="2026-11-21">2026-11-21</time> (V1.1.0)</h2>
     <div class="cl-item">
       <button class="cl-row" type="button" aria-expanded="false" aria-controls="cl-2026-11-21-1"><span class="cl-cat">[기능추가]</span> @구단주 플레이스타일 분석</button>
       <div class="cl-fold" id="cl-2026-11-21-1"><div><p>@구단주명으로 불러온 팀의 최근 20경기를 분석해요.<br>스쿼드 화면에 신규특성 아이콘과 카드 가격이 보이고, 키 없이도 하루 10개까지 질문할 수 있어요.</p></div></div>
     </div>
   </section>
   <section class="g-block" id="2026-11-19">
-    <p class="cl-meta"><time datetime="2026-11-19">2026-11-19</time> (V1.0.0)</p>
+    <h2 class="cl-meta"><time datetime="2026-11-19">2026-11-19</time> (V1.0.0)</h2>
     <div class="cl-item">
       <button class="cl-row" type="button" aria-expanded="false" aria-controls="cl-2026-11-19-1"><span class="cl-cat">[출시]</span> 베타 테스트 시작</button>
       <div class="cl-fold" id="cl-2026-11-19-1"><div><p>FCLM 베타 테스트를 시작했어요.</p></div></div>

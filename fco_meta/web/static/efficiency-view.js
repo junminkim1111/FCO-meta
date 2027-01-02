@@ -2,6 +2,7 @@ import { recordFeature } from "/static/feature-usage.js";
 // Efficiency view (효율: 강화 효율 TOP + 시뮬레이터 / 상점 효율).
 import { rubberSegment } from "/static/rubber-segment.js";
 import { glideSelect } from "/static/glide-select.js";
+import { moneyField } from "/static/tools-view.js";
 
 function formatBpShort(val) {
   const neg = val < 0;
@@ -67,13 +68,22 @@ export function mountEfficiencyView(container, deps) {
     ariaLabel: "효율 메뉴",
     value: state.tab,
     items: [{ value: "shop", label: "상점 효율" }, { value: "upgrade", label: "강화 효율" }],
-    onChange: (v) => setTab(v),
+    onChange: (v) => { setTab(v); syncRoute({ replace: true }); },
   });
+
+  // 지금 화면을 주소에 남긴다. 탭·분류는 바꿔 쓰고(뒤로 가기가 탭을 되짚지 않게), 상세로 들어갈 때만 한 단계 쌓는다
+  const shopRoute = (item = state.shopSelected?.id, part = state.shopItemStack.at(-1)) => ({
+    shop: state.shopCategory === "fc" ? "" : state.shopCategory,
+    item: item == null ? "" : String(item),
+    part: part ? part.item_id || part.name : "",
+  });
+  const currentRoute = () => (state.tab === "upgrade" ? { tab: "upgrade", sub: state.upgSub === "sim" ? "sim" : "" } : shopRoute());
+  let quiet = false; // 주소대로 여는 동안은 중간 단계를 쌓지 않는다
+  const syncRoute = (opts) => { if (!quiet) deps.setRoute(currentRoute(), opts); };
 
   const head = el("div", { class: "tools-head" },
     el("div", { class: "rec-title-wrap" },
-      el("h2", { text: "효율 분석" }),
-      el("span", { class: "stat", text: "상점 상품 분포 · 강화 기대값·회수율" })),
+      el("h2", { text: "효율 분석" })),
     tabSeg);
 
   const upgPane = el("div", { class: "eff-pane", hidden: true });
@@ -101,49 +111,41 @@ export function mountEfficiencyView(container, deps) {
     ariaLabel: "판매 방식",
     value: state.saleType,
     items: [{ value: "pc", label: "PC방" }, { value: "home", label: "집" }, { value: "use", label: "실사용" }],
-    onChange: (v) => {
-      state.saleType = v;
-      renderFeeBar();
-      if (state.upgSub === "top") loadUpgradeTop(); else renderSimulator();
-    },
+    onChange: (v) => { state.saleType = v; recalcUpgrade(); },
   });
+  const topBtn = el("button", { type: "button", class: "eff-pill", text: "TOP CLASS 20%" });
+  topBtn.addEventListener("click", () => { state.topClass = !state.topClass; recalcUpgrade(); });
+  const cpSel = glideSelect({
+    ariaLabel: "수수료 쿠폰", value: String(state.coupon),
+    options: [0, 30, 40, 50].map((v) => ({ value: String(v), label: v === 0 ? "쿠폰 없음" : `쿠폰 ${v}%` })),
+    onChange: (v) => { state.coupon = Number(v); recalcUpgrade(); },
+  });
+  const feeChip = el("span", { class: "fee-rate-chip" });
+  feeBar.replaceChildren(el("div", { class: "eff-fee-controls" }, saleSeg, topBtn, cpSel), feeChip);
+
+  function recalcUpgrade() {
+    renderFeeBar();
+    if (state.upgSub === "top") loadUpgradeTop(); else renderSimulator();
+  }
 
   function renderFeeBar() {
     const { feePct } = sellMult();
     saleSeg.set(state.saleType);
 
-    const topBtn = el("button", {
-      type: "button",
-      class: state.topClass ? "eff-pill on" : "eff-pill",
-      text: "TOP CLASS 20%",
-      disabled: state.saleType === "use",
-    });
-    topBtn.addEventListener("click", () => {
-      state.topClass = !state.topClass;
-      renderFeeBar();
-      if (state.upgSub === "top") loadUpgradeTop(); else renderSimulator();
-    });
-
-    const cpSel = glideSelect({
-      ariaLabel: "수수료 쿠폰", disabled: state.saleType === "use", value: String(state.coupon),
-      options: [0, 30, 40, 50].map((v) => ({ value: String(v), label: v === 0 ? "쿠폰 없음" : `쿠폰 ${v}%` })),
-      onChange: (v) => {
-        state.coupon = Number(v);
-        renderFeeBar();
-        if (state.upgSub === "top") loadUpgradeTop(); else renderSimulator();
-      },
-    });
-
-    feeBar.replaceChildren(
-      el("div", { class: "eff-fee-controls" }, saleSeg, topBtn, cpSel),
-      el("span", { class: "fee-rate-chip", text: `적용 수수료 ${feePct.toFixed(1)}%` }));
+    const use = state.saleType === "use";
+    topBtn.classList.toggle("on", state.topClass);
+    topBtn.ariaPressed = String(state.topClass);
+    topBtn.disabled = use;
+    cpSel.querySelector("button").disabled = use;
+    feeChip.textContent = `적용 수수료 ${feePct.toFixed(1)}%`;
   }
 
   const upgSubSeg = rubberSegment({
     ariaLabel: "강화 효율 보기",
+    className: "is-sub",
     value: state.upgSub,
     items: [{ value: "top", label: "단계별 효율 순위" }, { value: "sim", label: "선수별 시뮬레이터" }],
-    onChange: (v) => setUpgSub(v),
+    onChange: (v) => { setUpgSub(v); syncRoute({ replace: true }); },
   });
 
   function renderUpgSubBar() {
@@ -161,36 +163,45 @@ export function mountEfficiencyView(container, deps) {
     else initSimulator();
   }
 
+  // 강화 단계 버튼: 누른 버튼이 새로 만들어지지 않게 한 번만 만들고 set()으로 켜진 칸만 옮긴다
+  const stepBar = (onPick) => {
+    const btns = Array.from({ length: 12 }, (_, i) => {
+      const b = el("button", { type: "button", text: `${i + 1}→${i + 2}` });
+      b.addEventListener("click", () => onPick(i + 1));
+      return b;
+    });
+    const bar = el("div", { class: "eff-steps", role: "group", ariaLabel: "강화 단계" }, ...btns);
+    bar.set = (g) => btns.forEach((b, i) => {
+      b.classList.toggle("on", i + 1 === g);
+      b.ariaPressed = String(i + 1 === g);
+    });
+    return bar;
+  };
+
+  const upgSteps = stepBar((g) => { state.grade = g; loadUpgradeTop(); });
+  const upgSortSel = glideSelect({
+    ariaLabel: "정렬 기준", align: "right", value: state.sort,
+    options: [{ value: "return_rate", label: "회수율 높은순" }, { value: "profit", label: "기대 수익 높은순" }],
+    onChange: (v) => { state.sort = v; loadUpgradeTop(); },
+  });
+  const upgMinSel = glideSelect({
+    ariaLabel: "최소 현재가", value: String(state.minPrice),
+    options: [["0", "전체 가격"], ["1000000", "100만 이상"], ["100000000", "1억 이상"], ["1000000000", "10억 이상"], ["10000000000", "100억 이상"]]
+      .map(([value, label]) => ({ value, label })),
+    onChange: (v) => { state.minPrice = Number(v); loadUpgradeTop(); },
+  });
+  const upgList = el("div", { class: "eff-list-box" }, el("div", { class: "rec-loading" }, el("div", { class: "logo-loader", role: "status", ariaLabel: "불러오는 중" })));
+  upgTopWrap.replaceChildren(
+    upgSteps,
+    el("div", { class: "eff-filter-row" },
+      el("span", { class: "stat", text: "재료 5장 풀게이지 · 복구 기댓값 반영" }),
+      el("div", { class: "eff-selects" }, upgMinSel, upgSortSel)),
+    upgList);
+
   async function loadUpgradeTop() {
     const seq = ++state.upgSeq;
-    const stepPills = el("div", { class: "eff-steps", role: "group", ariaLabel: "강화 단계" },
-      ...Array.from({ length: 12 }, (_, i) => i + 1).map((g) => {
-        const b = el("button", { type: "button", class: state.grade === g ? "on" : "", text: `${g}→${g + 1}` });
-        b.addEventListener("click", () => { state.grade = g; loadUpgradeTop(); });
-        return b;
-      }));
-
-    const sortSel = glideSelect({
-      ariaLabel: "정렬 기준", align: "right", value: state.sort,
-      options: [{ value: "return_rate", label: "회수율 높은순" }, { value: "profit", label: "기대 수익 높은순" }],
-      onChange: (v) => { state.sort = v; loadUpgradeTop(); },
-    });
-
-    const minSel = glideSelect({
-      ariaLabel: "최소 현재가", value: String(state.minPrice),
-      options: [["0", "전체 가격"], ["1000000", "100만 이상"], ["100000000", "1억 이상"], ["1000000000", "10억 이상"], ["10000000000", "100억 이상"]]
-        .map(([value, label]) => ({ value, label })),
-      onChange: (v) => { state.minPrice = Number(v); loadUpgradeTop(); },
-    });
-
-    const listEl = el("div", { class: "eff-list-box" }, el("div", { class: "rec-loading" }, el("div", { class: "logo-loader", role: "status", ariaLabel: "불러오는 중" })));
-    upgTopWrap.replaceChildren(
-      stepPills,
-      el("div", { class: "eff-filter-row" },
-        el("span", { class: "stat", text: "재료 5장 풀게이지 · 복구 기대값 반영" }),
-        el("div", { class: "eff-selects" }, minSel, sortSel)),
-      listEl);
-
+    upgSteps.set(state.grade);
+    upgList.ariaBusy = "true"; // 새 목록이 올 때까지 지금 목록을 둔다. 늦어지면 CSS가 흐리게 한다
     try {
       const q = new URLSearchParams({
         grade: String(state.grade),
@@ -206,7 +217,7 @@ export function mountEfficiencyView(container, deps) {
 
       const items = d.items || [];
       if (!items.length) {
-        listEl.replaceChildren(el("p", { class: "stat", text: "이 조건에 해당하는 강화 시세 데이터가 없어요." }));
+        upgList.replaceChildren(el("p", { class: "stat", text: "이 조건에 맞는 선수가 없어요. 최소 현재가를 낮추거나 다른 단계를 골라 보세요." }));
         return;
       }
 
@@ -233,14 +244,17 @@ export function mountEfficiencyView(container, deps) {
           state.simGrade = it.from_grade;
           state.overrides = { material: null, current: null, success: null };
           setUpgSub("sim");
+          syncRoute();
           loadSimCard(it.spid);
         });
         return row;
       });
-      listEl.replaceChildren(...rows);
+      upgList.replaceChildren(...rows);
     } catch (e) {
       if (seq !== state.upgSeq) return;
-      listEl.replaceChildren(el("p", { class: "error", text: e.message }));
+      upgList.replaceChildren(el("p", { class: "error", text: e.message }));
+    } finally {
+      if (seq === state.upgSeq) upgList.ariaBusy = "false";
     }
   }
 
@@ -256,6 +270,12 @@ export function mountEfficiencyView(container, deps) {
   const simBody = el("div", { class: "eff-sim-body" }, el("div", { class: "rec-loading" }, el("div", { class: "logo-loader", role: "status", ariaLabel: "불러오는 중" })));
   upgSimWrap.replaceChildren(el("div", { class: "tr-search-wrap" }, simSearchIn, simDrop), simBody);
 
+  const simSteps = stepBar((g) => {
+    state.simGrade = g;
+    state.overrides = { material: null, current: null, success: null };
+    renderSimulator();
+  });
+
   function renderSimulator() {
     const c = state.simCard;
     if (!c) return;
@@ -265,13 +285,8 @@ export function mountEfficiencyView(container, deps) {
     const autoSucc = Number(c.prices[String(g + 1)] || 0);
     const autoMat = Number(matInfo.cost_5_bp || 0);
 
-    const currPrice = state.overrides.current ?? autoCurr;
-    const succPrice = state.overrides.success ?? autoSucc;
-    const matCost = state.overrides.material ?? autoMat;
-
     const { mult, feePct } = sellMult();
     const baseRate = Number(c.success_rates[String(g)] || 0);
-    const succNet = succPrice * mult;
 
     const breakDist = c.break_dist[String(g)] || { "1": 1 };
     let failEv = 0;
@@ -281,7 +296,6 @@ export function mountEfficiencyView(container, deps) {
       return { grade: Number(rk), prob: Number(prob), price: rp };
     });
 
-    const totalCost = currPrice + matCost;
     const probBadge = el("span", { class: "eff-prob-badge" });
     const cardHead = el("div", { class: "tr-player-card" },
       photo({ sp_id: c.spid, pid: c.pid, name: c.name, grade: g }),
@@ -292,24 +306,21 @@ export function mountEfficiencyView(container, deps) {
         el("div", { class: "stat", text: `${c.main_position || "-"} · ${g}강 OVR ${matInfo.eff_ovr || c.base_ovr}` })),
       probBadge);
 
-    const stepRow = el("div", { class: "eff-steps" },
-      ...Array.from({ length: 12 }, (_, i) => i + 1).map((step) => {
-        const b = el("button", { type: "button", class: g === step ? "on" : "", text: `${step}→${step + 1}` });
-        b.addEventListener("click", () => {
-          state.simGrade = step;
-          state.overrides = { material: null, current: null, success: null };
-          renderSimulator();
-        });
-        return b;
-      }));
+    simSteps.set(g);
+    const focused = simSteps.contains(document.activeElement) ? document.activeElement : null; // 다시 붙이면 포커스가 풀린다
 
     const gaugeRange = el("input", {
       type: "range", min: "1", max: "5", step: "0.5", value: String(state.simGauge), ariaLabel: "강화 부스트 게이지",
     });
     const gaugeLabel = el("strong");
     const hero = el("div");
-    // 게이지에 따라 바뀌는 곳만 다시 쓴다 (통째로 다시 그리면 끌고 있던 슬라이더가 새로 만들어져 손에서 놓친다)
-    const paintGauge = () => {
+    const breakdown = el("dl", { class: "eff-sim-rows" });
+    // 게이지·직접 넣은 시세에 따라 바뀌는 곳만 다시 쓴다 (통째로 다시 그리면 끌고 있던 슬라이더나 쓰던 칸이 새로 만들어져 손에서 놓친다)
+    const paint = () => {
+      const currPrice = state.overrides.current ?? autoCurr;
+      const matCost = state.overrides.material ?? autoMat;
+      const succNet = (state.overrides.success ?? autoSucc) * mult;
+      const totalCost = currPrice + matCost;
       const actualRate = baseRate * (state.simGauge / 5);
       const expectedRecovery = actualRate * succNet + (1 - actualRate) * failEv;
       const expectedProfit = expectedRecovery - totalCost;
@@ -325,39 +336,38 @@ export function mountEfficiencyView(container, deps) {
         el("div", { class: "right" },
           el("span", { class: "k", text: "회수율" }),
           el("strong", { class: "v", text: `${retRate.toFixed(2)}배` })));
+      breakdown.replaceChildren(
+        el("div", {}, el("dt", { text: `재료값 (OVR ${matInfo.eff_ovr || "-"} × 5)` }), el("dd", { class: "neg", text: `- ${formatBpShort(matCost)} BP` })),
+        el("div", {}, el("dt", { text: `성공 시 (+${g + 1}강 · 수수료 ${feePct.toFixed(1)}% 제외)` }), el("dd", { class: succNet >= currPrice ? "pos" : "neg", text: `${succNet >= currPrice ? "+" : ""}${formatBpShort(succNet - currPrice)} BP` })),
+        el("div", {}, el("dt", { text: "실패 시 기대 복구" }), el("dd", { class: "neg", text: `${formatBpShort(failEv - currPrice)} BP` })));
     };
-    paintGauge();
+    paint();
     gaugeRange.addEventListener("input", () => {
       state.simGauge = Number(gaugeRange.value);
-      paintGauge();
+      paint();
     });
-
-    const breakdown = el("dl", { class: "eff-sim-rows" },
-      el("div", {}, el("dt", { text: `재료값 (OVR ${matInfo.eff_ovr || "-"} × 5)` }), el("dd", { class: "neg", text: `- ${formatBpShort(matCost)} BP` })),
-      el("div", {}, el("dt", { text: `성공 시 (+${g + 1}강 · 수수료 ${feePct.toFixed(1)}% 제외)` }), el("dd", { class: succNet >= currPrice ? "pos" : "neg", text: `${succNet >= currPrice ? "+" : ""}${formatBpShort(succNet - currPrice)} BP` })),
-      el("div", {}, el("dt", { text: "실패 시 기대 복구" }), el("dd", { class: "neg", text: `${formatBpShort(failEv - currPrice)} BP` })));
 
     const breakChips = el("div", { class: "eff-break-chips" },
       ...breakEntries.map((b) => el("span", { class: "match-chip" },
         el("span", { class: "mk", text: `${b.grade}강` }),
         el("strong", { text: `${Math.round(b.prob * 100)}%` }))));
 
+    const resets = [];
     const mkOverride = (label, key, autoVal) => {
-      const inp = el("input", {
-        type: "number", min: 0, class: "eff-ov-in", value: String(Math.round(state.overrides[key] ?? autoVal)), ariaLabel: label,
+      const auto = Math.round(autoVal);
+      const field = moneyField(el, {
+        value: Math.round(state.overrides[key] ?? auto), cls: "eff-ov-in", ariaLabel: label, placeholder: `원래 시세 ${formatBpShort(auto)}`,
+        onValue: (bp) => { state.overrides[key] = bp === null ? null : Number(bp); paint(); },
       });
-      inp.addEventListener("change", () => {
-        const v = Number(inp.value);
-        state.overrides[key] = Number.isFinite(v) && v >= 0 ? v : null;
-        renderSimulator();
-      });
-      return el("label", {}, el("span", { text: `${label} (BP)` }), inp);
+      resets.push(() => field.set(auto));
+      return el("label", {}, el("span", { text: `${label} (BP)` }), field.input, field.hint);
     };
 
-    const resetOv = el("button", { type: "button", class: "tr-act-btn ghost", text: "DB 시세로 초기화" });
+    const resetOv = el("button", { type: "button", class: "tr-act-btn ghost", text: "원래 시세로 되돌리기" });
     resetOv.addEventListener("click", () => {
       state.overrides = { material: null, current: null, success: null };
-      renderSimulator();
+      resets.forEach((reset) => reset());
+      paint();
     });
 
     const overridesBox = el("details", { class: "tr-other-details" },
@@ -370,12 +380,13 @@ export function mountEfficiencyView(container, deps) {
 
     simBody.replaceChildren(
       cardHead,
-      stepRow,
+      simSteps,
       el("div", { class: "eff-gauge-row" }, el("span", { class: "stat", text: "강화 부스트 게이지" }), gaugeRange, gaugeLabel),
       hero,
       breakdown,
       breakChips,
       overridesBox);
+    focused?.focus({ preventScroll: true });
   }
 
   async function loadSimCard(spid) {
@@ -401,7 +412,7 @@ export function mountEfficiencyView(container, deps) {
       if (state.simWant) return; // 기다리는 사이 사용자가 선수를 골랐다
       const first = res.cards?.[0];
       if (first) loadSimCard(first.spid);
-      else simBody.replaceChildren(el("p", { class: "stat", text: "DB에 강화 시세 데이터가 아직 없어요." }));
+      else simBody.replaceChildren(el("p", { class: "stat", text: "강화 시세를 아직 준비하고 있어요." }));
     } catch (e) {
       if (state.simWant) return;
       simBody.replaceChildren(el("p", { class: "error", text: e.message }));
@@ -486,7 +497,7 @@ export function mountEfficiencyView(container, deps) {
   };
   const riskBadge = (p) => (p.risk && ["exact", "partial"].includes(p.coverage || "exact")
     ? el("span", { class: `shop-risk ${p.risk}`, text: RISK_LABELS[p.risk] || p.risk })
-    : el("span", { class: `shop-badge ${p.coverage === "pending_prob" ? "pending" : "non-bp"}`, text: p.coverage === "pending_prob" ? "확률 대기" : "비BP" }));
+    : el("span", { class: `shop-badge ${p.coverage === "pending_prob" ? "pending" : "non-bp"}`, text: p.coverage === "pending_prob" ? "확률 준비 중" : "BP 아님" }));
   // 구성품 한 줄: 왼쪽에 넥슨 상자·팩 그림, 오른쪽에 이름과 값. 그림이 있는 목록에서 그림이 없는 줄은 BP면 동전, 아니면 자리만 비워 이름 줄을 맞춘다
   const compBody = (row, rows, ...body) => [
     row.image ? el("img", { class: "shop-comp-img", src: row.image, alt: "", loading: "lazy", onerror() { this.style.visibility = "hidden"; } })
@@ -542,6 +553,7 @@ export function mountEfficiencyView(container, deps) {
     ];
     catSeg = rubberSegment({
       ariaLabel: "상점 분류",
+      className: "is-sub",
       value: state.shopCategory,
       items,
       onChange: (v) => {
@@ -555,6 +567,7 @@ export function mountEfficiencyView(container, deps) {
         syncRecControls();
         trackShop();
         loadShop();
+        syncRoute({ replace: true });
       },
     });
     catSegSlot.replaceChildren(catSeg);
@@ -715,11 +728,34 @@ export function mountEfficiencyView(container, deps) {
     shopDetailWrap.hidden = false;
     renderShopDetail(prod);
     if (row) shopDetailWrap.querySelector(".shop-back").focus({ preventScroll: true });
+    syncRoute();
     recordFeature("shop_product");
     const rect = container.getBoundingClientRect();
     if (rect.top < 0) {
       container.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
     }
+  }
+
+  // 화면의 뒤로 버튼. 기록으로 돌아가면 applyRoute가 마저 닫는다
+  function backFromDetail() {
+    if (deps.goUp(shopRoute(state.shopItemStack.length ? state.shopSelected?.id : null, state.shopItemStack.at(-2)))) return;
+    popShopItem();
+    syncRoute({ replace: true });
+  }
+
+  function showShopRoute(item, part) {
+    quiet = true;
+    if (item !== String(state.shopSelected?.id ?? "")) {
+      const found = item && state.shopProducts.find((p) => String(p.id) === item);
+      if (found) openShopProduct(found); else closeShopProduct();
+    }
+    const keyOf = (e) => e.item_id || e.name;
+    if (state.shopItemStack.some((e) => keyOf(e) === part) || !part) {
+      while (state.shopItemStack.length && keyOf(state.shopItemStack.at(-1)) !== part) popShopItem();
+      if (!item && !part) closeShopProduct();
+    } else openShopItem(/^\d+$/.test(part) ? { item_id: part } : { name: part });
+    quiet = false;
+    syncRoute({ replace: true }); // 내려간 상품이면 주소도 목록으로
   }
 
   function scrollToContainerTop() {
@@ -779,6 +815,7 @@ export function mountEfficiencyView(container, deps) {
     const cached = shopItemCache.get(cacheKey);
     const entry = { key: cacheKey, item_id: sid, name: sname || sid, data: cached || null, scrollY: 0 };
     state.shopItemStack.push(entry);
+    syncRoute();
     shopDetailWrap.classList.add("shop-item-page");
     shopListWrap.hidden = true;
     shopDetailWrap.hidden = false;
@@ -1004,9 +1041,9 @@ export function mountEfficiencyView(container, deps) {
         const isCont = idx > 0;
         const subTxt = t.mode === "split" && opts.length > 1 && opt.slots ? `${opt.slots}칸` : tierPct;
         const bpNode = opt.status === "non_bp"
-          ? el("span", { class: "shop-main-val muted", text: "비BP" })
+          ? el("span", { class: "shop-main-val muted", text: "BP 아님" })
           : opt.status === "prob_needed"
-            ? el("span", { class: "shop-main-val muted", text: "확률 대기" })
+            ? el("span", { class: "shop-main-val muted", text: "확률 준비 중" })
             : el("strong", { class: "shop-main-val" }, bpDecimal(opt.expected_bp), bpCoin());
         const tr = el("tr", {
           class: `shop-row${opt.drillable ? "" : " is-static"}${isCont ? " is-cont" : ""}`,
@@ -1053,7 +1090,7 @@ export function mountEfficiencyView(container, deps) {
     const exRows = exchanges.map((ex) => {
       const hasVal = ex.status !== "non_bp" && ex.status !== "prob_needed" && ex.expected_bp > 0;
       const bpNode = ex.status === "non_bp"
-        ? el("span", { class: "shop-main-val muted", text: "비BP" })
+        ? el("span", { class: "shop-main-val muted", text: "BP 아님" })
         : ex.status === "prob_needed"
           ? el("span", { class: "shop-main-val muted", text: "-" })
           : el("strong", { class: "shop-main-val" }, bpDecimal(ex.expected_bp), bpCoin());
@@ -1148,7 +1185,7 @@ export function mountEfficiencyView(container, deps) {
 
     if (!allProds.length) {
       shopList.replaceChildren(el("div", { class: "shop-empty" },
-        el("strong", { text: "상점 데이터 동기화 대기 중" }),
+        el("strong", { text: "상점 정보를 준비하고 있어요" }),
         el("p", { class: "stat", text: d?.note || "조건에 맞는 상품이 없어요." })));
       return;
     }
@@ -1233,7 +1270,7 @@ export function mountEfficiencyView(container, deps) {
 
     const compAmount = (c) => (c.status === "exact" || c.status === "partial"
       ? el("strong", {}, bpDecimal(c.total_expected_bp), bpCoin(), c.status === "partial" ? " (일부)" : null)
-      : el("span", { class: "stat", text: { no_price_data: "시세 없음", non_bp: "비BP" }[c.status] || "확률 대기" }));
+      : el("span", { class: "stat", text: { no_price_data: "시세 없음", non_bp: "BP 아님" }[c.status] || "확률 준비 중" }));
 
     const compsList = p.components || [];
     const compsSection = el("section", { class: "shop-detail-section" },
@@ -1250,14 +1287,14 @@ export function mountEfficiencyView(container, deps) {
                   c.qty > 1 && c.status === "exact"
                     ? el("div", { class: "stat shop-comp-unit", text: `개당 ${bpDecimal(c.unit_expected_bp)}` })
                     : subList.length
-                      ? el("div", { class: "stat shop-comp-unit", text: `세부 구성품 ${subList.length}종 · 눌러서 확률 보기` })
+                      ? el("div", { class: "stat shop-comp-unit", text: `안에 든 것 ${subList.length}종 · 눌러서 확률 보기` })
                       : null));
                 btn.addEventListener("click", () => openShopItem({ item_id: c.item_id, name: c.name }));
                 return btn;
               }
               const subNode = subList.length >= 4
                 ? el("details", { class: "shop-sub-fold" },
-                    el("summary", { text: `세부 구성품 ${subList.length}종 보기` }),
+                    el("summary", { text: `안에 든 것 ${subList.length}종 보기` }),
                     el("div", { class: "shop-sub-items" }, ...subList.map((si) => el("span", { text: `· ${si}` }))))
                 : subList.length
                   ? el("div", { class: "shop-sub-items" }, ...subList.map((si) => el("span", { text: `· ${si}` })))
@@ -1275,12 +1312,12 @@ export function mountEfficiencyView(container, deps) {
 
     const statusNote = cov === "partial"
       ? ((p.unresolved_count || 0) === 0
-        ? "비BP 구성품은 BP 계산에서 제외됐어요."
-        : `확률표 미반영 구성품(${p.unresolved_count}종)을 제외한 수치예요.`)
+        ? "BP로 바꿀 수 없는 구성품은 빼고 계산했어요."
+        : `확률이 아직 안 나온 구성품 ${p.unresolved_count}종은 빼고 계산했어요.`)
       : cov === "pending_prob"
-        ? "확률표 미반영으로 기대 BP를 계산할 수 없어요."
+        ? "확률이 아직 안 나와서 기대 BP를 계산할 수 없어요."
         : cov === "non_bp"
-          ? "BP로 환산되지 않는 이벤트·시뮬레이션 재화 상품이에요."
+          ? "이벤트 재화처럼 BP로 바꿀 수 없는 상품이에요."
           : null;
 
     const manualCurrencies = Array.isArray(p.manual_currencies) ? p.manual_currencies : [];
@@ -1295,7 +1332,7 @@ export function mountEfficiencyView(container, deps) {
         p.url ? el("a", { href: p.url, onclick: () => recordFeature("shop_external"), target: "_blank", rel: "noopener noreferrer", text: "웹상점 ↗" }) : null,
         probUrl ? el("a", { href: probUrl, target: "_blank", rel: "noopener noreferrer", text: "공식 확률표 ↗" }) : null));
 
-    shopDetailWrap.replaceChildren(...[el("div", { class: "shop-detail-top" }, backIcon("목록", () => closeShopProduct())), head, hero, createSimulatorSection(p), compsSection, foot].filter(Boolean));
+    shopDetailWrap.replaceChildren(...[el("div", { class: "shop-detail-top" }, backIcon("목록", backFromDetail)), head, hero, createSimulatorSection(p), compsSection, foot].filter(Boolean));
   }
 
   // 시뮬레이터 뽑기: 확률표대로 하나씩. tierOf는 연출 등급
@@ -1416,7 +1453,7 @@ export function mountEfficiencyView(container, deps) {
         : el("span", { class: "shop-sim-pull-name" },
             el("span", { class: "shop-sim-nm", text: entry.qty && entry.qty !== 1 ? `${entry.name} ×${entry.qty}` : entry.name }));
       const right = entry.status === "non_bp"
-        ? el("span", { class: "stat", text: "비BP" })
+        ? el("span", { class: "stat", text: "BP 아님" })
         : el("strong", { class: "shop-sim-pull-bp" }, bpDecimal(bp), bpCoin(), clickable ? el("span", { class: "shop-comp-chev", ariaHidden: "true", text: "›" }) : null);
       const body = tile ? compBody(entry, pool, left, right) : [left, right];
       if (clickable) {
@@ -1556,7 +1593,7 @@ export function mountEfficiencyView(container, deps) {
         el("div", {}, el("span", { class: "k", text: "개봉" }), kpiOpens),
         el("div", {}, el("span", { class: "k", text: "총 획득" }), kpiTotal),
         el("div", {}, el("span", { class: "k", text: "회당 평균" }), kpiAvg, kpiAvgSub),
-        el("div", {}, el("span", { class: "k", text: "최고 득템" }), kpiBest)),
+        el("div", {}, el("span", { class: "k", text: "가장 비싼 획득" }), kpiBest)),
       latestEl,
       logBox);
   }
@@ -1736,9 +1773,9 @@ export function mountEfficiencyView(container, deps) {
       const qtyTxt = o.qty && o.qty !== 1 ? ` ×${o.qty}` : "";
       const nameTxt = `${o.name}${qtyTxt}`;
       const bpNode = o.status === "non_bp"
-        ? el("span", { class: "stat", text: "비BP" })
+        ? el("span", { class: "stat", text: "BP 아님" })
         : o.status === "prob_needed"
-          ? el("span", { class: "stat", text: "확률 대기" })
+          ? el("span", { class: "stat", text: "확률 준비 중" })
           : el("strong", {}, bpDecimal(o.bp), bpCoin());
       const probTxt = isBundle ? "확정" : fmtProb(o.prob);
       const subBits = [];
@@ -1790,7 +1827,7 @@ export function mountEfficiencyView(container, deps) {
           ? [el("span", { text: txt })]
           : [el("span", { class: "sep", ariaHidden: "true", text: "›" }), el("span", { class: idx === parts.length - 1 ? "cur" : "", text: txt })])));
     }
-    const topBar = el("div", { class: "shop-detail-top" }, crumb, backIcon(prevName, () => popShopItem()));
+    const topBar = el("div", { class: "shop-detail-top" }, crumb, backIcon(prevName, backFromDetail));
 
     if (loading) {
       shopDetailWrap.replaceChildren(topBar, el("div", { class: "shop-detail-section" }, el("div", { class: "rec-loading" }, el("div", { class: "logo-loader", role: "status", ariaLabel: "구성품 정보 불러오는 중" }))));
@@ -1837,10 +1874,10 @@ export function mountEfficiencyView(container, deps) {
     const bodySec = item.category_kind === "card_pack"
       ? ((item.players || []).length
           ? createPlayerPoolSection(item)
-          : el("section", { class: "shop-detail-section" }, el("p", { class: "stat", text: "이 카드팩의 시세 데이터가 아직 부족해요." })))
+          : el("section", { class: "shop-detail-section" }, el("p", { class: "stat", text: "이 카드팩은 아직 시세가 부족해요." })))
       : (item.category_kind === "box" || item.category_kind === "bp_pack" || item.category_kind === "bundle")
         ? createOutcomesSection(item)
-        : el("section", { class: "shop-detail-section" }, el("p", { class: "stat", text: "확률표 또는 BP 환산 정보가 없는 항목이에요." }));
+        : el("section", { class: "shop-detail-section" }, el("p", { class: "stat", text: "확률이나 BP 값을 알 수 없는 항목이에요." }));
 
     const manualCurrencies = Array.isArray(item.manual_currencies) ? item.manual_currencies : [];
     const manualNote = manualCurrencies.length
@@ -1874,6 +1911,9 @@ export function mountEfficiencyView(container, deps) {
       state.shopMeta = d;
       state.shopProducts = d.products || [];
       renderShopList();
+      const want = state.shopWant;
+      state.shopWant = null;
+      if (want) showShopRoute(want.item, want.part);
       if (state.shopSelected) {
         const refreshed = state.shopProducts.find((p) => p.id != null && String(p.id) === String(state.shopSelected.id));
         if (refreshed) {
@@ -1943,6 +1983,22 @@ export function mountEfficiencyView(container, deps) {
     trackShop();
     loadShop();
     if (recOpen()) loadShopRecommend();
+    syncRoute({ replace: true });
+  }
+
+  // 주소(?tab=upgrade&sub=sim, ?shop=mileage&item=상품&part=구성품)대로 연다
+  function applyRoute(q) {
+    const first = !initialized;
+    initialized = true;
+    if (q.get("tab") === "upgrade") {
+      const sub = q.get("sub") === "sim" ? "sim" : "top";
+      if (first || state.tab !== "upgrade") { state.upgSub = sub; setTab("upgrade"); } else if (sub !== state.upgSub) setUpgSub(sub);
+      return;
+    }
+    const shop = ["mileage", "special"].includes(q.get("shop")) ? q.get("shop") : "fc", item = q.get("item") || "", part = q.get("part") || "";
+    if (!first && state.tab === "shop" && shop === state.shopCategory && !state.shopWant) { showShopRoute(item, part); return; }
+    state.shopWant = { item, part };
+    if (shop !== state.shopCategory) setShopState({ category: shop }); else setTab("shop");
   }
 
   function getViewContext() {
@@ -1972,8 +2028,9 @@ export function mountEfficiencyView(container, deps) {
       }
       if (state.tab === "shop") trackShop(); else recordFeature(state.upgSub === "sim" ? "simulator" : "upgrade");
     },
-    setTab,
+    setTab: (v) => { setTab(v); syncRoute({ replace: true }); },
     setShopState,
+    applyRoute,
     getViewContext,
     // 둘러보기(tour.js)의 시범. reset: 처음 모습의 상점 목록으로, row: 까볼 수 있는 상품 중 맨 윗줄
     demo: {

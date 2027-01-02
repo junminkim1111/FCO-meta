@@ -884,19 +884,19 @@ export function mountSquadMakerView(container, deps) {
   saveMenu.classList.add("sm-save-menu");
   saveMenu.querySelector(".dm-label").innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5L12 14.35"/><path d="M7.5 10.5L10.62 13.62C11.59 14.59 12.41 14.59 13.38 13.62L16.5 10.5"/><path d="M4 15.5L4 16.6C4 19.33 5.17 20.5 7.9 20.5L16.1 20.5C18.83 20.5 20 19.33 20 16.6L20 15.5"/></svg><span>저장</span>';
   // 메뉴 위의 따로 칸: 되돌리기(기존 undoBtn) · 초기화
-  const resetBtn = el("button", { type: "button", class: "sm-act sm-icon-act sm-act-danger", ariaLabel: "초기화하기", title: "초기화하기" });
+  const resetBtn = el("button", { type: "button", class: "sm-act sm-icon-act sm-act-danger", ariaLabel: "초기화", title: "초기화" });
   resetBtn.innerHTML = ICON('<path d="M5.5 7h13l-.81 10.97c-.13 1.77-.95 2.53-2.73 2.53H9.04c-1.78 0-2.6-.76-2.73-2.53L5.5 7Z"/><path d="M3.5 7h17"/><path d="M9 7V5.05c0-.91.39-1.3 1.3-1.3h3.4c.91 0 1.3.39 1.3 1.3V7"/><path d="M10 11v5.5M14 11v5.5"/>');
   resetBtn.addEventListener("click", () => { allResetConfirm.hidden = false; allResetYes.focus(); });
   warmTooltip(undoBtn, "되돌리기", { side: "bottom" });
-  warmTooltip(resetBtn, "삭제", { side: "bottom" });
+  warmTooltip(resetBtn, "초기화", { side: "bottom" });
   warmTooltip(actionMenu.querySelector(".dm-head"), "더보기", { side: "bottom" });
   // 전체 초기화 확인 창 (왼쪽 칸 가운데)
   const allResetYes = el("button", { type: "button", class: "sm-confirm-yes", text: "초기화" });
-  const allResetNo = el("button", { type: "button", class: "sm-confirm-no", text: "취소" });
+  const allResetNo = el("button", { type: "button", class: "sm-confirm-no", text: "닫기" });
   const allResetConfirm = el("div", { class: "sm-confirm sm-confirm-left", hidden: true },
     el("div", { class: "sm-confirm-box", role: "alertdialog", ariaLabel: "초기화 확인" },
-      el("p", { class: "sm-confirm-title", text: "스쿼드메이커 전체 내용을 초기화합니다." }),
-      el("p", { class: "sm-confirm-desc", text: "초기화를 진행 하시겠습니까?" }),
+      el("p", { class: "sm-confirm-title", text: "스쿼드를 초기화할까요?" }),
+      el("p", { class: "sm-confirm-desc", text: "선수와 전술, 스쿼드 봇과 나눈 대화가 지워져요. 선수와 전술은 되돌리기로 다시 불러올 수 있어요." }),
       el("div", { class: "sm-confirm-row" }, allResetNo, allResetYes)));
   allResetNo.addEventListener("click", () => { allResetConfirm.hidden = true; });
   allResetConfirm.addEventListener("pointerdown", (ev) => { if (ev.target === allResetConfirm) allResetConfirm.hidden = true; });
@@ -923,7 +923,7 @@ export function mountSquadMakerView(container, deps) {
     resetChat();
   });
 
-  const headRow = el("div", { class: "sm-head" }, el("div", { class: "sm-head-title" }, titleInput), subTabsBar);
+  const headRow = el("div", { class: "sm-head" }, el("div", { class: "sm-head-title" }, el("h2", { class: "sr-only", text: "스쿼드메이커" }), titleInput), subTabsBar);
   const summaryBox = el("div", { class: "sm-summary" });
   const toolbar = el("div", { class: "sm-toolbar" },
     el("div", { class: "sm-tool-stack" },
@@ -1542,7 +1542,7 @@ export function mountSquadMakerView(container, deps) {
   const backToChatBtn = eyeTracker({ size: 58, shape: "Hex flat", eyeScale: 1.35, follow: 26, within: ".sm-right", label: "스쿼드 봇 열기" });
   backToChatBtn.classList.add("sm-ai-fab");
   // 원 둘레에 번개 테두리 (React Bits Electric Border 기본값, 색만 우리 accent). 1배 해상도, 처음 보인 10초만
-  const fabAccent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#a5b4fc";
+  const fabAccent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#85ced1";
   let fabBolt = null; // 경량 모드(html[data-lite], 사이드바 스위치)에서는 번개를 만들지 않고, 켜는 순간 걷는다
   const syncBolt = () => {
     if (document.documentElement.hasAttribute("data-lite")) { fabBolt?.(); fabBolt = null; }
@@ -1596,7 +1596,7 @@ export function mountSquadMakerView(container, deps) {
   const chatCloseBtn = el("button", { type: "button", class: "sm-chat-hdr-icon end", ariaLabel: "챗봇 내리기", title: "챗봇 내리기 (선수 직접 검색)" });
   chatCloseBtn.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 9.32L13.38 13.94C12.41 14.91 11.59 14.91 10.62 13.94L6 9.32"/></svg>`;
   const resetYes = el("button", { type: "button", class: "sm-confirm-yes", text: "초기화" });
-  const resetNo = el("button", { type: "button", class: "sm-confirm-no", text: "취소" });
+  const resetNo = el("button", { type: "button", class: "sm-confirm-no", text: "닫기" });
   const resetConfirm = el("div", { class: "sm-confirm", hidden: true },
     el("div", { class: "sm-confirm-box", role: "alertdialog", ariaLabel: "새 대화 확인" },
       el("p", { class: "sm-confirm-title", text: "정말 초기화할까요?" }),
@@ -1865,9 +1865,12 @@ export function mountSquadMakerView(container, deps) {
     searchTitle.textContent = `${targetName()} 선수 선택`;
     picker.ariaLabel = searchTitle.textContent;
     picker.showModal();
+    history.pushState({ ...history.state, sheet: true }, ""); // 뒤로 가기가 메뉴를 떠나지 않고 이 창만 닫게
   }
 
+  window.addEventListener("popstate", () => { if (!history.state?.sheet) picker.close(); });
   picker.addEventListener("close", () => {
+    if (history.state?.sheet) history.back();
     if (advOpen) advToggleBtn.click();
     container.querySelector(".sm-slot.is-selected, .sm-sub-slot.is-selected")?.focus({ preventScroll: true });
   });
@@ -4909,6 +4912,20 @@ export function mountSquadMakerView(container, deps) {
         renderAttachedChips();
       }
     };
+    const offerRetry = () => {
+      restoreQuestion();
+      const btn = el("button", { type: "button", text: "다시 시도" });
+      const row = el("div", { class: "rate feed" }, btn);
+      btn.addEventListener("click", () => {
+        if (busy) return;
+        row.remove();
+        if (chatInput.value === msg) chatInput.value = "";
+        if (!smAttached.length) smAttached.push(...sentAttached);
+        submitAiMessage(msg);
+      });
+      chatLogBox.append(row);
+      scrollChatLog({ force: true });
+    };
     if (smAttached.length) {
       smAttached.length = 0;
       renderAttachedChips();
@@ -4930,7 +4947,7 @@ export function mountSquadMakerView(container, deps) {
       answered = true;
       if (latestSquadSnap || appliedSummaries.length) addChangeCard(reply, beforeState, latestSquadSnap, appliedSummaries, undoAvailable);
       reply.finish();
-      if (ev.error) { restoreQuestion(); headerEye.sad?.(); } else headerEye.smile?.();
+      if (ev.error) { offerRetry(); headerEye.sad?.(); } else headerEye.smile?.();
     };
 
     try {
@@ -5057,7 +5074,7 @@ export function mountSquadMakerView(container, deps) {
         // 서버가 거절한 이유(err.status가 있음)는 그대로, 그 밖에는 브라우저의 영어 오류 대신 안내문
         reply.fail(err.status ? err.message : "연결이 끊겨 답을 받지 못했어요. 잠깐 뒤에 다시 물어봐 주세요.");
         if (latestSquadSnap) addChangeCard(reply, beforeState, latestSquadSnap, appliedSummaries, undoAvailable); // 이미 바뀐 캔버스는 되돌릴 수 있게
-        restoreQuestion();
+        if (err.status >= 400 && err.status < 500) restoreQuestion(); else offerRetry(); // 횟수 제한 같은 거절은 다시 보내도 같다
         headerEye.sad?.();
       }
     } finally {

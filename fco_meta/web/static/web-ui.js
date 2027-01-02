@@ -14,6 +14,7 @@ import { mountWordRoll } from "/static/word-roll.js";
 import { mountFileDrop } from "/static/file-drop.js";
 import { mountSquadValueFilter, formatSvRange } from "/static/range-slider.js";
 import { mountSidebar } from "/static/sidebar.js";
+import { isLite, setLiteMode, startAutoLiteMonitor } from "/static/lite-mode.js";
 import { createSessionStore, formatRelativeTime, sessionDateBucket, sessionPreview } from "/static/chat-sessions.js";
 import { initAuth, authHeader, authUser, login, logout, recheckAuth, remoteSessions, remoteUserData } from "/static/auth.js";
 import { mountRecordView } from "/static/record-view.js";
@@ -185,9 +186,9 @@ function markSelected(rm = rankMode) {
   const example = $("chat-context-example");
   const prefix = rm === "manager" ? "감독모드 " : "";
   if (st.mode === "formation") {
-    example.textContent = st.selected ? `${prefix}${st.selected} 포메이션 어때?` : `요즘 ${prefix}랭커들은 어떤 포메이션을 많이 써?`;
+    setHomeExample(example, st.selected ? `${prefix}${st.selected} 포메이션 어때?` : `요즘 ${prefix}랭커들은 어떤 포메이션을 많이 써?`);
   } else {
-    example.textContent = st.selected ? `${prefix}${plain(st.selected)} 스쿼드 짜줘.` : `${prefix}랭커들이 많이 쓰는 팀컬러를 알려 줘.`;
+    setHomeExample(example, st.selected ? `${prefix}${plain(st.selected)} 스쿼드 짜줘.` : `${prefix}랭커들이 많이 쓰는 팀컬러를 알려 줘.`);
   }
 }
 
@@ -494,6 +495,24 @@ const NAV_SUB_TABS = {
   "강화 효율": "upgrade",
   "상점 효율": "shop",
 };
+
+// 도구 화면에서는 예시 질문도 그 화면에 맞춘다 (버튼 3개와 같은 수). 홈은 examples.txt를 쓴다
+const VIEW_EXAMPLES = {
+  record: ["현재 1위 랭커의 스쿼드를 보여 줘.", "현재 1위 랭커의 팀컬러는 뭐야?", "상위 10명은 어떤 포메이션을 써?"],
+  fee: ["수수료 계산기는 어떻게 써?", "선수를 판 10억으로 살 만한 볼란치를 추천해 줘.", "100억으로 현역 레알 마드리드 스쿼드를 짜 줘."],
+  training: ["집중훈련 계산기는 어떻게 써?", "굴리트 상세 능력치를 보여 줘.", "라이스랑 수비멘디 능력치를 비교해 줘."],
+  upgrade: ["강화 효율은 어떻게 봐?", "포지션별로 랭커들은 보통 몇 강을 써?", "강화 시뮬레이터는 어떻게 써?"],
+  shop: ["3만 FC로 뭐 사는 게 좋아?", "마일리지로 살 만한 상품을 추천해 줘.", "안정적인 FC 패키지를 추천해 줘."],
+};
+function exampleKey() {
+  const tab = document.querySelector(`#view-${activeNav} .tools-head [aria-checked="true"]`);
+  return NAV_SUB_TABS[tab?.textContent.trim()] || activeNav;
+}
+const viewExamples = () => VIEW_EXAMPLES[exampleKey()];
+function setHomeExample(button, text) {
+  button.dataset.home = text;
+  if (!viewExamples()) button.textContent = text;
+}
 
 function buildViewContext(focus = null) {
   let vc = null;
@@ -1646,8 +1665,8 @@ function syncSessBulkButton(totalCount) {
     btn.classList.remove("is-selecting", "is-danger");
     btn.innerHTML = BULK_TRASH_SVG;
     btn.setAttribute("aria-pressed", "false");
-    btn.setAttribute("aria-label", "세션 선택 삭제");
-    btn.title = "세션 선택 삭제";
+    btn.setAttribute("aria-label", "대화 선택 삭제");
+    btn.title = "대화 선택 삭제";
     return;
   }
   btn.disabled = false;
@@ -1655,8 +1674,8 @@ function syncSessBulkButton(totalCount) {
     btn.classList.remove("is-selecting", "is-danger");
     btn.innerHTML = BULK_TRASH_SVG;
     btn.setAttribute("aria-pressed", "false");
-    btn.setAttribute("aria-label", "세션 선택 삭제");
-    btn.title = "세션 선택 삭제";
+    btn.setAttribute("aria-label", "대화 선택 삭제");
+    btn.title = "대화 선택 삭제";
   } else if (sessSelectedIds.size === 0) {
     btn.classList.add("is-selecting");
     btn.classList.remove("is-danger");
@@ -1668,8 +1687,8 @@ function syncSessBulkButton(totalCount) {
     btn.classList.add("is-selecting", "is-danger");
     btn.textContent = "삭제하기";
     btn.setAttribute("aria-pressed", "true");
-    btn.setAttribute("aria-label", `선택한 ${sessSelectedIds.size}개 세션 삭제하기`);
-    btn.title = `선택한 ${sessSelectedIds.size}개 세션 삭제하기`;
+    btn.setAttribute("aria-label", `선택한 ${sessSelectedIds.size}개 대화 삭제하기`);
+    btn.title = `선택한 ${sessSelectedIds.size}개 대화 삭제하기`;
   }
 }
 
@@ -1679,11 +1698,11 @@ function openDeleteConfirm(items) {
   if (!modal || !list.length) return;
   pendingDeleteSessions = list;
   if (list.length === 1) {
-    if (title) title.textContent = "세션을 삭제할까요?";
-    if (desc) desc.textContent = `"${list[0].title || "새 세션"}" 세션의 대화 기록이 삭제되며 되돌릴 수 없어요.`;
+    if (title) title.textContent = "대화를 삭제할까요?";
+    if (desc) desc.textContent = `"${list[0].title || "새 대화"}" 대화를 삭제하면 되돌릴 수 없어요.`;
   } else {
-    if (title) title.textContent = `선택한 ${list.length}개의 세션을 삭제할까요?`;
-    if (desc) desc.textContent = `선택한 ${list.length}개 세션의 대화 기록이 영구 삭제되며 되돌릴 수 없어요.`;
+    if (title) title.textContent = `선택한 ${list.length}개의 대화를 삭제할까요?`;
+    if (desc) desc.textContent = "삭제하면 되돌릴 수 없어요.";
   }
   modal.hidden = false;
   $("sess-confirm-no")?.focus({ preventScroll: true });
@@ -1749,7 +1768,7 @@ function renderSessionList() {
   const countEl = $("sess-total-count");
   if (countEl) countEl.textContent = String(allItems.length);
   if (!allItems.length) {
-    box.replaceChildren(el("div", { class: "csd-empty", text: "저장된 세션이 아직 없어요. 질문을 보내면 자동으로 저장돼요." }));
+    box.replaceChildren(el("div", { class: "csd-empty", text: "저장된 대화가 아직 없어요. 질문을 보내면 자동으로 저장돼요." }));
     return;
   }
   const q = sessSearchQuery.trim().toLowerCase();
@@ -1805,9 +1824,9 @@ function renderSessionList() {
         const inp = el("input", {
           type: "text",
           class: "csd-rename-input",
-          value: item.title || "새 세션",
+          value: item.title || "새 대화",
           maxLength: 60,
-          ariaLabel: "세션 제목 수정",
+          ariaLabel: "대화 제목 수정",
         });
         let committed = false;
         const finish = (save) => {
@@ -1837,7 +1856,7 @@ function renderSessionList() {
             renderSessionList();
           });
 
-          const delBtn = el("button", { type: "button", class: "csd-act is-del", title: "세션 삭제", ariaLabel: "세션 삭제" });
+          const delBtn = el("button", { type: "button", class: "csd-act is-del", title: "대화 삭제", ariaLabel: "대화 삭제" });
           delBtn.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4.5A1.5 1.5 0 0 1 9.5 3h5A1.5 1.5 0 0 1 16 4.5V6"/><path d="M6 6l1 14a1.5 1.5 0 0 0 1.5 1.5h7A1.5 1.5 0 0 0 17 20l1-14"/></svg>';
           delBtn.addEventListener("click", (ev) => {
             ev.stopPropagation();
@@ -1848,7 +1867,7 @@ function renderSessionList() {
 
         const timeText = formatRelativeTime(item.updatedAt);
         const topRow = el("div", { class: "csd-top" },
-          el("span", { class: "csd-title", text: item.title || "새 세션", title: item.title || "새 세션" }),
+          el("span", { class: "csd-title", text: item.title || "새 대화", title: item.title || "새 대화" }),
           el("span", { class: "csd-right" },
             timeText ? el("span", { class: "csd-time", text: timeText }) : null,
             acts));
@@ -2308,7 +2327,7 @@ async function saveCustomPrompt() {
     else if (!mainCb.checked && !smCb.checked) setPromptMsg("저장했어요. (적용 범위가 모두 꺼져 있어 지금은 사용되지 않아요)", "ok");
     else {
       setPromptMsg("");
-      showAccDone("acc-prompt-dialog", "저장되었습니다");
+      showAccDone("acc-prompt-dialog", "저장했어요");
     }
   } catch {
     setPromptMsg("네트워크 오류로 저장하지 못했어요.", "err");
@@ -2740,7 +2759,7 @@ async function send(text) {
   // /trace를 켜면 오브와 기다리는 문구는 말풍선 대신 trace 머리줄에 (답이 다 써질 때까지)
   const head = trace?.head, stopHead = head && orbStatus(head);
   const wait = () => head ? (bubble.className = "", bubble.replaceChildren(), () => {}) : thinking(bubble);
-  let traceOutcome = "error";
+  let traceOutcome = "error", refused = false; // refused: 로그인·횟수 제한처럼 다시 보내도 같은 답인 거절
   const finishTrace = () => { stopHead?.(); trace?.finish(ctrl.signal.aborted ? "cancelled" : traceOutcome); };
   let stopOrb = wait(), answer = "", shown = 0, frame = 0, answerId = null, squad = false, built = null, mine = null;
   const views = new Map();
@@ -2868,6 +2887,7 @@ async function send(text) {
     }
   } catch (e) {
     traceOutcome = "error";
+    refused = e.status >= 400 && e.status < 500;
     // 질문 수 제한(429)은 안내 문구 그대로, 그 밖의 실패는 "오류:"를 붙여 보여 준다
     if (!ctrl.signal.aborted) grow((answer ? "\n\n" : "") + (e.status ? e.message : "연결이 끊겨 답을 받지 못했어요. 잠깐 뒤에 다시 물어봐 주세요.")); // 서버 실패는 failure()의 안내문 그대로
     if (e.status === 401 && beta) { if (!$("msg").value) $("msg").value = text; askLogin(e.message); } // 거절당한 질문 글은 입력창에 되돌려 둔다
@@ -2919,6 +2939,7 @@ async function send(text) {
     setTimeout(() => applyUiAction(modalAct), 260);
   }
   if (choices && !ctrl.signal.aborted) bubble.after(choiceRow(choices));
+  if (traceOutcome !== "done" && !refused && !ctrl.signal.aborted) bubble.after(retryRow(() => send(text)));
   if (!ctrl.signal.aborted && answer && sessionsEnabled) {
     saveCompletedTurn({
       q: text,
@@ -2945,6 +2966,13 @@ async function send(text) {
     });
   }
   if (!frame) finishTrace();
+}
+// 실패한 답 아래 '다시 시도': 같은 질문을 지금 붙어 있는 팀·화면·선수와 함께 다시 보낸다
+function retryRow(run) {
+  const btn = el("button", { type: "button", text: "다시 시도" });
+  const row = el("div", { class: "rate feed" }, btn);
+  btn.addEventListener("click", () => { if (!inflight) { row.remove(); run(); } });
+  return row;
 }
 // 되묻는 답 아래 선택지 카드(Questionnaire): 라디오 목록 + 맨 끝 "기타" 인라인 입력 + 보내기. 1~n 단축키는 카드 안에 포커스가 있을 때만.
 // 보내면 접히며 사라지고, 다음 질문을 입력창으로 보내도 사라진다
@@ -3624,7 +3652,7 @@ authReady.then(() => fetch("/api/meta", { headers: { ...adminHeader(), ...authHe
         }
         mainSessions.replaceAll([...merged.values()]);
       }
-      // 새로고침하면 새 대화로 시작한다. 지난 대화는 세션 목록에서 연다.
+      // 새로고침하면 새 대화로 시작한다. 지난 대화는 대화 목록에서 연다.
       mainSessions.setActiveId(null);
       renderSessionList();
     }
@@ -4209,10 +4237,10 @@ const stopWordRoll = mountWordRoll($("chat-word-roll"), [
 // 첫 질문을 보내거나 저장된 세션을 열면 눈은 걷는다 (stopSnow)
 const snowMonth = new Date().getMonth();
 const snowSeason = snowMonth === 11 || snowMonth === 0;
-const liteOn = () => { try { return localStorage.getItem("fclm-lite") === "1"; } catch { return false; } };
+const liteOn = () => isLite();
 const syncSnow = () => {
   if (!snowSeason || snowUsed || $("log")?.childElementCount) return;
-  if (liteOn()) { snowFall?.destroy(); snowFall = null; return; }
+  if (liteOn() || matchMedia("(prefers-reduced-motion: reduce)").matches) { snowFall?.destroy(); snowFall = null; return; } // 동작 줄이기: 눈은 장식이라 아예 내리지 않는다
   if (snowFall) return;
   import("/static/vendor/falling-snow/index.js").then(({ createFallingSnow }) => {
     const chatEl = $("chat");
@@ -4249,11 +4277,26 @@ const pickLine = (lines) => lines[Math.floor(Math.random() * lines.length)];
 const loadLines = (url) => fetch(url).then((r) => r.ok ? r.text() : "").then(
   (text) => text.split("\n").map((line) => line.trim()).filter(Boolean),
 );
+let homePool = [], shownExamples = "home";
+// 화면이 바뀌면 예시 질문도 바꾼다: 모바일은 버튼, PC는 입력창 회색 글씨
+function syncExamples() {
+  const key = exampleKey();
+  if (key === shownExamples) return;
+  shownExamples = key;
+  const lines = VIEW_EXAMPLES[key];
+  $("chat-examples").querySelectorAll("button").forEach((button, i) => {
+    button.dataset.home ??= button.textContent;
+    button.textContent = lines?.[i] ?? button.dataset.home;
+  });
+  if (NARROW.matches || touring || $("log").childElementCount || !(lines || homePool.length)) return;
+  clearTimeout(typing);
+  setHint(pickLine(lines || homePool), true);
+}
 loadLines("/static/examples.txt").then((examples) => {
   const buttons = $("chat-examples").querySelectorAll("[data-random-example]");
-  const pool = [...new Set(examples)];
+  const pool = homePool = [...new Set(examples)];
   const desktop = matchMedia("(min-width: 861px)").matches; // 모바일은 예시 질문 버튼을 그대로 쓴다
-  if (desktop && pool.length && !$("log").childElementCount) setHint(pickLine(pool), true); // PC 첫 화면 예시는 입력창 회색 글씨 (Tab으로 채움)
+  if (desktop && pool.length && !$("log").childElementCount) setHint(pickLine(viewExamples() ?? pool), true); // PC 첫 화면 예시는 입력창 회색 글씨 (Tab으로 채움)
   // 인사 단어가 다 굴러가고(10초) 조금 뒤인 15초부터 9초마다 예시를 바꾼다. 두 번째는 @ 도움말 (Tab으로 채우지 않음). 첫 질문을 보내면 멈춘다
   // 바꿀 때는 지금 글씨를 지우고 새 글씨를 한 글자씩 친다 (타자기)
   // 창이 가려져 있는 동안은 건너뛴다: 브라우저가 숨은 탭의 타이머를 몰아 두었다가 돌아올 때 한꺼번에 돌려 예시가 수십 번 휙휙 바뀌었다
@@ -4262,7 +4305,7 @@ loadLines("/static/examples.txt").then((examples) => {
     if (document.hidden || touring) return setTimeout(rotate, 9000); // 화면을 구경하는 동안은 tourChat이 쓴다
     if (!desktop || !pool.length || $("log").childElementCount) return;
     const help = ++turn === 2 && chatGuides.find((line) => line.startsWith("@"));
-    const text = help || pickLine(pool);
+    const text = help || pickLine(viewExamples() ?? pool);
     typeHint(text, () => setHint(text, !help));
     setTimeout(rotate, 9000);
   };
@@ -4270,7 +4313,7 @@ loadLines("/static/examples.txt").then((examples) => {
   if (pool.length < buttons.length) return;
   for (const button of buttons) {
     const question = pickLine(pool);
-    button.textContent = question;
+    setHomeExample(button, question);
     pool.splice(pool.indexOf(question), 1);
   }
 }).catch(() => {});
@@ -4428,10 +4471,41 @@ const sharedDeps = {
   api, el, pct, toEok, plain, tile, pitch, photo, IMG, tcImg,
   renderSparkline, attachRankerTeam, sendToSquadMaker, requestCoachCoaching, rankerMenu, TIER_SHORT,
 };
+// 메뉴 안의 화면(전적 상세·효율 탭·상품 상세…)을 주소의 ? 뒤에 남긴다: 뒤로 가기가 한 단계씩 돌아가고, 새로고침·공유해도 같은 화면이 열린다
+const navQuery = {}; // 메뉴별 지금 화면의 ? 뒷부분
+const routeQuery = (params) => {
+  const q = new URLSearchParams(Object.entries(params).filter(([, v]) => v)).toString();
+  return q && `?${q}`;
+};
+const hereUrl = () => location.pathname + location.search;
+let routing = false; // 주소를 보고 화면을 여는 동안에는 화면이 기록을 새로 쌓지 않는다
+function setRoute(nav, params, { replace = false } = {}) {
+  if (touring) return;
+  syncExamples();
+  navQuery[nav] = routeQuery(params);
+  if (routing || nav !== activeNav) return; // 아직 다른 메뉴면 setNavView가 옮겨 갈 때 이 주소를 쓴다
+  const url = NAV_META[nav].path + navQuery[nav];
+  if (url === hereUrl()) return;
+  if (replace) history.replaceState({ ...history.state, nav }, "", url);
+  else history.pushState({ nav, from: hereUrl() }, "", url);
+}
+// 화면 안의 뒤로 버튼: 바로 앞 기록이 그 윗단계면 기록째 돌아간다(true). 주소로 바로 들어온 화면이면 false → 부른 쪽이 직접 닫는다
+function goUp(nav, params) {
+  if (touring || history.state?.from !== NAV_META[nav].path + routeQuery(params)) return false;
+  history.back();
+  return true;
+}
+function applyRoute(nav) {
+  if (!["record", "tools", "efficiency"].includes(nav)) return;
+  routing = true;
+  try { getPanel(nav).applyRoute(new URLSearchParams(location.search)); } finally { routing = false; }
+  syncExamples();
+}
 function getPanel(id) {
   if (mountedViews[id]) return mountedViews[id];
   const mount = { record: mountRecordView, tools: mountToolsView, efficiency: mountEfficiencyView }[id];
-  const deps = id === "record" ? { ...sharedDeps, toEok: squadEok } : sharedDeps;
+  const deps = { ...sharedDeps, ...(id === "record" && { toEok: squadEok }),
+    setRoute: (params, opts) => setRoute(id, params, opts), goUp: (params) => goUp(id, params) };
   return mountedViews[id] = mount($("view-" + id), deps);
 }
 let squadMakerPromise;
@@ -4544,11 +4618,11 @@ function syncNavUrl(nav, { push = true } = {}) {
   const meta = NAV_META[nav];
   if (!meta) return;
   document.title = meta.title;
+  const url = meta.path + (navQuery[nav] || "");
+  if (url === hereUrl()) return;
   const curPath = (location.pathname || "/").replace(/\/+$/, "") || "/";
-  if (location.pathname !== meta.path) {
-    if (push && curPath !== meta.path) history.pushState({ nav }, "", meta.path);
-    else history.replaceState({ nav }, "", meta.path);
-  }
+  if (push && curPath !== meta.path) history.pushState({ nav }, "", url);
+  else history.replaceState({ nav }, "", url);
 }
 function setNavView(next, { skipOnShow = false, push = true } = {}) {
   if (!["home", "record", "tools", "efficiency", "squad-maker"].includes(next)) return;
@@ -4590,10 +4664,14 @@ function setNavView(next, { skipOnShow = false, push = true } = {}) {
       container.textContent = "스쿼드메이커를 불러오지 못했어요. 다른 메뉴로 이동한 뒤 다시 열어 주세요.";
       return;
     }
-    if (activeNav === next) maker.onShow();
+    if (activeNav === next) {
+      maker.onShow();
+      liteMonitor?.probeNow("squad-maker", 1200);
+    }
   };
   // 폭이 늘어나는 동안엔 검색·렌더를 미뤄 프레임을 비운다 (끝난 뒤 실행)
   if (next === "squad-maker" && prevColW > 0) animateSquadMakerExpand(prevColW, show); else show();
+  syncExamples();
 }
 // 화면 구경(tour.js)의 챗봇 시범: 서버에 묻지 않고 받아 둔 답을 보여준다. clear()가 붙인 말풍선을 떼고 쓰던 글을 돌려놓는다
 let tourKeep = null;
@@ -4735,23 +4813,72 @@ function openRecordFor(nickname, mode = rankMode) {
   setNavView("record", { skipOnShow: true });
 }
 document.body.dataset.nav = activeNav;
+for (const a of document.querySelectorAll(".skip-link")) a.addEventListener("click", (e) => { e.preventDefault(); document.querySelector(a.hash).focus(); }); // 주소의 #은 화면 이동에 쓰여 남기지 않는다
 sidebar = mountSidebar({
   root: $("sidebar-root"),
   mobileRoot: $("mobile-nav"),
+  liteToggle: $("foot-lite"),
   value: activeNav,
   onChange: (id) => setNavView(id),
   onAccount: () => askLogin(),
 });
-if (activeNav !== "home") setNavView(activeNav, { push: false });
+navQuery[activeNav] = location.search;
+if (activeNav !== "home") openFromUrl(activeNav);
 else syncNavUrl("home", { push: false });
+function openFromUrl(nav) {
+  navQuery[nav] = location.search;
+  const panel = ["record", "tools", "efficiency"].includes(nav);
+  setNavView(nav, { push: false, skipOnShow: panel });
+  applyRoute(nav); // 처음 여는 메뉴가 기본 화면을 먼저 받아 오지 않게 onShow보다 앞
+  if (panel) getPanel(nav).onShow();
+}
 window.addEventListener("popstate", () => {
   const target = navFromPath();
-  if (target !== activeNav) setNavView(target, { push: false });
+  if (target !== activeNav) openFromUrl(target);
+  else { navQuery[target] = location.search; applyRoute(target); }
 });
 // 첫 화면: 분포·상세 데이터와 글꼴이 다 오면 스켈레톤을 걷고 한 번에 보여 준다 (늦어도 8초 뒤에는 걷는다)
+if (NARROW.matches) $("chat").classList.add("ready"); // 휴대폰은 챗봇 칸이 첫 화면이라 데이터·글꼴을 기다리지 않는다
+let liteMonitor = null;
+function showLiteAutoToast() {
+  document.querySelector(".lite-toast")?.remove();
+  const undo = el("button", { type: "button", class: "lite-toast-undo", text: "원래대로" });
+  const x = el("button", { type: "button", class: "lite-toast-x", ariaLabel: "닫기", text: "✕" });
+  const toast = el("div", { class: "lite-toast", role: "status" },
+    el("span", { text: "부드러운 화면을 위해 경량 모드를 켰어요" }),
+    undo,
+    x,
+  );
+  let timer = 0;
+  const close = () => {
+    clearTimeout(timer);
+    toast.remove();
+    removeEventListener("keydown", onKey);
+    removeEventListener("fclm-lite", onLite);
+  };
+  const schedule = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => { if (!toast.matches(":hover")) close(); }, 10000);
+  };
+  const onKey = (e) => { if (e.key === "Escape") close(); };
+  const onLite = () => close();
+  undo.addEventListener("click", () => {
+    close();
+    setLiteMode(false, { source: "manual" });
+  });
+  x.addEventListener("click", close);
+  toast.addEventListener("pointerleave", schedule);
+  addEventListener("keydown", onKey);
+  addEventListener("fclm-lite", onLite);
+  document.body.append(toast);
+  schedule();
+}
 const firstPaint = Promise.race([Promise.allSettled([loadChart("official"), document.fonts.ready]), new Promise((r) => setTimeout(r, 8000))])
   .then(() => {
     document.documentElement.classList.remove("loading");
+    liteMonitor = startAutoLiteMonitor({
+      onAutoEnable: () => { if (!touring) showLiteAutoToast(); },
+    });
     loadMetaBriefing("official");
     loadMetaBriefing("manager");
     if (!modeState.manager.loadedKey && !modeState.manager.chartRequest) loadChart("manager", { closePanels: false });
@@ -4797,18 +4924,17 @@ function showSquadNews() {
   const narrow = NARROW.matches;
   const btn = document.querySelector(narrow ? '.mnav-btn[data-id="squad-maker"]' : '.sb-it[data-id="squad-maker"]');
   if (!btn) return;
-  if (narrow) btn.scrollIntoView({ block: "nearest", inline: "nearest" }); else sidebar.open();
-  const bubble = el("div", { class: `sm-news${narrow ? " below" : ""}`, role: "status" });
-  const go = el("button", { type: "button", class: "sm-news-go" }, el("strong", {}, "스쿼드메이커가 업데이트되었어요."), el("span", {}, "AI와 함께 더욱 강력한 팀을 구성해 보세요."));
+  if (!narrow) sidebar.open();
+  const bubble = el("div", { class: `sm-news${narrow ? " above" : ""}`, role: "status" });
+  const go = el("button", { type: "button", class: "sm-news-go" }, el("strong", {}, "스쿼드메이커에 새 기능이 생겼어요."), el("span", {}, "챗봇이 추천한 스쿼드를 옮겨 와 고치고, 카드형·수묵화 이미지로 저장해 보세요."));
   const x = el("button", { type: "button", class: "sm-news-x", ariaLabel: "닫기" }, "✕");
   bubble.append(go, x);
   document.body.append(bubble);
   const place = () => {
-    const r = btn.getBoundingClientRect(), mid = r.left + r.width / 2;
+    const r = btn.getBoundingClientRect();
     if (!narrow) return Object.assign(bubble.style, { position: "fixed", top: `${r.top + r.height / 2}px`, left: `${r.right + 14}px` });
-    const left = Math.max(8, Math.min(mid - 24, innerWidth - bubble.offsetWidth - 8)); // 휴대폰: 버튼 아래, 꼬리는 버튼 가운데
-    Object.assign(bubble.style, { position: "absolute", top: `${r.bottom + scrollY + 10}px`, left: `${left}px` });
-    bubble.style.setProperty("--tail", `${mid - left}px`);
+    const beam = $("msg-beam").getBoundingClientRect(); // 휴대폰: 아래쪽 메뉴 위. 질문 입력칸이 보이면 그 위 (가리지 않게)
+    bubble.style.bottom = `${innerHeight - (beam.height && beam.top > innerHeight / 2 ? Math.min(beam.top, r.top) : r.top) + 8}px`;
   };
   if (narrow) place(); else setTimeout(place, 450); // 넓은 화면: 메뉴가 다 펼쳐진 뒤 자리를 잡는다
   bubble.hidden = !narrow; if (!narrow) setTimeout(() => (bubble.hidden = false), 450);

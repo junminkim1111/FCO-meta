@@ -112,7 +112,7 @@ def test_guide_tour_points_at_things_that_exist(client):
     assert 'href="/#tour"' in guide
     tour = (static / "tour.js").read_text(encoding="utf-8")
     chapters = re.findall(r'"([^"]+)"', re.search(r"CHAPTERS = \[([^\]]+)\]", tour)[1])
-    cards = re.findall(r'href="/#tour=(\d)".*?<b>([^<]+)</b>', guide, re.S)
+    cards = re.findall(r'href="/#tour=(\d)".*?<b[^>]*>([^<]+)</b>', guide, re.S)
     assert len(cards) == 5 and all(chapters[int(n) - 1] == title for n, title in cards)  # 카드를 누르면 그 이름의 단계로
     page = (static / "index.html").read_text(encoding="utf-8") + "".join(
         f.read_text(encoding="utf-8") for f in static.glob("*.js") if f.name != "tour.js")
@@ -2181,9 +2181,15 @@ def test_tier_icon_url_and_sidebar_static_assets(client):
     home_html = client.get("/").text
     for marker in ('id="sidebar-root"', 'id="mobile-nav"', 'id="view-record"', 'id="view-tools"', 'id="view-efficiency"'):
         assert marker in home_html
-    for asset in ("/static/sidebar.js", "/static/record-view.js", "/static/tools-view.js", "/static/efficiency-view.js"):
+    for asset in ("/static/sidebar.js", "/static/lite-mode.js", "/static/theme.js", "/static/record-view.js", "/static/tools-view.js", "/static/efficiency-view.js"):
         res = client.get(asset)
         assert res.status_code == 200, asset
+
+    lite_js = client.get("/static/lite-mode.js").text
+    for sym in ("export function startAutoLiteMonitor", "export function detectSoftwareGpu", "export function isSlowFrameWindow"):
+        assert sym in lite_js
+    theme_js = client.get("/static/theme.js").text
+    assert 'saved === "auto"' in theme_js and 'saved !== "0"' in theme_js
 
 
 def test_training_ovr_and_fee_calculations():
